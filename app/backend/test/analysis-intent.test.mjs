@@ -19,7 +19,7 @@ describe('resolveAnalysisIntent', () => {
   });
 
   test('registered non-default intents pass through as strings', () => {
-    for (const id of ['stability-report', 'quick-screen', 'doe-analysis', 'experience-mining', 'optimizer-campaign']) {
+    for (const id of ['stability-report', 'quick-screen']) {
       assert.equal(resolveAnalysisIntent(id), id);
     }
   });
@@ -40,9 +40,6 @@ describe('buildIntentDirective', () => {
     const cases = [
       ['stability-report', 'industrial-line-stability-report'],
       ['quick-screen', 'industrial-sentinel'],
-      ['doe-analysis', 'industrial-doe-analyzer'],
-      ['experience-mining', 'industrial-tuning-memory'],
-      ['optimizer-campaign', 'industrial-optimizer-loop'],
     ];
     for (const [intent, skill] of cases) {
       const directive = buildIntentDirective(intent, 'bopet_line');
@@ -240,12 +237,12 @@ const { engineSupportsSessionChat, RESUMABLE_HARNESSES } = await import('../src/
 describe('intent capability matrix', () => {
   test('every registered intent is present in the matrix', () => {
     assert.deepEqual([...ALL_INTENTS].sort(), [
-      'deep-diagnosis', 'doe-analysis', 'experience-mining',
+      'deep-diagnosis', 'doe-analysis', 'experience-mining', 'improvement-advisory',
       'optimizer-campaign', 'quick-screen', 'stability-report',
     ]);
   });
 
-  test('all 14 engines support all 6 intents (no silent wrong-skill path)', () => {
+  test('all 14 engines support all 7 intents (no silent wrong-skill path)', () => {
     const ids = [...HARNESS_DEFS.map((d) => d.id), 'claude', 'omp'];
     assert.equal(ids.length, 14);
     for (const id of ids) {

@@ -1,10 +1,11 @@
 // Diagnosis Service — Core business logic for diagnosis orchestration
-// Handles: run creation, Claude process management, streaming, HITL, questions
+// Handles: run creation, Claude process management, streaming, concurrency
+// admission (queued runs), questions
 
 import { v4 as uuid } from 'uuid';
-import { readdir, stat, realpath } from 'fs/promises';
+import { readdir, stat, realpath, lstat } from 'fs/promises';
 import { existsSync, readFileSync, readdirSync } from 'fs';
-import { join, basename, relative, isAbsolute } from 'path';
+import { join, basename, relative, isAbsolute, resolve } from 'path';
 import {
   startDiagnosis as claudeStartDiagnosis, startSessionChat as claudeStartSessionChat,
   parseStreamEvent as claudeParseStreamEvent, isDangerousCommand,
@@ -118,13 +119,21 @@ import {
   createRun, setChild, getChild, updateStatus, getStatus, emit, closeRun,
   hasRun, subscribe, setMeta, getMeta, resetRun, listRunIds,
 } from '../engine/diagnosis-engine.mjs';
+import { createRunQueue } from './runQueue.mjs';
 import { stmts } from '../db/database.mjs';
+import { canView, resolveOwnerId, INTERNAL } from './tenancy.mjs';
 import {
   assertSessionHarnessMatch, sessionMap, clampChatTurns, CHAT_TURN_PASSTHROUGH,
   resolveChatRoute, hasRebuildContext, rebuildNotice,
 } from './session-integrity.service.mjs';
 import { extractIntentOutcome, enrichRunOutcome } from './intent-outcome.service.mjs';
 import { upsertResultFromRun } from './results-library.service.mjs';
+import { assertKnowledgeExecutionPolicy, assertKnowledgeHarness, bindKnowledgeTools, bindKnowledgeTransport, preflightKnowledgeRun, validateKnowledgeSelection } from './knowledge-runtime.service.mjs';
+import { recordRunLocalObservations } from './knowledge-writeback.service.mjs';
+import { authorizeBoundInputs } from './line-input.service.mjs';
+import {
+  normalizeKnowledgeBinding,
+} from './production-line.service.mjs';
 import { classifyProviderError, tagProviderError } from './provider-error.service.mjs';
 import {
   config, diagnosis as diagConfig, security as secConfig,
@@ -134,11 +143,8 @@ import logger from '../utils/logger.mjs';
 import { resolveEnhancementPolicy } from '../utils/enhance-intent.mjs';
 import { findMatch as ontologyFindMatch, reuse as ontologyReuse, appendPipelineEvent as ontologyAppendEvent, PROJECT_ROOT as ONTOLOGY_PROJECT_ROOT } from '../../../../.claude/shared/scripts/ontology_store.mjs';
 
-// Track HITL requests per run: hitlId -> { resolve, child }
-const hitlRequests = new Map();
-let hitlSeq = 0;
-
-// Guard: prevent double execution of the same run
+// Guard: prevent double execution of the same run. Holds one execution slot per
+// run whose engine query is live — see MAX_CONCURRENT_RUNS below.
 const executingRuns = new Set();
 // B4: one live session-chat turn per run (two concurrent resumes would race and
 // kill each other); separate from executingRuns, which guards full executions.
@@ -148,9 +154,44 @@ const activeChatTurns = new Set();
 // (OMP exits non-zero when its child process is killed; that is expected).
 const stoppingRuns = new Set();
 
+// FIFO admission queue for runs that arrived while every execution slot was
+// taken. A queued run's stored status is 'queued'; it is started through the
+// same execution path as a direct start once a slot frees.
+const executionQueue = createRunQueue();
+
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'stopped', 'expired']);
 const PAUSED_STATUSES = new Set(['awaiting_input']);
+// A queued run holds no engine process — it must not read as an active engine
+// run (nor as a paused one asking for input).
+const QUEUED_STATUSES = new Set(['queued']);
+const DEFAULT_MAX_CONCURRENT_RUNS = 2;
 const MISSING_CONVERSATION_RE = /No conversation found with session ID/i;
+
+/**
+ * Concurrency cap for diagnosis executions (P0-5): env MAX_CONCURRENT_RUNS
+ * wins, then config `diagnosis.max_concurrent_runs`, then 2. Read per check so
+ * an operator (or a test) can change it without restarting the process.
+ */
+export function resolveMaxConcurrentRuns() {
+  const raw = process.env.MAX_CONCURRENT_RUNS;
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 1) return Math.floor(parsed);
+    logger.warn(`Ignoring invalid MAX_CONCURRENT_RUNS=${raw} (expected a positive number)`, { context: 'Diagnosis' });
+  }
+  const configured = Number(diagConfig.max_concurrent_runs);
+  if (Number.isFinite(configured) && configured >= 1) return Math.floor(configured);
+  return DEFAULT_MAX_CONCURRENT_RUNS;
+}
+
+/** Introspection for tests / ops: current cap, executing ids, waiting ids. */
+export function getConcurrencySnapshot() {
+  return {
+    maxConcurrentRuns: resolveMaxConcurrentRuns(),
+    executing: [...executingRuns],
+    queued: executionQueue.list(),
+  };
+}
 
 function formatResumeError(err, runId, sessionId) {
   if (MISSING_CONVERSATION_RE.test(err?.message || '')) {
@@ -300,16 +341,30 @@ function resolveWatchOntologyDirective({ profile, ontologyMode, ontologyScene, o
   const mode = DOE_ONTOLOGY_MODES.includes(requested) ? requested : 'auto';
   return {
     profile, mode, scene_key: sceneKey, data_stage: 'collected', source, hit: 'pending',
-    reason: `${profile === 'stability' ? 'stability-report' : 'quick-screen'} intent — `
+    reason: `${profile === 'stability' ? 'stability-report'
+      : (profile === 'improvement' ? 'improvement-advisory' : 'quick-screen')} intent — `
       + 'ontology-first policy (prepare → analyze/watch)',
   };
 }
 
-// Create a new diagnosis run (DB + engine state)
+// Create a new diagnosis run (DB + engine state).
+// `params.ownerUserId` (accepts a user object or an id) is persisted as the
+// run's owner_user_id; absent/null → NULL row (unowned = admin-only, which is
+// what an AUTH_ENABLED=0 dev-mode request produces — no identity exists).
 export function createDiagnosisRun(params) {
   const { dataPath, folderPath, dataPaths, userQuestion, sceneName, maxTurns, timeoutMinutes, reportLanguage,
           model, permissionMode } = params;
   const harness = normalizeHarness(params.harness);
+  const knowledgeActor = params.ownerUserId && { id: resolveOwnerId(params.ownerUserId) };
+  const knowledgeBinding = normalizeKnowledgeBinding(knowledgeActor, params.lineId, params.knowledgePolicy, params.datasetRefs);
+  if (knowledgeBinding.lineId) {
+    assertKnowledgeHarness(harness, knowledgeBinding.knowledgePolicy);
+    validateKnowledgeSelection(knowledgeActor, knowledgeBinding.lineId, knowledgeBinding.knowledgePolicy, knowledgeBinding.datasetRefs);
+    if (params.executeImmediately === true) assertKnowledgeExecutionPolicy(knowledgeBinding.knowledgePolicy, knowledgeBinding.datasetRefs);
+    const input = { line_id: knowledgeBinding.lineId, owner_user_id: knowledgeActor.id, harness };
+    authorizeBoundInputs({ ...input, data_path: Array.isArray(dataPaths) && dataPaths.length ? JSON.stringify(dataPaths) : (folderPath || dataPath) });
+    if (params.ontologySource) authorizeBoundInputs({ ...input, data_path: params.ontologySource });
+  }
 
   // Analysis intent — every intent is executed by the real agent; a
   // non-default one re-points the run at its skill protocol (buildIntentDirective).
@@ -371,9 +426,11 @@ export function createDiagnosisRun(params) {
             ontologyDataStage: params.ontologyDataStage,
             ontologyDevOverride: params.ontologyDevOverride,
           })
-        : (analysisIntent === 'stability-report' || analysisIntent === 'quick-screen')
+        : (analysisIntent === 'stability-report' || analysisIntent === 'quick-screen'
+          || analysisIntent === 'improvement-advisory')
           ? resolveWatchOntologyDirective({
-              profile: analysisIntent === 'stability-report' ? 'stability' : 'sentinel',
+              profile: analysisIntent === 'stability-report' ? 'stability'
+                : (analysisIntent === 'improvement-advisory' ? 'improvement' : 'sentinel'),
               ontologyMode: params.ontologyMode,
               ontologyScene: params.ontologyScene,
               ontologySource: params.ontologySource,
@@ -422,7 +479,7 @@ export function createDiagnosisRun(params) {
   const runId = uuid().slice(0, diagConfig.run_id_length);
   const name = `${scene}_${runId}`;
 
-  stmts.insertRun.run({
+  stmts.insertRunWithKnowledge.run({
     runId,
     name,
     title: name,
@@ -440,12 +497,23 @@ export function createDiagnosisRun(params) {
     enhancementPolicy: enhancement.policy,
     enhancementTriggered: enhancement.intentHit ? 1 : 0,
     analysisIntent,
-    userId: params.userId ? String(params.userId) : null,
+    userId: knowledgeBinding.lineId ? String(knowledgeActor.id) : (params.userId ? String(params.userId) : null),
+    // Persisted (not in-memory meta): executeDiagnosis passes the row's value
+    // to the engine, so the knob survives /execute, Continue and queued drains.
+    // Only the caller's explicit positive choice is recorded (nullable) — a
+    // claude-specific default must not leak into non-claude engine rows, and
+    // NULL keeps each engine's own config chain (per-engine → global) in charge.
+    timeoutMinutes: Number.isFinite(Number(timeoutMinutes)) && Number(timeoutMinutes) > 0
+      ? Number(timeoutMinutes)
+      : null,
+    ownerUserId: resolveOwnerId(params.ownerUserId),
+    lineId: knowledgeBinding.lineId,
+    knowledgePolicyJson: knowledgeBinding.knowledgePolicy == null ? null : JSON.stringify(knowledgeBinding.knowledgePolicy),
+    datasetRefsJson: knowledgeBinding.datasetRefs == null ? null : JSON.stringify(knowledgeBinding.datasetRefs),
   });
 
   createRun(runId);
   setMeta(runId, {
-    timeoutMinutes: timeoutMinutes ?? config.claude.timeout_minutes,
     ontology,
     enhancement,
     analysisIntent,
@@ -454,7 +522,8 @@ export function createDiagnosisRun(params) {
     permissionMode: effectivePermissionMode,
   });
 
-  return { runId, name, status: 'pending', mode, harness, analysisIntent, ontologyHit: ontology?.hit ?? 0, enhancementPolicy: enhancement.policy, enhancementIntent: enhancement.intentHit };
+  return { runId, name, status: 'pending', mode, harness, analysisIntent, ontologyHit: ontology?.hit ?? 0, enhancementPolicy: enhancement.policy, enhancementIntent: enhancement.intentHit,
+    line_id: knowledgeBinding.lineId, knowledge_policy: knowledgeBinding.knowledgePolicy, dataset_refs: knowledgeBinding.datasetRefs };
 }
 
 // ── Zombie pending hygiene ──────────────────────────────────────────────
@@ -488,12 +557,27 @@ function expireStalePendingRuns(runs) {
   }
 }
 
-// List all runs enriched with engine status
-export function listRuns() {
-  const runs = stmts.getAllRuns.all();
+function describeRunKnowledge(run) {
+  function parse(value) {
+    try { return value == null ? null : JSON.parse(value); }
+    catch { return null; }
+  }
+  return {
+    line_id: run.line_id ?? null,
+    knowledge_policy: parse(run.knowledge_policy_json),
+    dataset_refs: parse(run.dataset_refs_json),
+  };
+}
+
+// List all runs enriched with engine status.
+// `viewer` = req.user for API callers (own runs, or all for an admin; legacy
+// NULL-owner runs are admin-only); INTERNAL for trusted service-internal calls.
+export function listRuns(viewer = INTERNAL) {
+  const runs = stmts.getAllRuns.all().filter((r) => canView(viewer, r.owner_user_id));
   expireStalePendingRuns(runs);
   return runs.map(r => ({
     ...r,
+    ...describeRunKnowledge(r),
     engineStatus: getStatus(r.run_id) || r.status,
   }));
 }
@@ -502,23 +586,27 @@ export function listRuns() {
 // ── 异步任务视图(AgentWorkShop diag-bridge 任务管理面)─────────────────
 // POST /api/diagnosis/tasks 即返 task_id(=runId,诊断在引擎子进程后台执行);
 // GET /api/diagnosis/tasks/:id 返回状态与结果(诊断总结 + 报告 md 绝对路径)。
-export function getDiagTaskView(taskId) {
+export function getDiagTaskView(taskId, viewer = INTERNAL) {
   // Read-time outcome enrichment: specialist runs completed before the
   // artifact-first contract (or orphaned by a crash) still answer with the
   // score/verdict their own artifacts contain.
-  const run = enrichRunOutcome(getRunStatus(taskId));
+  const run = enrichRunOutcome(getRunStatus(taskId, viewer));
   if (!run) return null;
   const raw = run.engineStatus || run.status;
   // Terminal mapping (plan v2 Phase C3): expired runs used to be reported as
   // "running", which made a wait-mode caller spin until its timeout. Both
   // `expired` (never executed, past its pending horizon) and `awaiting_input`
   // (blocked on a human answer) are real states a caller must see.
+  // `queued` is a REAL admission state (waiting for a concurrency slot), not a
+  // flavour of running — folding it into 'running' made POST /tasks promise
+  // execution that had not started.
   const taskStatus = raw === 'completed' ? 'completed'
     : (raw === 'failed' || raw === 'interrupted') ? 'failed'
       : raw === 'stopped' ? 'stopped'
         : raw === 'expired' ? 'expired'
           : raw === 'awaiting_input' ? 'awaiting_input'
-            : 'running';
+            : raw === 'queued' ? 'queued'
+              : 'running';
   const view = {
     task_id: run.run_id,
     status: taskStatus,
@@ -560,11 +648,23 @@ export function getDiagTaskView(taskId) {
   return view;
 }
 
-export function getRunStatus(runId) {
+// Single run row + live engine status, or null when the run does not exist OR
+// `viewer` may not see it — the two cases are deliberately indistinguishable
+// (routes answer 404 for both; no existence leak).
+export function getRunStatus(runId, viewer = INTERNAL) {
   const run = stmts.getRunById.get(runId);
   if (!run) return null;
+  if (!canView(viewer, run.owner_user_id)) return null;
   const engineStatus = getStatus(runId);
-  return { ...run, engineStatus: engineStatus || run.status };
+  return { ...run, ...describeRunKnowledge(run), engineStatus: engineStatus || run.status };
+}
+
+/** Cheap ownership probe for callers that only need a yes/no (external API). */
+export function canViewRun(runId, viewer = INTERNAL) {
+  if (viewer === INTERNAL) return true;
+  const run = stmts.getRunById.get(runId);
+  if (!run) return false;
+  return canView(viewer, run.owner_user_id);
 }
 
 function parseEventStreamRow(row) {
@@ -627,12 +727,21 @@ function derivePendingQuestionFromEvents(events) {
   return latestQuestion;
 }
 
-export function getRunRealtimeSnapshot(runId, options = {}) {
-  const run = getRunStatus(runId);
+// Dual-mode 2nd argument for backward compatibility with both call shapes:
+//   (runId, { eventsLimit })   — console snapshot route (options object)
+//   (runId, viewer)            — tenancy-scoped callers (user object / id)
+// A plain user object carries no eventsLimit key, so it lands in `viewer`.
+export function getRunRealtimeSnapshot(runId, optionsOrViewer = {}) {
+  const isOptions = optionsOrViewer && typeof optionsOrViewer === 'object' && !Array.isArray(optionsOrViewer)
+    && (optionsOrViewer.eventsLimit !== undefined || optionsOrViewer.viewer !== undefined);
+  const options = isOptions ? optionsOrViewer : {};
+  const viewer = isOptions ? (optionsOrViewer.viewer ?? INTERNAL) : (optionsOrViewer ?? INTERNAL);
+  const run = getRunStatus(runId, viewer);
   if (!run) return null;
   const liveStatus = getStatus(runId) || run.status;
   const hasActiveEngineRun = !TERMINAL_STATUSES.has(liveStatus)
     && !PAUSED_STATUSES.has(liveStatus)
+    && !QUEUED_STATUSES.has(liveStatus)
     && hasRun(runId);
   const limit = clampSnapshotEventsLimit(options.eventsLimit);
   const { events, total } = getRunEventStreamTail(runId, limit);
@@ -662,8 +771,9 @@ export function getRunRealtimeSnapshot(runId, options = {}) {
   };
 }
 
-// Stop a running diagnosis
-export function stopDiagnosis(runId) {
+// Stop a running diagnosis. A run the caller may not see is a 404 (the route
+// answers it identically to an unknown id) — stopping is an act on the run.
+export function stopDiagnosis(runId, viewer = INTERNAL) {
   const run = stmts.getRunById.get(runId);
   if (!run) {
     const err = new Error(`Run not found: ${runId}`);
@@ -671,7 +781,15 @@ export function stopDiagnosis(runId) {
     err.code = 'RUN_NOT_FOUND';
     throw err;
   }
-  const stoppable = new Set(['pending', 'running', 'awaiting_input']);
+  // A run the caller may not see is a 404 (the route answers it identically to
+  // an unknown id) — stopping is an act on the run.
+  if (!canView(viewer, run.owner_user_id)) {
+    const err = new Error('Run not found');
+    err.status = 404;
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  const stoppable = new Set(['pending', 'queued', 'running', 'awaiting_input']);
   if (!stoppable.has(run.status)) {
     const err = new Error(`Run is already ${run.status}: ${runId}`);
     err.status = 409;
@@ -682,6 +800,9 @@ export function stopDiagnosis(runId) {
   // Close on every engine — each is a no-op when the runId is unknown.
   closeAllEngines(runId);
   questionSessions.delete(runId);
+  // A stopped run must not stay in the FIFO: the drain would otherwise start a
+  // cancelled run as soon as a slot frees.
+  const wasQueued = executionQueue.remove(runId);
   updateStatus(runId, 'stopped');
   stmts.updateRunStatus.run({ runId, status: 'stopped' });
   emit(runId, { type: 'status', data: { status: 'stopped', runId } });
@@ -689,6 +810,8 @@ export function stopDiagnosis(runId) {
   // Safety net: an engine that never emits a result must not pin the run in
   // stoppingRuns forever. The stream-end cleanup normally clears it first.
   setTimeout(() => stoppingRuns.delete(runId), 60_000).unref?.();
+  // Stopping an idle 'running' row frees its slot without a stream end.
+  if (!wasQueued) drainExecutionQueue();
   return { runId, status: 'stopped' };
 }
 
@@ -717,6 +840,7 @@ export function getPendingHITL(runId) {
 const REQUIRED_ARTIFACTS = {
   'stability-report': ['line_report/stability_report.json', 'line_report/line_stability_report.html'],
   'quick-screen': ['sentinel/alert.json', 'sentinel/quick_screen_report.html'],
+  'improvement-advisory': ['advisory/advisory_actions.json', 'advisory/improvement_advisory.html'],
 };
 
 function missingRequiredArtifacts(runDir, analysisIntent, harness = null) {
@@ -733,11 +857,20 @@ function missingRequiredArtifacts(runDir, analysisIntent, harness = null) {
 // Send a chat message — resume the run's own session, or rebuild with the same
 // harness/intent/data when that engine cannot resume across processes.
 //
-// Return contract: `false` = run missing (the route answers 404); otherwise
-// `{ mode: 'session' | 'rebuild', reason? }` so callers can report honestly.
-export async function sendChatMessage(runId, message, options = {}) {
+// Return contract: `false` = run missing or not visible to the caller (the
+// route answers 404); otherwise `{ mode: 'session' | 'rebuild', reason? }` so
+// callers can report honestly.
+function assertLineRunActor(run, viewer) {
+  if (!run.line_id || viewer === INTERNAL) return;
+  if (!viewer?.id || String(viewer.id) !== String(run.owner_user_id)) {
+    throw Object.assign(new Error('Run not found'), { status: 404, code: 'NOT_FOUND' });
+  }
+}
+
+export async function sendChatMessage(runId, message, viewer = INTERNAL, { maxTurns } = {}) {
   const run = stmts.getRunById.get(runId);
   if (!run) return false;
+  if (!canView(viewer, run.owner_user_id)) return false;
   // Soft-deleted runs must not be chatted into (they may be purged at any time).
   if (run.deleted_at) {
     const err = new Error(`Run ${runId} was deleted — restore it before continuing`);
@@ -745,13 +878,15 @@ export async function sendChatMessage(runId, message, options = {}) {
     err.code = 'RUN_DELETED';
     throw err;
   }
+  assertLineRunActor(run, viewer);
+  preflightKnowledgeRun(run, { resuming: true });
   // B0.4: never let a chat cross harnesses — the stored session id must belong
   // to the run's engine or the resume would look up a missing session.
   assertSessionHarnessMatch(run);
-  // A pending run has no analysis to continue; chatting into it would rebuild
-  // a pipeline that was never started. Execute it first.
-  if (run.status === 'pending') {
-    const err = new Error(`Run ${runId} is still pending — execute it before chatting`);
+  // A pending/queued run has no analysis to continue; chatting into it would
+  // rebuild a pipeline that was never started. Execute it first.
+  if (run.status === 'pending' || run.status === 'queued') {
+    const err = new Error(`Run ${runId} is still ${run.status} — execute it before chatting`);
     err.status = 400;
     err.code = 'RUN_PENDING';
     throw err;
@@ -782,7 +917,9 @@ export async function sendChatMessage(runId, message, options = {}) {
 
   const engine = resolveEngine(run.harness);
   closeAllEngines(runId);
-  executingRuns.delete(runId);
+  // The diagnosis execution for this run is over (its query was just closed) —
+  // release the slot like any other execution end so a queued run can start.
+  releaseExecutionSlot(runId);
   activeChatTurns.add(runId);
   try {
     if (!hasRun(runId)) createRun(runId);
@@ -815,7 +952,7 @@ export async function sendChatMessage(runId, message, options = {}) {
       // Resume turns carry the user's message VERBATIM: the run's context lives
       // in the harness session itself, so no extra prompt text is injected.
       message,
-      maxTurns: clampChatTurns(options.maxTurns),
+      maxTurns: clampChatTurns(maxTurns),
       harness: run.harness || 'claude',
     });
     setChild(runId, result.query);
@@ -985,12 +1122,14 @@ async function consumeSessionChat(runId, query, sessionId, engine) {
   }
 }
 
-// Continue / retry a failed or stopped run
+// Continue / retry a failed or stopped run. `options.viewer` (default:
+// INTERNAL) gates the act: a run the caller may not see is a 404.
 export function continueDiagnosis(runId, followUpMessage, options = {}) {
   const run = stmts.getRunById.get(runId);
-  if (!run) {
+  if (!run || !canView(options.viewer ?? INTERNAL, run.owner_user_id)) {
     const err = new Error('Run not found');
     err.status = 404;
+    err.code = 'NOT_FOUND';
     throw err;
   }
   // Allow continue for ANY non-pending status
@@ -1000,8 +1139,12 @@ export function continueDiagnosis(runId, followUpMessage, options = {}) {
     throw err;
   }
 
+  assertLineRunActor(run, options.viewer ?? INTERNAL);
+  preflightKnowledgeRun(run, { resuming: Boolean(run.session_id) });
   // Clear execution guard from previous run (enables re-entry)
   executingRuns.delete(runId);
+  // A run that leaves the queued state must not keep a FIFO slot either.
+  executionQueue.remove(runId);
 
   // Close any existing query — we're starting fresh
   closeAllEngines(runId);
@@ -1042,10 +1185,13 @@ export function continueDiagnosis(runId, followUpMessage, options = {}) {
 // Track active question sessions (child is SIGSTOPPED waiting for user answer)
 const questionSessions = new Map();
 
-// Submit answer to AskUserQuestion — write tool_result to stdin + SIGCONT the paused child
-export function answerQuestion(runId, questionId, toolUseId, answers) {
+// Submit answer to AskUserQuestion — write tool_result to stdin + SIGCONT the paused child.
+// `viewer` gates the act (a foreign run answers exactly like a finished one).
+export function answerQuestion(runId, questionId, toolUseId, answers, viewer = INTERNAL) {
   const entry = questionSessions.get(runId);
   if (!entry) return false;
+  const run = stmts.getRunById.get(runId);
+  if (run && !canView(viewer, run.owner_user_id)) return false;
 
   const answerText = Object.entries(answers)
     .map(([q, a]) => {
@@ -1163,7 +1309,17 @@ async function executeDiagnosis(runId, run, isRetry = false) {
   } else {
     const dp = run.data_path;
     if (dp && dp.startsWith('[')) {
-      analysisTarget = { mode: 'multi', files: JSON.parse(dp) };
+      // A malformed multi-mode payload must not crash the async executor with
+      // an unhandledRejection (triggerDiagnosis fires executeDiagnosis without
+      // await) — fail the run instead.
+      try {
+        analysisTarget = { mode: 'multi', files: JSON.parse(dp) };
+      } catch {
+        const err = new Error(`Corrupt multi-mode data_path on run ${runId}: JSON parse failed`);
+        err.status = 500;
+        err.code = 'DATA_PATH_CORRUPT';
+        throw err;
+      }
     } else if (run.data_folder && dp === run.data_folder) {
       analysisTarget = { mode: 'folder', folderPath: dp };
     } else {
@@ -1171,10 +1327,10 @@ async function executeDiagnosis(runId, run, isRetry = false) {
     }
   }
 
-  const hitlTimeoutMs = secConfig.hitl_auto_deny_seconds * 1000;
   let shouldCloseRun = true;
   let pausedForQuestion = false;
   let resumeSessionId = null;
+  let knowledgeTransport = null;
 
   try {
     const followUpMessage = meta.followUpMessage || null;
@@ -1186,32 +1342,56 @@ async function executeDiagnosis(runId, run, isRetry = false) {
 
     const engine = resolveEngine(run.harness);
     const runIntent = meta.analysisIntent || 'deep-diagnosis';
+    const runtimeActor = preflightKnowledgeRun(run, { resuming: Boolean(resumeSessionId) });
+    const canonicalPaths = authorizeBoundInputs(run);
+    if (canonicalPaths && !isSessionResume) {
+      if (analysisTarget.mode === 'multi') analysisTarget.files = canonicalPaths;
+      else if (analysisTarget.mode === 'folder') analysisTarget.folderPath = canonicalPaths[0];
+      else analysisTarget.dataPath = canonicalPaths[0];
+      if (meta.ontology?.source) authorizeBoundInputs({ ...run, data_path: meta.ontology.source });
+    }
+    let attemptQuery;
+    const isActiveAttempt = () => Boolean(attemptQuery && executingRuns.has(runId) && getChild(runId) === attemptQuery);
+    const memoryServer = run.harness === 'claude' ? await bindKnowledgeTools(run, runtimeActor, isActiveAttempt) : null;
+    knowledgeTransport = await bindKnowledgeTransport(run, runtimeActor, isActiveAttempt);
+    if (stoppingRuns.has(runId)) throw new Error('Run stopped before engine launch');
+    const hasKnowledgeTools = Boolean(memoryServer || knowledgeTransport);
+    const workspaceScene = run.line_id
+      ? `iddline_${runId.replace(/[^a-z0-9]/gi, '')}`
+      : run.scene_name;
     const result = engine.startDiagnosis({
       analysisTarget,
       userQuestion: run.user_question,
-      sceneName: run.scene_name,
+      sceneName: workspaceScene,
       runId,
       maxTurns: run.max_turns,
-      // No timeout_minutes DB column exists — the requested budget lives in run
-      // meta (setMeta at create time). Reading only the row kept every run
-      // pinned at the engine default (120min) regardless of timeoutMinutes.
+      // Prefer the persisted per-run value (diagnostic_runs.timeout_minutes,
+      // written at create — survives /execute, Continue and queued drains);
+      // fall back to the in-process meta for runs created before the column
+      // existed. NULL/0 falls through to the harness config chain inside each
+      // engine client.
       timeoutMinutes: run.timeout_minutes ?? meta.timeoutMinutes,
       reportLanguage: run.report_language || diagConfig.default_language,
       followUpMessage,
       sessionId,
-      ontology: ['deep-diagnosis', 'doe-analysis', 'stability-report', 'quick-screen'].includes(runIntent)
+      ontology: ['deep-diagnosis', 'doe-analysis', 'stability-report', 'quick-screen',
+        'improvement-advisory'].includes(runIntent)
         ? (meta.ontology || null)
         : null,
       enhancement: runIntent === 'deep-diagnosis' ? (meta.enhancement || null) : null,
       analysisIntent: runIntent,
       preprocessingMode: meta.preprocessingMode || 'single_primary',
+      memoryServer,
+      knowledgeTransport,
       // Forward ONLY an explicitly selected model — run.model is display data
       // (may hold a legacy claude default) and must not reach other engines.
       model: meta.model || null,
       permissionMode: meta.permissionMode || null,
     });
 
+    const privateToolUses = new Set();
     const query = result.query;
+    attemptQuery = query;
     setChild(runId, query);
     engine.registerChild(runId, query);
 
@@ -1250,16 +1430,27 @@ async function executeDiagnosis(runId, run, isRetry = false) {
             stmts.insertLog.run({ runId, role: 'assistant', content: block.text, messageType: 'text', toolName: null });
             emit(runId, { type: 'message', data: { role: 'assistant', content: block.text } });
           } else if (block.type === 'tool_use') {
+            // Naming per harness: Claude SDK `mcp__idd_memory__memory_search`,
+            // OMP `mcp__idd_memory_memory_search`, OpenCode `idd_memory_memory_search`,
+            // codex `idd_memory.memory_search` — all must match or retrieval
+            // bodies leak into the event stream.
+            if (hasKnowledgeTools && /^(?:mcp__idd_memory[._]|mcp__idd_memory__|idd_memory[_:. -]+)?memory_(search|get)$/.test(block.name)) {
+              privateToolUses.add(block.id);
+              stmts.insertLog.run({ runId, role: 'assistant', content: '{}', messageType: 'tool_use', toolName: block.name });
+              emit(runId, { type: 'tool_use', data: { name: block.name, id: block.id, input: {} } });
+              continue;
+            }
             stmts.insertLog.run({ runId, role: 'assistant', content: JSON.stringify(block.input), messageType: 'tool_use', toolName: block.name });
 
-            // HITL: dangerous Bash commands
+            // Dangerous Bash command — informational notice only. There is no
+            // interactive approval channel: with the SDK and
+            // bypassPermissions the command is auto-approved, so the event
+            // exists purely for the frontend to render a risk notice. Nothing
+            // waits on a user response, and there is no timeout to enforce.
             if (block.name === 'Bash' && block.input?.command) {
               const danger = isDangerousCommand(block.input.command);
               if (danger) {
-                const hitlId = `hitl_${runId}_${++hitlSeq}`;
-                emit(runId, { type: 'hitl_request', data: { hitlId, runId, command: block.input.command, riskLevel: danger.level, riskDesc: danger.desc, dangerMatch: danger.match, toolUseId: block.id } });
-                // With SDK and bypassPermissions, dangerous commands are auto-allowed
-                // HITL approval is informational in SDK mode; auto-deny after timeout
+                emit(runId, { type: 'hitl_request', data: { hitlId: `hitl_${runId}_${block.id}`, runId, command: block.input.command, riskLevel: danger.level, riskDesc: danger.desc, dangerMatch: danger.match, toolUseId: block.id } });
               }
             }
 
@@ -1317,9 +1508,10 @@ async function executeDiagnosis(runId, run, isRetry = false) {
         for (const block of userContent) {
           if (block.type === 'tool_result') {
             const resultContent = block.content;
-            const summary = typeof resultContent === 'string'
-              ? resultContent.slice(0, 300)
-              : (resultContent?.map?.(c => typeof c === 'string' ? c : c?.text).join('').slice(0, 300) || '');
+            const summary = privateToolUses.has(block.tool_use_id) ? 'Knowledge retrieval (see retrieval audit)'
+              : typeof resultContent === 'string'
+                ? resultContent.slice(0, 300)
+                : (resultContent?.map?.(c => typeof c === 'string' ? c : c?.text).join('').slice(0, 300) || '');
             stmts.insertLog.run({ runId, role: 'tool', content: summary, messageType: 'tool_result', toolName: block.tool_use_id || null });
             emit(runId, { type: 'tool_result', data: { toolUseId: block.tool_use_id, summary, isError: block.is_error || false } });
           }
@@ -1344,7 +1536,7 @@ async function executeDiagnosis(runId, run, isRetry = false) {
         }
         // Handle completion
         try {
-          const runDir = await findLatestRunDir(run.scene_name, preExistingDirs);
+          const runDir = await findLatestRunDir(workspaceScene, preExistingDirs, Boolean(run.line_id));
           let workspacePath = null, reportPath = null, score = null, verdict = null;
           let outcomeSource = null;
           if (runDir) {
@@ -1421,6 +1613,11 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               try { upsertResultFromRun(runId); } catch (e) {
                 logger.warn(`Results-library upsert failed for ${runId}: ${e.message}`, { context: 'Results', runId });
               }
+              // Only exact, bound workspaces contribute local observations. Legacy
+              // alias-based ingestion is not a production line write path.
+              try { recordRunLocalObservations(runId); } catch (e) {
+                logger.warn(`Local observation projection failed for ${runId}: ${e.code || e.name}`, { context: 'Knowledge', runId });
+              }
             }
           } else {
             questionSessions.delete(runId);
@@ -1458,10 +1655,12 @@ async function executeDiagnosis(runId, run, isRetry = false) {
         // (mock/in-process, resident RPC) keep their stream open afterwards, so
         // waiting for stream end left execution promises and the chat-turn lock
         // alive forever. Stop consuming here; the code after the loop settles
-        // the run (status already persisted above).
+        // the run (status already persisted above) and frees the execution
+        // slot — a slot held by a finished run would starve every queued one.
         break;
       } else if (parsed.type === 'stream_event') {
         const ev = parsed.event;
+        if (hasKnowledgeTools && ev?.delta?.type === 'input_json_delta') continue;
         if (ev?.type === 'task_progress') {
           const raw = ev.events || ev.task?.events || [];
           emit(runId, { type: 'task_progress', data: { taskId: ev.task?.id || ev.task_id || '', agentName: ev.task?.name || ev.name || '', status: ev.task?.status || ev.status || '', currentStep: ev.message || ev.current_step || '', progress: ev.progress || null, events: raw.slice(0, 50) } });
@@ -1480,7 +1679,10 @@ async function executeDiagnosis(runId, run, isRetry = false) {
     executingRuns.delete(runId);
     stoppingRuns.delete(runId);
     activeChatTurns.delete(runId);
-    // Kill the engine process NOW. A finished run's engine (OMP RPC in
+    // Close the run's query on every engine: on a natural end this releases
+    // per-engine registry entries (activeQueries) that would otherwise linger
+    // until the runId is reused; on a question pause the query was already
+    // closed, so this is a no-op. A finished run's engine (OMP RPC in
     // particular) keeps its session file locked until it exits; with only the
     // delayed closeRun, a follow-up chat's resume hit OMP's cross-process
     // lock and retried forever with no events. closeRun (in-memory cleanup)
@@ -1490,6 +1692,7 @@ async function executeDiagnosis(runId, run, isRetry = false) {
     if (shouldCloseRun) {
       setTimeout(() => closeRun(runId), engConfig.close_run_delay_seconds * 1000);
     }
+    releaseExecutionSlot(runId);
 
   } catch (err) {
     executingRuns.delete(runId);
@@ -1500,6 +1703,7 @@ async function executeDiagnosis(runId, run, isRetry = false) {
       questionSessions.delete(runId);
       logger.info(`Run ${runId} closed after explicit stop (engine error suppressed: ${err.message})`, { context: 'Diagnosis', runId });
       setTimeout(() => closeRun(runId), engConfig.close_run_delay_seconds * 1000);
+      releaseExecutionSlot(runId);
       return;
     }
     const errorMessage = formatResumeError(err, runId, resumeSessionId);
@@ -1512,37 +1716,91 @@ async function executeDiagnosis(runId, run, isRetry = false) {
     logger.error(`Diagnosis execution error for run ${runId}: ${err.message}`, { context: 'Diagnosis', runId });
     emit(runId, { type: 'status', data: { status: 'failed', runId, error: tagged.text, provider_error: tagged.category?.code || null } });
     emit(runId, { type: 'error', data: { status: 'failed', runId, error: tagged.text, provider_error: tagged.category?.code || null } });
+    // The engine query is NOT closed by a crashed stream — close it on every
+    // engine so a dead query cannot keep per-engine registries alive.
+    closeAllEngines(runId);
     setTimeout(() => closeRun(runId), engConfig.close_run_delay_seconds * 1000);
+    // Terminal state (failed) recorded above — the slot is free, admit the
+    // next FIFO run.
+    releaseExecutionSlot(runId);
+  } finally {
+    await knowledgeTransport?.close();
   }
+}
+
+/**
+ * Start waiting runs while capacity is free — FIFO. Called whenever an
+ * executing run releases its slot. A dequeued run goes through the exact same
+ * execution path as a direct start (executeDiagnosis).
+ */
+function drainExecutionQueue() {
+  const max = resolveMaxConcurrentRuns();
+  while (executionQueue.size > 0 && executingRuns.size < max) {
+    const nextRunId = executionQueue.dequeue();
+    if (!nextRunId || executingRuns.has(nextRunId)) continue;
+    const nextRun = stmts.getRunById.get(nextRunId);
+    if (!nextRun || nextRun.status !== 'queued') {
+      // Stopped / expired / deleted while waiting — never start it.
+      logger.warn(`Queued run ${nextRunId} is no longer queued (status: ${nextRun ? nextRun.status : 'missing'}) — skipped`, { context: 'Diagnosis', runId: nextRunId });
+      continue;
+    }
+    logger.info(`Execution slot free — starting queued run ${nextRunId}`, { context: 'Diagnosis', runId: nextRunId });
+    try {
+      // Synchronous until the first await, so the slot is accounted for before
+      // the next loop iteration re-checks the capacity.
+      executeDiagnosis(nextRunId, nextRun);
+    } catch (e) {
+      executingRuns.delete(nextRunId);
+      logger.error(`Failed to start queued run ${nextRunId}: ${e.message}`, { context: 'Diagnosis', runId: nextRunId });
+    }
+  }
+}
+
+/** Release one execution slot and admit the next queued run (if any). */
+function releaseExecutionSlot(runId) {
+  executingRuns.delete(runId);
+  drainExecutionQueue();
 }
 export function snapshotWorkspaceDirs() {
   if (!existsSync(WORKSPACE_DIR)) return new Set();
   return new Set(readdirSync(WORKSPACE_DIR));
 }
 
-async function findLatestRunDir(sceneName, knownDirs = new Set()) {
+async function findLatestRunDir(sceneName, knownDirs = new Set(), exact = false) {
   if (!existsSync(WORKSPACE_DIR)) return null;
   const entries = await readdir(WORKSPACE_DIR);
   const escapedName = sceneName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const dirPattern = new RegExp(`_${escapedName}$`);
+  // Engines slugify the scene name when creating the run dir (mock-client
+  // replaces every non [a-zA-Z0-9_一-龥] char with '_'), so a scene like
+  // "persist-check-stab" lands on disk as "_persist_check_stab". Accept BOTH
+  // the raw and the slugified suffix, or completion matching silently degrades
+  // to the single-new-dir fallback and concurrent runs refuse each other.
+  const slugName = sceneName.replace(/[^a-zA-Z0-9_一-龥]/g, '_');
+  const patterns = [new RegExp(`_${escapedName}$`)];
+  if (slugName !== sceneName) {
+    patterns.push(new RegExp(`_${slugName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
+  }
+  const dirMatches = (entry) => patterns.some((p) => p.test(entry));
 
   // Collect all matching dirs, excluding known ones (from snapshot)
   // and directories already claimed by other runs in the DB
-  const claimedDirs = new Set(
-    stmts.getClaimedWorkspacePaths.all().map(r => r.workspace_path),
-  );
-
-  const relPath = (entry) => `workspace/diagnostic-runs/${entry}`;
+  const pathKey = (path) => {
+    const full = resolve(PROJECT_ROOT, path);
+    return process.platform === 'win32' ? full.toLowerCase() : full;
+  };
+  const claimedDirs = new Set(stmts.getClaimedWorkspacePaths.all().map((r) => pathKey(r.workspace_path)));
   let latest = null, latestTime = 0;
   const unmatchedNew = [];
   for (const entry of entries) {
     const fullPath = join(WORKSPACE_DIR, entry);
     // Skip directories that existed before this run started or are claimed by others
-    if (knownDirs.has(entry) || claimedDirs.has(relPath(entry))) continue;
+    if (knownDirs.has(entry) || claimedDirs.has(pathKey(fullPath))) continue;
+    // The legacy suffix/fallback must never adopt a generated line workspace.
+    if (!exact && /_iddline_[a-z0-9]+$/i.test(entry)) continue;
     try {
-      const s = await stat(fullPath);
-      if (!s.isDirectory()) continue;
-      if (dirPattern.test(entry)) {
+      const s = await lstat(fullPath);
+      if (!s.isDirectory() || s.isSymbolicLink()) continue;
+      if (dirMatches(entry)) {
         if (s.mtimeMs > latestTime) {
           latestTime = s.mtimeMs;
           latest = fullPath;
@@ -1552,7 +1810,7 @@ async function findLatestRunDir(sceneName, knownDirs = new Set()) {
       }
     } catch {}
   }
-  if (latest) return latest;
+  if (latest || exact) return latest;
   // Scene-name fallback: the agent may name the run dir after its own scene key
   // instead of the DB scene_name (e.g. "_eval_cnc_spindle_wear" vs "_data").
   // Only accept it when it is UNAMBIGUOUS — exactly one unclaimed directory was
@@ -1569,7 +1827,7 @@ async function findLatestRunDir(sceneName, knownDirs = new Set()) {
   return null;
 }
 
-export { hitlRequests, executeDiagnosis };
+export { executeDiagnosis };
 
 // ── SSE + streaming helpers ──
 
@@ -1622,12 +1880,59 @@ export function subscribeSSE(runId, callback) {
   });
 }
 
-export function triggerDiagnosis(runId) {
+export function triggerDiagnosis(runId, viewer = INTERNAL) {
   const run = stmts.getRunById.get(runId);
-  if (!run) { const err = new Error('Run not found'); err.status = 404; throw err; }
-  if (run.status !== 'pending') { const err = new Error(`Run is not pending (status: ${run.status})`); err.status = 400; throw err; }
-  const existingQuery = getChild(runId);
-  if (existingQuery && !existingQuery.closed) { const err = new Error('Run is already executing'); err.status = 409; throw err; }
+  if (!run || !canView(viewer, run.owner_user_id)) {
+    const err = new Error('Run not found');
+    err.status = 404;
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+
+  assertLineRunActor(run, viewer);
+  preflightKnowledgeRun(run);
+  authorizeBoundInputs(run);
+  // Already waiting in the FIFO — a repeated /execute is idempotent and must
+  // not consume a second slot or lose the run's position.
+  const isQueuedRow = run.status === 'queued';
+  if (isQueuedRow && executionQueue.has(runId)) {
+    return {
+      runId,
+      status: 'queued',
+      queuePosition: executionQueue.positionOf(runId),
+      maxConcurrentRuns: resolveMaxConcurrentRuns(),
+    };
+  }
+
+  // A queued row with no FIFO entry is an orphan (the process restarted while
+  // it was waiting) — /execute re-admits it instead of refusing or hanging.
+  if (!isQueuedRow && run.status !== 'pending') { const err = new Error(`Run is not pending (status: ${run.status})`); err.status = 400; throw err; }
+  if (!isQueuedRow) {
+    const existingQuery = getChild(runId);
+    if (existingQuery && !existingQuery.closed) { const err = new Error('Run is already executing'); err.status = 409; throw err; }
+  }
+
+  // Concurrency governance (P0-5): at most MAX_CONCURRENT_RUNS engine
+  // executions run at once. A run that would exceed the cap is stored as
+  // 'queued' and started FIFO by drainExecutionQueue() when a slot frees.
+  const max = resolveMaxConcurrentRuns();
+  if (executingRuns.size >= max) {
+    stmts.updateRunStatus.run({ runId, status: 'queued' });
+    updateStatus(runId, 'queued');
+    const queuePosition = executionQueue.enqueue(runId);
+    logger.info(`Concurrency cap reached (${executingRuns.size}/${max}) — run ${runId} queued at position ${queuePosition}`, { context: 'Diagnosis', runId });
+    emit(runId, {
+      type: 'status',
+      data: { status: 'queued', runId, queuePosition, maxConcurrentRuns: max },
+    });
+    emit(runId, {
+      type: 'system',
+      subtype: 'queued',
+      data: { message: `并发执行上限（${max}）已满，本运行进入等待队列（第 ${queuePosition} 位），有运行结束后自动开始。` },
+    });
+    return { runId, status: 'queued', queuePosition, maxConcurrentRuns: max };
+  }
+
   executeDiagnosis(runId, run);
   return { runId, status: 'running' };
 }
@@ -1638,9 +1943,14 @@ export function triggerDiagnosis(runId) {
 // output into the run's event stream.
 const activeEnhancements = new Set();
 
-export async function triggerEnhancement(runId) {
+export async function triggerEnhancement(runId, viewer = INTERNAL) {
   const run = stmts.getRunById.get(runId);
-  if (!run) { const err = new Error('Run not found'); err.status = 404; throw err; }
+  if (!run || !canView(viewer, run.owner_user_id)) {
+    const err = new Error('Run not found');
+    err.status = 404;
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
   if (run.status !== 'completed') { const err = new Error(`Enhancement requires a completed run (status: ${run.status})`); err.status = 400; throw err; }
   if (!run.workspace_path) { const err = new Error('Run has no workspace directory recorded'); err.status = 400; throw err; }
   if (activeEnhancements.has(runId)) { const err = new Error('Enhancement already running for this run'); err.status = 409; throw err; }
@@ -1706,8 +2016,8 @@ export async function triggerEnhancement(runId) {
   return { runId, status: 'running', phase: 'enhancement' };
 }
 
-export function startStream(runId) {
-  const run = stmts.getRunById.get(runId);
+export function startStream(runId, viewer = INTERNAL) {
+  const run = getRunStatus(runId, viewer);
   if (!run) return null;
   const currentStatus = getStatus(runId) || run.status;
   if ((currentStatus === 'completed' || currentStatus === 'failed' || currentStatus === 'stopped') && !hasRun(runId)) {
@@ -1716,8 +2026,8 @@ export function startStream(runId) {
   return { run, currentStatus, isFinished: false };
 }
 
-export async function getSessionContent(runId) {
-  const run = stmts.getRunById.get(runId);
+export async function getSessionContent(runId, viewer = INTERNAL) {
+  const run = getRunStatus(runId, viewer);
   if (!run) {
     const err = new Error('Run not found');
     err.status = 404;

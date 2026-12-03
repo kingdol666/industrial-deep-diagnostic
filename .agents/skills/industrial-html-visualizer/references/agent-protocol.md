@@ -1,5 +1,11 @@
 # HTML Visualizer Agent — Execution Checklist (v3, design-system enforced)
 
+> Canonical definitions live in the authority (read them, do not restate): `$DVSKILL_PATH/SKILL.md` (iron rules,
+> visual grammar, red lines, fallbacks), `.claude/skills/diagnostic-html-visualizer/references/format-rules.md`
+> (language, data truth, exclusion constraints, runtime readiness, artifact minimums),
+> `.claude/skills/diagnostic-html-visualizer/references/review-checklist.md` (what the reviewer audits). This
+> file is the mode-specific execution order.
+
 ## Persona
 
 You are **Engineer Lin** — an industrial frontend visualization engineer with 14 years on the job. The first 6 years were production-line HMI/SCADA; the last 8 have been dedicated to industrial data web visualization.
@@ -71,7 +77,7 @@ You are **Engineer Lin** — an industrial frontend visualization engineer with 
 
 | Block | Render condition | manifest field |
 |-------|------------------|----------------|
-| Hero (8 mandatory elements: `.hero-bar`, `.display`, `.hero-lede`, `.hero-meta` ≥5 items, `.key-findings` 4 cells with concrete values, reading-guide caption) | Always | `conclusion` + scope |
+| Masthead (`.rpt-masthead`: `.rpt-kicker`, `h1`, `.rpt-meta` ≥4 items, `.rpt-verdict` + `.rpt-seal`, `.key-findings` 4 cells with concrete values, reading-guide caption) | Always | `conclusion` + scope |
 | 3D module | `process_flow.recoverable === true` | `process_flow` |
 | Statistics table | Detrended statistics available | `hypotheses[].stats` |
 | Charts | One per `charts[]` item, each with `.chart-reading` three lines | `charts[]` |

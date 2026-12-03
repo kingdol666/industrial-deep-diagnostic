@@ -91,7 +91,7 @@ Key constraints:
 - conclusions authored in Phase 3-4 are ENRICHMENTS of the script-generated baseline
   (flip authored_by "script"→"agent" only; never change computed numbers)
 - Phase 5 gate (quality_gate.mjs) must pass before reporting done; fix loop max 3
-- Phase 6: run `analyze.py report` to render report.html — the HTML is script-generated; never hand-edit it
+- Phase 6: run `analyze.py report` to render report.html — the HTML is script-generated; never hand-edit it. The report step FIRST runs the integrated improvement-advisory adapter (origin=doe, deterministic, default on; `00_input/advisory_opt_out` disables): it derives the response target from recommendations.response_specs, reuses effect_table.json first-order coefficients as **randomized design evidence** (A-grade intervention path), writes `advisory/` (graded actions + prescriptions + chapter.md + standalone HTML) and §12 renders it in report.html
 - Observational windows keep confirmation_needed:true — never flip it off
 - Output report.md in Chinese; keep JSON enums in English
 `,
@@ -135,3 +135,9 @@ uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/tests/perf_probe.py"
 | Gate FAIL | Fix the flagged artifact (script-side rerun, not hand-edit), max 3 rounds |
 | validate.mjs unavailable | G6 FAILS by design (no degraded path); report the environment blocker (validator missing at `<shared>/scripts/validate.mjs`) to the main agent — it does not consume fix rounds |
 | industrial-data-processor stats package missing | Observational mode is unavailable (`analyze.py` hard-depends on its `core_stats`/`anti_spurious`/`production_regime_detector`); designed mode is unaffected |
+
+## Heterogeneous profile responses (E-1H, M3)
+
+剖面类响应以 `HX-PROF-<SRC>-MEAN` / `HX-PROF-<SRC>-P95` 列登记
+（`07_hetero/preprocessed_data_hetero.csv`；v1 不做 PC 分数压缩）；
+`07_hetero/column_contract.json` 提供各候选的单位与正常范围。

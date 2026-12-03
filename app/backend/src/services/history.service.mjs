@@ -5,11 +5,19 @@
 //   * soft delete: `deleted_at` hides a run from the default list and keeps it
 //     restorable; an explicit purge removes the row AND its workspace directory;
 //   * categories: one flat, user-defined category per run (run_categories).
+//
+// Tenancy (P0-6): every read/delete is viewer-scoped. `viewer` is req.user for
+// API callers (own runs, everything for an admin; legacy NULL-owner runs are
+// admin-only) and INTERNAL for trusted service-internal calls. A run the
+// viewer may not see is reported exactly like a missing one (null / 404).
+
 import { randomUUID } from 'crypto';
 import { rmSync } from 'fs';
-import { stmts } from '../db/database.mjs';
-import { getRunRealtimeSnapshot, listRuns } from './diagnosis.service.mjs';
+import { db, stmts } from '../db/database.mjs';
+import { getRunRealtimeSnapshot, getRunStatus, listRuns } from './diagnosis.service.mjs';
 import { enrichRunOutcome } from './intent-outcome.service.mjs';
+import { canAccessOwner } from '../middleware/ownership.mjs';
+import { INTERNAL } from './tenancy.mjs';
 import logger from '../utils/logger.mjs';
 
 const DEFAULT_LIMIT = 200;
@@ -25,8 +33,8 @@ function httpError(status, code, message) {
 }
 
 /** Legacy unfiltered listing (kept for internal callers/tests). */
-export function getAllRuns() {
-  return listRuns().map(run => ({
+export function getAllRuns(viewer = INTERNAL) {
+  return listRuns(viewer).map(run => ({
     ...run,
     liveStatus: run.engineStatus || run.status,
   }));
@@ -78,10 +86,10 @@ export function listRunsForUser(user, {
   };
 }
 
-export function getRunWithLogs(runId) {
-  const snapshot = getRunRealtimeSnapshot(runId);
-  const run = snapshot?.run || stmts.getRunById.get(runId);
+export function getRunWithLogs(runId, viewer = INTERNAL) {
+  const run = getRunStatus(runId, viewer);
   if (!run) return null;
+  const snapshot = getRunRealtimeSnapshot(runId, viewer);
   const logs = stmts.getLogsByRunId.all(runId);
   return {
     ...enrichRunOutcome(run),
@@ -95,12 +103,25 @@ export function getRunWithLogs(runId) {
 
 // ── ownership ────────────────────────────────────────────────────────────
 
-/** Load a run the caller may manage. Throws 404/403. */
+/**
+ * Load a run the caller may manage. Throws 404 for BOTH a missing run and a
+ * run the caller may not see — a foreign run must answer exactly like a
+ * missing one (no existence leak, mirrors the tenancy contract).
+ *
+ * Ownership is satisfied by EITHER column: user_id (the run-management filter
+ * used since 2026-10-22, including pre-merge rows whose owner_user_id was
+ * backfilled to the bootstrap admin) or owner_user_id (tenancy P0-6). A
+ * legacy NULL/NULL row is admin-only — non-admins get the same 404.
+ */
 export function requireRun(runId, user = null) {
   const run = stmts.getRunById.get(runId);
   if (!run) throw httpError(404, 'RUN_NOT_FOUND', `Run not found: ${runId}`);
-  if (user?.id && user.role !== 'admin' && run.user_id && String(run.user_id) !== String(user.id)) {
-    throw httpError(403, 'RUN_FORBIDDEN', 'This run belongs to another user');
+  if (user?.id && user.role !== 'admin') {
+    const ownUserId = !!run.user_id && String(run.user_id) === String(user.id);
+    const ownOwner = canAccessOwner(user, run.owner_user_id ?? null);
+    if (!ownUserId && !ownOwner) {
+      throw httpError(404, 'RUN_NOT_FOUND', `Run not found: ${runId}`);
+    }
   }
   return run;
 }
