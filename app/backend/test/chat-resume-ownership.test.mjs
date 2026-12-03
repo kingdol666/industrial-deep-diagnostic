@@ -70,6 +70,10 @@ before(async () => {
 
 after(async () => {
   try { await request('POST', `/stop/${CHAT_ID}`, { userId: ALICE.id, body: {} }); } catch { /* best effort */ }
+  // `stopChat` detaches the active handle synchronously, but the underlying
+  // mock stream may still deliver its terminal callback on a later tick.
+  // Give it one settle window before closing SQLite.
+  await new Promise((resolve) => setTimeout(resolve, 300));
   if (server) await new Promise((resolve) => server.close(resolve));
   db.close();
   rmSync(workDir, { recursive: true, force: true });
