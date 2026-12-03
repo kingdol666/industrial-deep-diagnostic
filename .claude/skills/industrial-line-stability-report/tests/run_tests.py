@@ -1096,6 +1096,32 @@ def scenario_pipeline_events(base):
     check("events.crash_contract", "CRASH:" in src and "return 4" in src)
 
 
+def scenario_drift_long_series(base):
+    print("[S24] drift on a long series (> Theil sen cap): slope survives, stride disclosed")
+    sys.path.insert(0, SCRIPTS)
+    from lstcore import stability  # noqa: PLC0415
+
+    n = 12000                      # > stability.THEIL_MAX_POINTS → strided estimate
+    per_row = 1e-4                 # planted linear ramp [unit]/row
+    x = 100.0 + per_row * np.arange(n) + np.random.default_rng(3).normal(0, 1e-4, n)
+    res = stability.drift(x, 30.0)
+
+    check("drift.long.not_null", res.get("slope_per_second") is not None, str(res))
+    got = res.get("slope_per_second") or 0.0
+    expect = per_row / 30.0
+    check("drift.long.slope_scaled", abs(got - expect) <= 0.05 * expect,
+          f"got {got} expect {expect}")
+    check("drift.long.stride_disclosed", res.get("theil_stride", 1) > 1, str(res))
+    check("drift.long.points_capped",
+          (res.get("theil_points") or 0) <= stability.THEIL_MAX_POINTS + 1, str(res.get("theil_points")))
+    check("drift.long.significant", res.get("significant") is True, str(res))
+
+    # short series keeps the exact (un-strided) estimate
+    short = 100.0 + per_row * np.arange(500)
+    rs = stability.drift(short, 30.0)
+    check("drift.short.unstrided", "theil_stride" not in rs, str(sorted(rs)))
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -1131,6 +1157,7 @@ def main():
         scenario_units_and_dictionary(base)
         scenario_bare_zero_declaration(base)
         scenario_pipeline_events(base)
+        scenario_drift_long_series(base)
     finally:
         shutil.rmtree(base, ignore_errors=True)
     total = len(CHECKS)

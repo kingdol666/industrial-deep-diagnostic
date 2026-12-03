@@ -11,6 +11,12 @@ from scipy import stats
 
 SECONDS_PER_DAY = 86400.0
 
+# scipy.stats.theilslopes materialises the full O(n^2) pairwise-difference
+# matrix, so a 26k-row series needs ~5 GiB and raises MemoryError (which
+# silently nulled every drift result). Above this cap the series is reduced by
+# a deterministic even stride: same time span, exact-index sampling, no RNG.
+THEIL_MAX_POINTS = 4000
+
 
 def mrbar_sigma(x: np.ndarray) -> float | None:
     """sigma estimate from mean moving range (sentinel-compatible)."""
@@ -65,8 +71,15 @@ def drift(x: np.ndarray, interval_seconds: float | None) -> dict:
     if len(clean) < 20:
         return res
     t = np.arange(len(clean), dtype=float)
+    stride = 1
+    if len(clean) > THEIL_MAX_POINTS:
+        stride = int(np.ceil(len(clean) / THEIL_MAX_POINTS))
+        res["theil_stride"] = stride
+        res["theil_points"] = int(len(range(0, len(clean), stride)))
     try:
-        slope = stats.theilslopes(clean, t)[0]
+        # x-coordinates stay in row units, so theil-slopes already returns
+        # [unit]/row even on the strided subset — no stride rescaling needed.
+        slope = stats.theilslopes(clean[::stride], t[::stride])[0]
     except Exception:
         return res
     if not np.isfinite(slope):
@@ -76,7 +89,9 @@ def drift(x: np.ndarray, interval_seconds: float | None) -> dict:
         scale = float(np.std(clean, ddof=1) * 4.0)
     # slope is [unit]/row; one row spans `interval_seconds`, so [unit]/s = slope/interval
     per_sec = float(slope) / (interval_seconds or 1.0)
-    res["slope_per_second"] = _r(per_sec)
+    # slope magnitudes live around 1e-7..1e-2, so a fixed 6-decimal round would
+    # zero (or misreport) small slopes — round to significant digits instead.
+    res["slope_per_second"] = _r_sig(per_sec)
     if scale and np.isfinite(scale) and abs(scale) > 1e-12:
         per_day_rel = _r(abs(per_sec) * SECONDS_PER_DAY / abs(scale))
         res["per_day_relative"] = per_day_rel
@@ -99,3 +114,12 @@ def drift(x: np.ndarray, interval_seconds: float | None) -> dict:
 
 def _r(v):
     return round(float(v), 6) if v is not None and np.isfinite(v) else None
+
+
+def _r_sig(v, sig: int = 8):
+    if v is None or not np.isfinite(v):
+        return None
+    f = float(v)
+    if f == 0.0:
+        return 0.0
+    return float(f"{f:.{sig}g}")

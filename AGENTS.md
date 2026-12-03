@@ -61,9 +61,10 @@ node .claude/shared/scripts/uv_env_setup.mjs
 ```
 
 ### RAG Engine
+Auto-started by the backend on boot (config `rag.autostart`, default on): an already-healthy :8764 instance is adopted (never double-spawned), the managed child is reaped on backend shutdown. Live status is exposed as the `rag` check in `GET /api/health`. Manual start is only needed for standalone use:
 ```bash
 cd rag-retrieval-engine
-python server.py      # → http://localhost:8764
+python server.py      # → http://localhost:8764  (or: node start.mjs)
 ```
 
 ### Diagnosis benchmark (four-step test pipeline)

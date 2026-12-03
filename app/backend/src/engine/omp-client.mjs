@@ -117,10 +117,14 @@ export function resolveOmpSessionFile(sessionDir) {
   }
 }
 
-function spawnOmpRpc({ sessionDir, resume = false, label = 'omp', timeoutMinutes = 0 }) {
+function spawnOmpRpc({ sessionDir, resume = false, label = 'omp', timeoutMinutes = 0, model = null }) {
   const binary = resolveOmpBinary();
   const args = ['--mode=rpc', '-p'];
 
+  // Run-level model wins (forwarded from the API payload); config.omp.model is
+  // the configured default; neither → omp's own default (fuzzy --model, v18+).
+  const effectiveModel = model || ompConfig().model || null;
+  if (effectiveModel) args.push(`--model=${effectiveModel}`);
   if (ompConfig().auto_approve !== false) args.push('--auto-approve');
   if (ompConfig().thinking && ompConfig().thinking !== 'auto') args.push(`--thinking=${ompConfig().thinking}`);
   const maxTimeMinutes = Number(timeoutMinutes) > 0 ? Number(timeoutMinutes) : ompConfig().timeout_minutes;
@@ -365,6 +369,7 @@ export function startDiagnosis({
   ontology = null, enhancement = null,
   analysisIntent = 'deep-diagnosis',
   preprocessingMode = null,
+  model = null,
 }) {
   const lang = reportLanguage || config.diagnosis.default_language;
   const ompSession = parseOmpSessionId(sessionId);
@@ -373,7 +378,7 @@ export function startDiagnosis({
   const { dataPaths, promptTarget } = resolveAnalysisTarget(isResume ? { mode: 'resume' } : analysisTarget);
 
   const sessionDir = runSessionDir(runId);
-  const { proc } = spawnOmpRpc({ sessionDir, resume: isResume, label: `omp-diagnosis:${runId}`, timeoutMinutes });
+  const { proc } = spawnOmpRpc({ sessionDir, resume: isResume, label: `omp-diagnosis:${runId}`, timeoutMinutes, model });
   const query = createOmpQuery(proc, { runKey: runId, maxTurns, label: `omp-diagnosis:${runId}` });
 
   let prompt;

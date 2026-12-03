@@ -122,7 +122,7 @@ app.use('/api/ontology', ontologyRoutes);
 // 旧的固定脚本 HTTP 集成（/api/sentinel 等）已整体退役。
 
 // Health check with DB status, active runs, and metrics
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
   const checks = {
     status: 'ok',
     timestamp: new Date().toISOString(),
@@ -149,6 +149,15 @@ app.get('/api/health', (req, res) => {
     const count = stmts.getActiveRuns.all().length;
     checks.checks.activeRuns = count;
   } catch {}
+
+  // RAG retrieval engine (informational — the pipeline degrades honestly when
+  // it is down, so a rag failure does not flip the overall status)
+  try {
+    const { ragHealthCheck } = await import('./services/rag-supervisor.mjs');
+    checks.checks.rag = await ragHealthCheck();
+  } catch (err) {
+    checks.checks.rag = { status: 'down', detail: err.message };
+  }
 
   const httpCode = checks.status === 'ok' ? 200 : 503;
   res.status(httpCode).json(checks);
@@ -186,6 +195,13 @@ initialize().then(() => {
     logger.info(`WebSocket endpoint: ws://localhost:${PORT}/ws`, { context: 'Server' });
     logger.info(`Project root: ${PROJECT_ROOT}`, { context: 'Server' });
     logger.info(`Data dir: ${join(PROJECT_ROOT, 'data')}`, { context: 'Server' });
+
+    // RAG retrieval engine (fire-and-forget): adopt-or-spawn per config.rag.
+    // Failures never block the API — the pipeline's own degradation still
+    // applies, and /api/health carries the live rag status.
+    import('./services/rag-supervisor.mjs')
+      .then(({ ensureRagStarted }) => ensureRagStarted())
+      .catch((err) => logger.warn(`RAG supervisor bootstrap failed: ${err.message}`, { context: 'RagSupervisor' }));
   });
 }).catch(err => {
   logger.error(`Failed to start: ${err.message}`, { context: 'Init' });
@@ -202,6 +218,12 @@ async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info(`Received ${signal} — shutting down (closing engine children)`, { context: 'Server' });
+  // Managed RAG child must go too — an orphan holds the ChromaDB sqlite lock.
+  // An adopted external engine is intentionally left alone.
+  try {
+    const { stopRag } = await import('./services/rag-supervisor.mjs');
+    stopRag();
+  } catch { /* best effort */ }
   try {
     const { shutdownAllEngines } = await import('./services/diagnosis.service.mjs');
     const { listActiveChats, stopChat } = await import('./services/chat.service.mjs');

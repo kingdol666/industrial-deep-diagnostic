@@ -88,11 +88,15 @@ export function getEngineOptions(id) {
         ],
       };
     }
-    case 'omp':
+    case 'omp': {
+      // omp v18+ 支持 --model（fuzzy match）；模型槽位来自 config.omp.model（配置了才暴露），
+      // 与一次性 CLI 家族的 config.harness.engines.<id>.model 模式一致。
+      const cfgModel = config.omp?.model || config.harness?.engines?.omp?.model || null;
       return {
-        models: [],
+        models: cfgModel ? [{ id: cfgModel, label: `${cfgModel}（默认）`, default: true }] : [],
         permissionModes: [{ id: 'auto-approve', label: 'auto-approve（--auto-approve 常驻设计）', default: true }],
       };
+    }
     case 'mock':
       return {
         models: [],

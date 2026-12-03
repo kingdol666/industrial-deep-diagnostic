@@ -40,9 +40,22 @@ claude:
   timeout_minutes: 120
   sigkill_grace_seconds: 5
 
+# --- RAG Retrieval Engine (auto-started by the backend when enabled) ---
+# The analysis-auto pipeline gates RAG on http://localhost:8764/health (Step 0
+# pre-check). With autostart on, the backend spawns rag-retrieval-engine on
+# boot, adopts an already-healthy instance instead of double-spawning, and
+# reaps the managed child on shutdown (an orphan holds the ChromaDB lock).
+rag:
+  autostart: true
+  host: "127.0.0.1"
+  port: 8764
+  startup_timeout_ms: 45000   # /health wait budget before marking down
+  python: ""                  # Optional explicit interpreter; default = rag-retrieval-engine/.venv python, else PATH
+
 # --- OMP Engine Integration (live execution harness) ---
 omp:
   binary: "omp"                              # Resolved to an absolute path at runtime (omp.exe / where / LOCALAPPDATA fallbacks)
+  model: "ustc/deepseek-flash"               # Default run model — passed to the omp CLI as --model (v18+ fuzzy match); omit to use omp's own default
   auto_approve: true                         # Auto-approve tool calls (--auto-approve) — required for non-interactive runs
   thinking: "medium"                         # off|minimal|low|medium|high|xhigh|max|auto
   session_root: "workspace/.omp-sessions"    # Per-run OMP session dirs (resume via -c)
