@@ -176,11 +176,13 @@ websocket:
 
 # --- External data sources (server-side pull for online analysis) ---
 # POST /api/external/v1/data/pull { sourceId, params?, filename? } fetches a
-# CONFIGURED source into data/ingest-<sourceId>-u<userId>/<file>.csv, then the
-# caller runs /v1/analyze on the returned data_path. The caller can never pass
-# a URL; only these named sources are reachable (SSRF boundary). ${VAR} values
-# are expanded from the environment by the config loader.
+# CONFIGURED source into <ingest_root>/ingest-<sourceId>-u<userId>/<file>.csv,
+# validates the window, and writes report_context.json + manifest.json beside
+# it. The caller can never pass a URL; only these named sources are reachable.
+# http/https only; localhost/loopback/private/reserved targets are rejected.
+# ${VAR} values are expanded from the environment by the config loader.
 integrations:
+  ingest_root: "data"           # managed root; must stay inside the project
   data_sources: {}
   # line_a_dcs:
   #   url: "https://line-a.example.internal/api/export"
@@ -189,6 +191,13 @@ integrations:
   #   headers: { Authorization: "Bearer <ENV:LINE_A_TOKEN>" }
   #   timeout_ms: 30000
   #   max_bytes: 20971520
+  #   sample_interval_s: 60       # expected cadence (optional)
+  #   resample_to_s: 60           # downsample high-frequency exports (optional)
+  #   resample_method: mean       # mean | last
+  #   min_rows: 120               # override the intent default (optional)
+  #   units: { pressure_bar: bar, thickness_um: um }
+  #   spec_limits: { thickness_um: [50.0, 54.0] }
+  #   timezone: "Asia/Shanghai"
   #   default_line_id: "<line uuid>"     # advisory echo for the caller
   #   default_intent: quick-screen
 

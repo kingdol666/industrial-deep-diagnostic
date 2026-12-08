@@ -12,10 +12,11 @@
 //     folder row belongs to the calling user (line-bound runs re-check it).
 import { createHash } from 'node:crypto';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join, relative } from 'node:path';
 import { config, PROJECT_ROOT } from '../../../../config/loader.mjs';
 import { db, stmts } from '../db/database.mjs';
 import logger from '../utils/logger.mjs';
+import { assertPublicHttpUrl, normalizeWindow } from './dataset-spec.service.mjs';
 
 const SOURCE_ID = /^[a-z0-9][a-z0-9_-]{1,40}$/;
 const PARAM_KEY = /^[A-Za-z0-9_.-]{1,40}$/;
@@ -30,7 +31,19 @@ function sourcesConfig() {
 }
 
 function dataDir() {
-  return join(PROJECT_ROOT, config.data?.dir || 'data');
+  const configured = config.integrations?.ingest_root || config.data?.dir || 'data';
+  const root = isAbsolute(configured) ? configured : join(PROJECT_ROOT, configured);
+  const rel = relative(PROJECT_ROOT, root);
+  if (rel.startsWith('..') || rel === '') {
+    throw fail(500, 'DATA_SOURCE_CONFIG_INVALID', 'ingest_root 必须在项目目录内');
+  }
+  return root;
+}
+
+/** Project-relative path when possible, otherwise the managed absolute path. */
+function projectPath(abs) {
+  const rel = relative(PROJECT_ROOT, abs);
+  return rel.startsWith('..') ? abs : rel.replace(/\\/g, '/');
 }
 
 /** Public metadata only — never URLs, headers or secrets. */
@@ -41,6 +54,8 @@ export function listDataSources() {
     max_bytes: Number(source?.max_bytes) > 0 ? Number(source.max_bytes) : 20 * 1024 * 1024,
     default_line_id: source?.default_line_id || null,
     default_intent: source?.default_intent || null,
+    sample_interval_s: Number(source?.sample_interval_s) > 0 ? Number(source.sample_interval_s) : null,
+    resample_to_s: Number(source?.resample_to_s) > 0 ? Number(source.resample_to_s) : null,
   })).filter((entry) => SOURCE_ID.test(entry.source_id));
 }
 
@@ -68,6 +83,19 @@ function resolveSource(sourceId) {
     headers: source.headers && typeof source.headers === 'object' && !Array.isArray(source.headers) ? source.headers : {},
     timeoutMs: Number(source.timeout_ms) > 0 ? Number(source.timeout_ms) : 30000,
     maxBytes: Number(source.max_bytes) > 0 ? Number(source.max_bytes) : 20 * 1024 * 1024,
+    defaultLineId: source.default_line_id || null,
+    defaultIntent: source.default_intent || null,
+    sampleIntervalS: Number(source.sample_interval_s) > 0 ? Number(source.sample_interval_s) : null,
+    resampleToS: Number(source.resample_to_s) > 0 ? Number(source.resample_to_s) : null,
+    resampleMethod: String(source.resample_method || 'mean'),
+    strictCadence: source.strict_cadence !== false,
+    minRows: Number(source.min_rows) > 0 ? Number(source.min_rows) : null,
+    maxMissingRatio: Number.isFinite(Number(source.max_missing_ratio)) ? Number(source.max_missing_ratio) : undefined,
+    units: source.units && typeof source.units === 'object' && !Array.isArray(source.units) ? source.units : undefined,
+    specLimits: source.spec_limits && typeof source.spec_limits === 'object' && !Array.isArray(source.spec_limits) ? source.spec_limits : undefined,
+    weights: source.weights && typeof source.weights === 'object' && !Array.isArray(source.weights) ? source.weights : undefined,
+    product: source.product || null,
+    timezone: source.timezone || 'UTC',
   };
 }
 
@@ -148,11 +176,16 @@ async function readCapped(res, maxBytes) {
 }
 
 /**
- * @param {{ user: object, sourceId: string, params?: object, filename?: string }} input
- * @returns {Promise<{source_id, folder, filename, data_path, bytes, sha256, content_type, fetched_at,
- *   default_line_id, default_intent}>}
+ * @param {{ user: object, sourceId: string, params?: object, filename?: string,
+ *   urlGuard?: Function, fetchImpl?: Function }} input
+ * @returns {Promise<{source_id, folder, filename, data_path, absolute_path, bytes, sha256,
+ *   content_type, fetched_at, default_line_id, default_intent, validation,
+ *   context_path, manifest_path}>}
  */
-export async function pullDataSource({ user, sourceId, params, filename }) {
+export async function pullDataSource({
+  user, sourceId, params, filename,
+  urlGuard = assertPublicHttpUrl, fetchImpl = fetch,
+}) {
   const source = resolveSource(sourceId);
   if (source.format !== 'csv') throw fail(500, 'DATA_SOURCE_CONFIG_INVALID', 'only format=csv is supported');
   const query = validateParams(params);
@@ -166,9 +199,13 @@ export async function pullDataSource({ user, sourceId, params, filename }) {
     body = JSON.stringify(query);
   }
 
+  // Named source is the only URL the caller can reach; still validate the
+  // configured target so a misconfigured source cannot hit loopback/private.
+  await urlGuard(target);
+
   let res;
   try {
-    res = await fetch(target, {
+    res = await fetchImpl(target, {
       method: source.method,
       headers: {
         Accept: 'text/csv, text/plain;q=0.9, application/octet-stream;q=0.5',
@@ -204,9 +241,36 @@ export async function pullDataSource({ user, sourceId, params, filename }) {
   }
 
   const bytes = await readCapped(res, source.maxBytes);
-  const head = bytes.subarray(0, 512).toString('utf8').trimStart().toLowerCase();
+  const text = bytes.toString('utf8');
+  const head = text.trimStart().toLowerCase();
   if (head.startsWith('<!doctype') || head.startsWith('<html')) {
     throw fail(415, 'DATA_SOURCE_CONTENT_INVALID', '数据源返回了 HTML 而不是 CSV');
+  }
+
+  let normalized;
+  try {
+    normalized = normalizeWindow(text, {
+      intent: source.defaultIntent || undefined,
+      lineId: source.defaultLineId || undefined,
+      expectedCadenceS: source.sampleIntervalS || undefined,
+      resampleToS: source.resampleToS || undefined,
+      resampleMethod: source.resampleMethod,
+      strictCadence: source.strictCadence,
+      minRows: source.minRows || undefined,
+      maxMissingRatio: source.maxMissingRatio,
+      units: source.units,
+      specLimits: source.specLimits,
+      weights: source.weights,
+      product: source.product || undefined,
+      timezone: source.timezone,
+      sourceId: source.id,
+      filename: name,
+      fetchedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    if (!err.status) err.status = 422;
+    if (!err.code) err.code = 'DATA_SOURCE_VALIDATION_FAILED';
+    throw err;
   }
 
   const folderName = folderNameFor(source.id, user);
@@ -215,28 +279,36 @@ export async function pullDataSource({ user, sourceId, params, filename }) {
 
   const tempPath = join(folderPath, `.tmp-${process.pid}-${Date.now()}.csv`);
   const finalPath = join(folderPath, name);
+  const contextPath = join(folderPath, `${name.replace(/\.csv$/i, '')}.report_context.json`);
+  const manifestPath = join(folderPath, `${name.replace(/\.csv$/i, '')}.manifest.json`);
   try {
-    writeFileSync(tempPath, bytes, { mode: 0o600 });
+    writeFileSync(tempPath, normalized.csv, { mode: 0o600 });
     renameSync(tempPath, finalPath);
+    writeFileSync(contextPath, `${JSON.stringify(normalized.context, null, 2)}\n`, { mode: 0o600 });
+    writeFileSync(manifestPath, `${JSON.stringify(normalized.manifest, null, 2)}\n`, { mode: 0o600 });
   } catch (err) {
     rmSync(tempPath, { force: true });
     throw fail(500, 'DATA_SOURCE_WRITE_FAILED', `写入失败: ${err.message}`);
   }
 
-  const sha256 = createHash('sha256').update(bytes).digest('hex');
-  const dataPath = `${config.data?.dir || 'data'}/${folderName}/${name}`.replace(/\\/g, '/');
-  logger.info(`Data source pulled: ${source.id} → ${dataPath} (${bytes.length} bytes, sha256=${sha256.slice(0, 12)}…)`, { context: 'DataSource' });
+  const sha256 = createHash('sha256').update(normalized.csv).digest('hex');
+  const dataPath = projectPath(finalPath);
+  logger.info(`Data source pulled: ${source.id} → ${dataPath} (${normalized.manifest.bytes} bytes, ${normalized.manifest.rows} rows, sha256=${sha256.slice(0, 12)}…)`, { context: 'DataSource' });
 
   return {
     source_id: source.id,
     folder: folderName,
     filename: name,
     data_path: dataPath,
-    bytes: bytes.length,
+    absolute_path: finalPath,
+    context_path: contextPath,
+    manifest_path: manifestPath,
+    bytes: normalized.manifest.bytes,
     sha256,
     content_type: contentType || null,
-    fetched_at: new Date().toISOString(),
-    ...(sourcesConfig()[source.id]?.default_line_id ? { default_line_id: sourcesConfig()[source.id].default_line_id } : {}),
-    ...(sourcesConfig()[source.id]?.default_intent ? { default_intent: sourcesConfig()[source.id].default_intent } : {}),
+    fetched_at: normalized.context.source.fetched_at,
+    validation: normalized.validation,
+    ...(source.defaultLineId ? { default_line_id: source.defaultLineId } : {}),
+    ...(source.defaultIntent ? { default_intent: source.defaultIntent } : {}),
   };
 }

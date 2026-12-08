@@ -170,7 +170,11 @@ curl -X POST "$BASE/data/pull" -H "Authorization: Bearer $TOKEN" -H "Content-Typ
 {"success":true,"data":{
   "source_id":"line_a_dcs","folder":"ingest-line_a_dcs-u42","filename":"linea-20261201-0200.csv",
   "data_path":"data/ingest-line_a_dcs-u42/linea-20261201-0200.csv",
+  "absolute_path":"D:/…/data/ingest-line_a_dcs-u42/linea-20261201-0200.csv",
+  "context_path":"…/linea-20261201-0200.report_context.json",
+  "manifest_path":"…/linea-20261201-0200.manifest.json",
   "bytes":18432,"sha256":"…","content_type":"text/csv; charset=utf-8",
+  "validation":{"ok":true,"rows":240,"sample_interval_s":60,"cadence_ok":true,"warnings":[]},
   "fetched_at":"…","default_line_id":"…","default_intent":"quick-screen"
 }}
 ```
@@ -178,10 +182,21 @@ curl -X POST "$BASE/data/pull" -H "Authorization: Bearer $TOKEN" -H "Content-Typ
 安全边界（全部强制）：
 
 - 调用方只能传 **`sourceId`**，不能传 URL（配置里的命名源 = 唯一可达目标，无 SSRF 面）；
-- 仅 `http/https`；跨主机重定向直接拒绝；超时；流式字节上限（默认 20MB）；
+- 仅 `http/https`；目标域名必须解析到公网地址，**拒绝 localhost、回环、私有、保留地址**；跨主机重定向直接拒绝；超时；流式字节上限（默认 20MB）；
 - 仅接受 CSV/纯文本/octet-stream，HTML 登录页会 415；
-- 文件名强制为纯 `*.csv`（无目录、无 `..`）；文件写入 `data/ingest-<sourceId>-u<userId>/`，目录行归属调用者；
+- 文件名强制为纯 `*.csv`（无目录、无 `..`）；文件写入 `ingest_root/ingest-<sourceId>-u<userId>/`，目录行归属调用者；
+- 凭据只来自环境变量/密钥服务；源码、示例和测试不得包含可用凭据字面量；
 - 拉取有独立限流（`security.data_pull_rate_limit`）。
+
+### 3A.5 数据契约（服务端校验）
+
+拉取后由 `dataset-spec.service` 校验并生成旁路文件：
+
+- 时间列 `timestamp/time/ts/时间`，ISO 8601 带时区；严格递增、无重复；cadence 由相邻差中位数估计，可用 `sample_interval_s` 约束；
+- 信号列必须数值化；缺失率默认 ≤20%；最小行数按意图（quick-screen 120，stability/deep 50），可用 `min_rows` 覆盖；
+- 列名单位后缀（`pressure_bar`）或 `report_context.units` 声明；不发明单位；
+- 高频导出可用 `resample_to_s` 下采样（`mean`/`last`），禁止上采样；方法写入 `report_context.resample`；
+- 每次拉取写 `<name>.report_context.json`（line_id/window/units/spec_limits/resample）与 `<name>.manifest.json`（sha256/rows/columns/cadence），供 stability/sentinel 读取。
 
 ### 3A.4 拉取 → 分析 → 复用
 
