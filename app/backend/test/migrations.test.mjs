@@ -63,12 +63,13 @@ describe('migrations — fresh database', () => {
       assert.equal(res.toVersion, LATEST_SCHEMA_VERSION);
       assert.deepEqual(res.applied, MIGRATIONS.map((m) => m.version));
       assert.equal(res.legacyStamped, false);
-      assert.equal(LATEST_SCHEMA_VERSION, 9);
+      assert.equal(LATEST_SCHEMA_VERSION, 10);
 
       for (const t of [
         'diagnostic_runs', 'diagnosis_logs', 'diagnosis_event_stream', 'data_folders',
         'chat_sessions', 'chat_messages', 'users', 'api_tokens', 'schema_version',
         'run_categories', 'external_tasks', 'analysis_results', 'diagnosis_review_revisions',
+        'memory_proposals', 'memory_proposal_audit',
       ]) {
         assert.ok(tableExists(db, t), `table ${t} must exist`);
       }

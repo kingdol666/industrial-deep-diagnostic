@@ -8,6 +8,35 @@
     <p v-if="error" role="alert">{{ error }}</p>
     <button v-if="error" type="button" class="btn btn-sm" :disabled="busy" @click="load">{{ $t('review.reload') }}</button>
     <p v-if="loading">{{ $t('common.loadingEllipsis') }}</p>
+    <section v-if="proposals.length || proposalError" class="memory-proposals" data-testid="memory-proposals">
+      <header>
+        <strong>{{ $t('memoryProposals.title') }}</strong>
+        <small>{{ $t('memoryProposals.hint') }}</small>
+      </header>
+      <p v-if="proposalError" role="alert">{{ proposalError }}</p>
+      <article v-for="p in proposals" :key="p.proposal_id" :class="['mp-item', 'mp-' + p.status]">
+        <header>
+          <span class="mp-kind">{{ $t(`memoryProposals.kind_${p.kind}`) }}</span>
+          <strong class="mp-subject">{{ p.subject }}</strong>
+          <span :class="['mp-status', p.status]">{{ $t(`memoryProposals.status_${p.status}`) }}</span>
+        </header>
+        <p class="mp-detail">{{ p.detail }}</p>
+        <div class="mp-evidence">
+          <code v-for="ref in p.evidence_refs" :key="ref">{{ ref }}</code>
+        </div>
+        <template v-if="p.status === 'pending'">
+          <label>{{ $t('memoryProposals.editSubject') }}<input v-model="p._subject" maxlength="160" /></label>
+          <label>{{ $t('memoryProposals.editDetail') }}<textarea v-model="p._detail" rows="3" maxlength="1600" /></label>
+          <label>{{ $t('memoryProposals.comment') }}<input v-model="p._comment" maxlength="500" :placeholder="$t('memoryProposals.commentHint')" /></label>
+          <div class="mp-actions">
+            <button type="button" class="btn btn-sm" :disabled="proposalBusy" @click="saveProposal(p)">{{ $t('memoryProposals.save') }}</button>
+            <button type="button" class="btn btn-primary btn-sm" :disabled="proposalBusy" @click="approveProposal(p)">{{ $t('memoryProposals.approve') }}</button>
+            <button type="button" class="btn btn-sm" :disabled="proposalBusy" @click="rejectProposal(p)">{{ $t('memoryProposals.reject') }}</button>
+          </div>
+        </template>
+        <p v-else class="mp-review">{{ p.review_comment }} <time v-if="p.reviewed_at" :datetime="p.reviewed_at">· {{ displayDate(p.reviewed_at) }}</time></p>
+      </article>
+    </section>
     <form v-if="review" @submit.prevent="save" class="review-form">
       <p v-if="review.stale" role="status">{{ $t('review.stale') }}</p>
       <p>{{ $t('review.hint') }}</p>
@@ -64,6 +93,9 @@ const error = ref('');
 const revisions = ref([]);
 const showHistory = ref(false);
 const nextBefore = ref(null);
+const proposals = ref([]);
+const proposalBusy = ref(false);
+const proposalError = ref('');
 
 function assign(value) {
   review.value = value;
@@ -71,7 +103,49 @@ function assign(value) {
     reuse_enabled: value.reuse_enabled, summary: value.synthesis.source === 'human' ? value.synthesis.text : '' });
 }
 
+async function loadProposals() {
+  proposalError.value = '';
+  try {
+    const data = await api.listMemoryProposals({ run_id: props.runId });
+    proposals.value = (data.items || []).map((p) => ({ ...p, _subject: p.subject, _detail: p.detail, _comment: '' }));
+  } catch (err) { proposalError.value = err.message; }
+}
+
+async function saveProposal(p) {
+  proposalBusy.value = true;
+  proposalError.value = '';
+  try {
+    const updated = await api.patchMemoryProposal(p.proposal_id, { subject: p._subject, detail: p._detail });
+    Object.assign(p, updated, { _subject: updated.subject, _detail: updated.detail, _comment: '' });
+    saved.value = true;
+  } catch (err) { proposalError.value = err.message; }
+  finally { proposalBusy.value = false; }
+}
+
+async function approveProposal(p) {
+  proposalBusy.value = true;
+  proposalError.value = '';
+  try {
+    const result = await api.approveMemoryProposal(p.proposal_id, { comment: p._comment || undefined, revision: review.value?.revision });
+    Object.assign(p, result.proposal, { _subject: result.proposal.subject, _detail: result.proposal.detail, _comment: '' });
+    await load();
+    emit('updated', result.review);
+  } catch (err) { proposalError.value = err.message; }
+  finally { proposalBusy.value = false; }
+}
+
+async function rejectProposal(p) {
+  proposalBusy.value = true;
+  proposalError.value = '';
+  try {
+    const updated = await api.rejectMemoryProposal(p.proposal_id, { comment: p._comment || undefined });
+    Object.assign(p, updated, { _subject: updated.subject, _detail: updated.detail, _comment: '' });
+  } catch (err) { proposalError.value = err.message; }
+  finally { proposalBusy.value = false; }
+}
+
 async function load() {
+  await loadProposals();
   loading.value = true;
   review.value = null;
   error.value = '';
@@ -141,4 +215,21 @@ watch(() => props.runId, load, { immediate: true });
 .review-synthesis p, .review-history p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .review-history { padding-left: 28px; }
 .review-history summary { cursor: pointer; }
+.memory-proposals { margin-block: 12px; display: grid; gap: 8px; }
+.memory-proposals header { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.memory-proposals header small { opacity: .75; }
+.mp-item { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; display: grid; gap: 6px; }
+.mp-item.mp-pending { border-left: 2px solid var(--yellow); }
+.mp-item.mp-approved { border-left: 2px solid var(--green); }
+.mp-item.mp-rejected { border-left: 2px solid var(--red); opacity: .82; }
+.mp-item header { display: flex; gap: 8px; align-items: center; }
+.mp-kind, .mp-status { font-size: .78em; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); }
+.mp-status.approved { color: var(--green); }
+.mp-status.rejected { color: var(--red); }
+.mp-detail { white-space: pre-wrap; overflow-wrap: anywhere; }
+.mp-evidence { display: flex; flex-wrap: wrap; gap: 4px; }
+.mp-evidence code { font-size: .78em; padding: 1px 6px; border-radius: 4px; background: var(--surface2); }
+.mp-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.memory-proposals label { display: grid; gap: 2px; font-size: .86em; }
+.memory-proposals input, .memory-proposals textarea { color: inherit; font: inherit; background: transparent; border: 1px solid var(--border); border-radius: 5px; padding: 5px; }
 </style>

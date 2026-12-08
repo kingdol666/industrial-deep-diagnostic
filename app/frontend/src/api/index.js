@@ -338,6 +338,11 @@ export const api = {
   getResultReview: (id) => request(`/results/${encodeURIComponent(id)}/review`),
   patchResultReview: (id, body) => request(`/results/${encodeURIComponent(id)}/review`, { method: 'PATCH', body: JSON.stringify(body) }),
   listResultReviewHistory: (id, before) => requestEnvelope(`/results/${encodeURIComponent(id)}/review/history${buildQuery({ before })}`),
+  listMemoryProposals: (params) => request(`/memory-proposals${buildQuery(params)}`),
+  patchMemoryProposal: (id, body) => request(`/memory-proposals/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  approveMemoryProposal: (id, body) => request(`/memory-proposals/${encodeURIComponent(id)}/approve`, { method: 'POST', body: JSON.stringify(body || {}) }),
+  rejectMemoryProposal: (id, body) => request(`/memory-proposals/${encodeURIComponent(id)}/reject`, { method: 'POST', body: JSON.stringify(body || {}) }),
+  listMemoryProposalAudit: (id) => request(`/memory-proposals/${encodeURIComponent(id)}/audit`),
   // Category management on the results surface (same service as /history).
   listResultCategories: () => request('/results/categories'),
   createResultCategory: (name) =>

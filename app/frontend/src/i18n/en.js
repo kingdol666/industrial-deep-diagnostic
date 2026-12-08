@@ -180,7 +180,15 @@ export default {
       description: 'A flat ledger of every completed analysis: auto-summaries, key numbers, categories, tags and descriptions — full-text searchable and API-integrable.',
       caption: 'Search, describe and categorize analysis results',
     },
-    memory: {
+    memoryProposals: {
+    title: 'Agent memory proposals',
+    hint: 'Agent-proposed experience/memory stays pending until a human confirms it; pending and rejected proposals are never retrievable by memory_search.',
+    kind_observation: 'Line observation', kind_experience: 'Reusable experience',
+    status_pending: 'Pending', status_approved: 'Approved', status_rejected: 'Rejected',
+    editSubject: 'Subject (editable)', editDetail: 'Detail (editable)', comment: 'Review comment', commentHint: 'Optional: why it is confirmed or rejected',
+    save: 'Save edits', approve: 'Approve into memory', reject: 'Reject',
+  },
+  memory: {
       label: 'Memory',
       kicker: 'Cross-run Line Memory',
       title: 'Line Memory',

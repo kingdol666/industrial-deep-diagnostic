@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { db } from '../db/database.mjs';
+import { db, stmts } from '../db/database.mjs';
 import { requireLineAction, requireRunKnowledgeScope } from './production-line.service.mjs';
 import { getPublishedVersion, stageComparisonDataset } from './knowledge-publication.service.mjs';
 import { getForRun, searchForRun } from './knowledge.service.mjs';
@@ -75,6 +75,21 @@ export function createKnowledgeHandlers(run, actor, active) {
   return {
     search: (input) => searchForRun(scope(), input),
     get: (ref) => getForRun(scope(), ref),
+    // Agent-authored proposals are pending human review; the host supplies the
+    // run/actor scope and the service re-checks line membership + artifacts.
+    propose: async (input) => {
+      const scoped = scope();
+      const currentRun = stmts.getRunById.get(scoped.run_id);
+      const { createMemoryProposal } = await import('./memory-proposal.service.mjs');
+      return createMemoryProposal({
+        actor: scoped.actor,
+        run: currentRun,
+        kind: input.kind,
+        subject: input.subject,
+        detail: input.detail,
+        evidenceRefs: input.evidence_refs,
+      });
+    },
   };
 }
 
