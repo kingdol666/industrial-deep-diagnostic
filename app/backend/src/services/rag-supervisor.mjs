@@ -33,6 +33,10 @@ function ragSettings() {
   };
 }
 
+// Bumped by every spawnManaged() call; a stale exit handler must not clobber
+// the state of a newer attempt (adoption probe included).
+let spawnGeneration = 0;
+
 const state = {
   status: 'disabled', // disabled | starting | ok | down
   mode: 'disabled',   // disabled | managed | external
@@ -129,7 +133,35 @@ function resolvePython() {
   return 'python';
 }
 
+/**
+ * A managed child can lose the port race to a later starter (the CLI starts
+ * `rag` after the backend). The loser exits before the winner finishes
+ * booting, so one probe at exit is too early — keep probing for a bounded
+ * window and adopt the healthy instance when it appears.
+ */
+function scheduleAdoptionProbe(generation, { attempts = 15, intervalMs = 2000 } = {}) {
+  let tries = 0;
+  const timer = setInterval(async () => {
+    if (generation !== spawnGeneration || state.child) { clearInterval(timer); return; }
+    if (await probe(1200)) {
+      if (generation !== spawnGeneration || state.child) { clearInterval(timer); return; }
+      const s = ragSettings();
+      state.status = 'ok';
+      state.mode = 'external';
+      state.lastError = null;
+      logger.info(`RAG engine healthy on :${s.port} (adopted external instance)`, { context: 'RagSupervisor' });
+      void warmupVerify();
+      clearInterval(timer);
+      return;
+    }
+    tries += 1;
+    if (tries >= attempts) clearInterval(timer);
+  }, intervalMs);
+  timer.unref?.();
+}
+
 async function spawnManaged() {
+  const generation = ++spawnGeneration;
   const s = ragSettings();
   const python = resolvePython();
   state.status = 'starting';
@@ -148,15 +180,31 @@ async function spawnManaged() {
   child.stderr?.on('data', (d) => { state.stderrTail = (state.stderrTail + d.toString()).slice(-4000); });
   child.stdout?.on('data', () => { /* drain */ });
   child.on('exit', (code) => {
-    if (state.child === child) {
+    if (state.child !== child) return;
+    state.child = null;
+    state.pid = null;
+    // A concurrent starter can win the port race: `ind-diag start --all`
+    // force-evicts 8764 and starts its own engine AFTER the backend spawned
+    // this managed child. If something healthy now answers /health, adopt it
+    // instead of reporting the backend down (the RAG engine is up either way).
+    void (async () => {
+      if (generation !== spawnGeneration) return; // a newer spawn owns the state
+      if (await probe(1500)) {
+        if (generation !== spawnGeneration) return;
+        state.status = 'ok';
+        state.mode = 'external';
+        state.lastError = null;
+        logger.info(`RAG engine healthy on :${s.port} (external; managed child exited code=${code})`, { context: 'RagSupervisor' });
+        void warmupVerify();
+        return;
+      }
       logger.warn(`Managed RAG process exited (code=${code})`, { context: 'RagSupervisor' });
-      if (state.status === 'starting' || state.status === 'ok') {
+      if (generation === spawnGeneration && (state.status === 'starting' || state.status === 'ok')) {
         state.status = 'down';
         state.lastError = `rag engine exited (code=${code})${state.stderrTail ? `: ${state.stderrTail.slice(-200)}` : ''}`;
+        scheduleAdoptionProbe(generation);
       }
-      state.child = null;
-      state.pid = null;
-    }
+    })();
   });
 
   const deadline = Date.now() + s.startupTimeoutMs;
@@ -174,6 +222,7 @@ async function spawnManaged() {
   state.status = 'down';
   state.lastError = `RAG /health not ready within ${s.startupTimeoutMs}ms${state.stderrTail ? `: ${state.stderrTail.slice(-300)}` : ''}`;
   logger.error(state.lastError, { context: 'RagSupervisor' });
+  scheduleAdoptionProbe(generation);
 }
 
 /**
