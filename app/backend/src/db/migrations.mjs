@@ -622,6 +622,31 @@ export const MIGRATIONS = [
       `);
     },
   },
+  {
+    // Line-level knowledge grants: a published version may be granted to a
+    // whole production line (its members gain the right) without exposing it
+    // in the public catalog. Copy provenance lives in the copied draft's
+    // summary/audit; grants here are the shared-partition access surface.
+    version: 12,
+    name: 'knowledge-line-grants',
+    detect: (db) => tableExists(db, 'knowledge_asset_line_grants'),
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS knowledge_asset_line_grants (
+          asset_id TEXT NOT NULL,
+          version INTEGER NOT NULL,
+          line_id TEXT NOT NULL,
+          right TEXT NOT NULL CHECK (right IN ('read', 'reuse', 'download', 'analyze')),
+          granted_by_user_id INTEGER NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          PRIMARY KEY (asset_id, version, line_id, right),
+          FOREIGN KEY (asset_id, version) REFERENCES knowledge_asset_versions(asset_id, version)
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_line_grants_line
+          ON knowledge_asset_line_grants(line_id);
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);

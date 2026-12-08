@@ -232,14 +232,34 @@ export function normalizeKnowledgeBinding(actor, lineId, knowledgePolicy, datase
   if (!policy || typeof policy !== 'object' || Array.isArray(policy)
       || !['on_demand', 'disabled'].includes(policy.mode)
       || typeof policy.own_line !== 'boolean'
-      || Object.keys(policy).some((key) => !['mode', 'own_line', 'references'].includes(key))) {
+      || Object.keys(policy).some((key) => !['mode', 'own_line', 'references', 'shared'].includes(key))) {
     fail(400, 'KNOWLEDGE_POLICY_INVALID', 'knowledgePolicy requires mode, own_line, and references');
+  }
+  let shared;
+  if (policy.shared !== undefined && policy.shared !== null) {
+    const raw = policy.shared;
+    if (typeof raw !== 'object' || Array.isArray(raw)
+        || typeof raw.enabled !== 'boolean'
+        || Object.keys(raw).some((key) => !['enabled', 'kinds', 'limit'].includes(key))) {
+      fail(400, 'KNOWLEDGE_POLICY_INVALID', 'shared requires enabled, kinds, and limit');
+    }
+    const kinds = raw.kinds === undefined ? ['experience', 'memory_excerpt'] : raw.kinds;
+    if (!Array.isArray(kinds) || kinds.length === 0 || kinds.length > 2
+        || kinds.some((kind) => !['experience', 'memory_excerpt'].includes(kind))) {
+      fail(400, 'KNOWLEDGE_POLICY_INVALID', 'shared.kinds 仅支持 experience/memory_excerpt');
+    }
+    const limit = raw.limit === undefined ? 5 : Number(raw.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 10) {
+      fail(400, 'KNOWLEDGE_POLICY_INVALID', 'shared.limit 须为 1–10 的整数');
+    }
+    shared = { enabled: raw.enabled, kinds: [...new Set(kinds)], limit };
   }
   return {
     lineId,
     knowledgePolicy: {
       mode: policy.mode, own_line: policy.own_line,
       references: versionRefs(policy.references, 'KNOWLEDGE_REFERENCE_INVALID'),
+      ...(shared !== undefined ? { shared } : {}),
     },
     datasetRefs: versionRefs(datasetRefs === undefined ? [] : datasetRefs, 'DATASET_REFERENCE_INVALID'),
   };

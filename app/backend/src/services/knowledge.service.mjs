@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { db } from '../db/database.mjs';
 import { requireLineAction, requireRunKnowledgeScope } from './production-line.service.mjs';
-import { getPublishedVersion } from './knowledge-publication.service.mjs';
+import { getPublishedVersion, listSharedText } from './knowledge-publication.service.mjs';
 
 const searchInput = z.strictObject({
   query: z.string().trim().min(2).max(200),
@@ -93,6 +93,25 @@ function sharedItem(scope, ref) {
   }
 }
 
+// Auto shared text (shared partition): public_read catalog + line grants to
+// this run's line. Text kinds only, capped by policy, always L5 priors.
+function sharedAutoItems(authorized) {
+  const shared = authorized.knowledge_policy?.shared;
+  if (!shared?.enabled || shared.kinds.length === 0) return [];
+  try {
+    return listSharedText(authorized.actor, {
+      lineId: authorized.line_id, kinds: shared.kinds, limit: shared.limit,
+    }).map((row) => ({
+      source_kind: 'published_asset', source_id: row.asset_id, source_version: String(row.version),
+      title: row.title, excerpt: row.summary, detail: row.content, human_review: 'curated',
+      applicability: row.applicability || '共享分区经验；以本次工况核验',
+    }));
+  } catch (err) {
+    if (err.status === 404 || err.status === 403 || err.status === 409) return [];
+    throw err;
+  }
+}
+
 function publicItem(item, ref_id, detail = false) {
   return { ref_id, source_kind: item.source_kind, source_version: item.source_version,
     ...(item.source_kind === 'published_asset' && { asset_id: item.source_id }),
@@ -149,6 +168,7 @@ export function searchForRun(scope, input) {
       }
     }
     for (const selected of authorized.knowledge_policy.references ?? []) consider(sharedItem(authorized, selected));
+    for (const auto of sharedAutoItems(authorized)) consider(auto);
     const matched = hits.map((item) => ({ ...item, ref_id: randomUUID() }));
     const retrieval_id = audit(authorized, 'search', matched.length ? 'ok' : 'no_match', matched);
     return { items: matched.map((item) => publicItem(item, item.ref_id)), retrieval_id,
@@ -165,6 +185,12 @@ export function getForRun(scope, refId) {
     if (ref.source_kind === 'published_asset') {
       const selected = authorized.knowledge_policy.references?.find((v) => v.asset_id === ref.source_id && String(v.version) === ref.source_version);
       if (selected) item = sharedItem(authorized, selected);
+      if (!item) {
+        // Shared-partition fallback: the ref was returned by search, so it was
+        // public_read or line-granted at search time. Re-check readability.
+        item = sharedAutoItems(authorized).find((candidate) => candidate.source_id === ref.source_id
+          && candidate.source_version === ref.source_version) || null;
+      }
     } else if (authorized.knowledge_policy.own_line) {
       const args = { ...params(authorized), source: ref.source_id };
       const row = ref.source_kind === 'local_review' ? oneReview.get(args) : oneObservation.get(args);
