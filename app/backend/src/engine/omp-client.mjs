@@ -172,7 +172,8 @@ export function validateToolTransport(transport, resume) {
   }
 }
 
-function prepareToolAttempt({ servers }) {
+// Exported for the opt-in live transport smoke (test/live-omp-tool-startup.mjs).
+export function prepareToolAttempt({ servers }) {
   const dir = mkdtempSync(join(tmpdir(), 'idd-omp-tools-'));
   const cleanup = () => {
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); }

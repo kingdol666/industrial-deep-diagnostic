@@ -130,6 +130,7 @@ import { extractIntentOutcome, enrichRunOutcome } from './intent-outcome.service
 import { upsertResultFromRun } from './results-library.service.mjs';
 import { assertKnowledgeExecutionPolicy, assertKnowledgeHarness, bindKnowledgeTools, bindKnowledgeTransport, preflightKnowledgeRun, validateKnowledgeSelection } from './knowledge-runtime.service.mjs';
 import { bindToolRuntime } from './tool-runtime.service.mjs';
+import { parseResultJson } from '../engine/blocks/canonical.mjs';
 import { recordRunLocalObservations } from './knowledge-writeback.service.mjs';
 import { authorizeBoundInputs } from './line-input.service.mjs';
 import {
@@ -1080,7 +1081,8 @@ async function consumeSessionChat(runId, query, sessionId, engine) {
               : (typeof block.content === 'string'
                 ? block.content.slice(0, 300)
                 : (block.content?.map?.(c => typeof c === 'string' ? c : c?.text).join('').slice(0, 300) || ''));
-            emit(runId, { type: 'tool_result', data: { toolUseId: block.tool_use_id, summary, isError: block.is_error || false } });
+            const structured = parseResultJson(block.text);
+            emit(runId, { type: 'tool_result', data: { toolUseId: block.tool_use_id, summary, isError: block.is_error || false, ...(structured !== null ? { data: structured } : {}) } });
           }
         }
       } else if (parsed.type === 'result') {
@@ -1549,7 +1551,8 @@ async function executeDiagnosis(runId, run, isRetry = false) {
                 ? resultContent.slice(0, 300)
                 : (resultContent?.map?.(c => typeof c === 'string' ? c : c?.text).join('').slice(0, 300) || '');
             stmts.insertLog.run({ runId, role: 'tool', content: summary, messageType: 'tool_result', toolName: block.tool_use_id || null });
-            emit(runId, { type: 'tool_result', data: { toolUseId: block.tool_use_id, summary, isError: block.is_error || false } });
+            const structured = privateToolUses.has(block.tool_use_id) ? null : parseResultJson(resultContent);
+            emit(runId, { type: 'tool_result', data: { toolUseId: block.tool_use_id, summary, isError: block.is_error || false, ...(structured !== null ? { data: structured } : {}) } });
           }
         }
       } else if (parsed.type === 'result') {
