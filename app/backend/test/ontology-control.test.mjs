@@ -608,7 +608,17 @@ describe('asset listing and overview', () => {
     assert.ok(Array.isArray(o.totals.broken_scenes));
   });
 
-  test('run-dir candidates expose agent-built ontologies and their store status', () => {
+  test('run-dir candidates expose agent-built ontologies and their store status', (t) => {
+    // CI has no workspace/diagnostic-runs; create one run dir so the candidate
+    // scan has a deterministic input on every machine.
+    const runName = `ci_candidate_fixture_${process.pid}`;
+    const runDir = join(svc.RUNS_DIR, runName);
+    mkdirSync(join(runDir, '01_ontology'), { recursive: true });
+    writeFileSync(join(runDir, '01_ontology', 'ontology.json'), JSON.stringify(makeOntology({
+      scene: { name: runName, process_type: 'synthetic fixture', production_goal: 'exercise candidate scan' },
+    })));
+    t.after(() => rmSync(runDir, { recursive: true, force: true }));
+
     const c = svc.listCandidates({ includeInStore: true, limit: 500 });
     assert.ok(Array.isArray(c.candidates));
     assert.ok(c.candidates.every((x) => typeof x.run_name === 'string'));

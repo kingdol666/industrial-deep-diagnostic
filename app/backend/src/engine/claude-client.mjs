@@ -7,6 +7,7 @@ import { config, PROJECT_ROOT } from '../../../../config/loader.mjs';
 import logger from '../utils/logger.mjs';
 import { loadOmpAgents, buildOmpSystemPrompt, buildOmpChatSystemPrompt } from './omp-engine.mjs';
 import { withTimeout } from './cli-common.mjs';
+import { adaptClaudeEvent } from './blocks/claude-adapter.mjs';
 
 // Dynamic SDK import (ESM-only module)
 let queryFn = null;
@@ -669,40 +670,13 @@ export function closeQuery(runId) {
   }
 }
 
-// ── Parse SDK stream event into standardized format ──
+// ── Parse SDK stream event into the canonical block format ──
+// The SDK emits SDKAssistantMessage / SDKUserMessage / SDKResultMessage /
+// SDKPartialAssistantMessage frames. adaptClaudeEvent normalizes assistant and
+// user content into `idd-blocks/1.0` (the same vocabulary the OMP adapter
+// produces) and passes system/result/stream_event frames through.
 export function parseStreamEvent(message) {
-  // The SDK emits various message types:
-  // - SDKAssistantMessage: { type: 'assistant', message: { content: [...] } }
-  // - SDKUserMessage: { type: 'user', message: { role: 'user', content: [...] } }
-  // - SDKResultMessage: { type: 'result', subtype, duration_ms, num_turns, total_cost_usd, ... }
-  // - SDKPartialAssistantMessage: { type: 'stream_event', ... } (partial text chunks)
-
-  if (!message || typeof message !== 'object') return null;
-
-  const type = message.type;
-
-  if (type === 'assistant') {
-    return { type: 'assistant', message: message.message };
-  } else if (type === 'user') {
-    return { type: 'user', message: message.message };
-  } else if (type === 'result') {
-    return {
-      type: 'result',
-      subtype: message.subtype,
-      duration_ms: message.duration_ms,
-      num_turns: message.num_turns,
-      total_cost_usd: message.total_cost_usd,
-      stop_reason: message.stop_reason,
-      session_id: message.session_id,
-    };
-  } else if (type === 'system') {
-    return { type: 'system', subtype: message.subtype || 'system', ...message };
-  } else if (type === 'stream_event') {
-    return { type: 'stream_event', event: message.event };
-  }
-
-  // Fallback — pass through
-  return message;
+  return adaptClaudeEvent(message);
 }
 
 // ── Extract report path from output ──

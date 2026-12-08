@@ -1065,7 +1065,7 @@ async function consumeSessionChat(runId, query, sessionId, engine) {
             stmts.insertLog.run({ runId, role: 'assistant', content: block.text, messageType: 'text', toolName: null });
             emit(runId, { type: 'message', data: { role: 'assistant', content: block.text, source: 'session_chat' } });
           } else if (block.type === 'tool_use') {
-            emit(runId, { type: 'tool_use', data: { name: block.name, input: block.input, id: block.id, source: 'session_chat' } });
+            emit(runId, { type: 'tool_use', data: { name: block.name, module: block.module ?? null, tool: block.tool ?? null, input: block.input, id: block.id, source: 'session_chat' } });
           } else if (block.type === 'thinking') {
             emit(runId, { type: 'thinking', data: { content: block.thinking?.slice(0, 500) || '' } });
           }
@@ -1074,9 +1074,11 @@ async function consumeSessionChat(runId, query, sessionId, engine) {
         const userContent = parsed.message?.content || [];
         for (const block of userContent) {
           if (block.type === 'tool_result') {
-            const summary = typeof block.content === 'string'
-              ? block.content.slice(0, 300)
-              : (block.content?.map?.(c => typeof c === 'string' ? c : c?.text).join('').slice(0, 300) || '');
+            const summary = typeof block.text === 'string' && block.text
+              ? block.text.slice(0, 300)
+              : (typeof block.content === 'string'
+                ? block.content.slice(0, 300)
+                : (block.content?.map?.(c => typeof c === 'string' ? c : c?.text).join('').slice(0, 300) || ''));
             emit(runId, { type: 'tool_result', data: { toolUseId: block.tool_use_id, summary, isError: block.is_error || false } });
           }
         }
@@ -1433,11 +1435,15 @@ async function executeDiagnosis(runId, run, isRetry = false) {
             // Naming per harness: Claude SDK `mcp__idd_memory__memory_search`,
             // OMP `mcp__idd_memory_memory_search`, OpenCode `idd_memory_memory_search`,
             // codex `idd_memory.memory_search` — all must match or retrieval
-            // bodies leak into the event stream.
-            if (hasKnowledgeTools && /^(?:mcp__idd_memory[._]|mcp__idd_memory__|idd_memory[_:. -]+)?memory_(search|get)$/.test(block.name)) {
+            // bodies leak into the event stream. The canonical adapter also
+            // resolves `module`/`tool`, which is the primary signal now.
+            const privateKnowledgeCall = hasKnowledgeTools
+              && (block.module === 'idd_memory'
+                || /^(?:mcp__idd_memory[._]|mcp__idd_memory__|idd_memory[_:. -]+)?memory_(search|get)$/.test(block.name));
+            if (privateKnowledgeCall) {
               privateToolUses.add(block.id);
               stmts.insertLog.run({ runId, role: 'assistant', content: '{}', messageType: 'tool_use', toolName: block.name });
-              emit(runId, { type: 'tool_use', data: { name: block.name, id: block.id, input: {} } });
+              emit(runId, { type: 'tool_use', data: { name: block.name, module: block.module ?? 'idd_memory', tool: block.tool ?? null, id: block.id, input: {}, transport: block.transport ?? null } });
               continue;
             }
             stmts.insertLog.run({ runId, role: 'assistant', content: JSON.stringify(block.input), messageType: 'tool_use', toolName: block.name });
@@ -1493,7 +1499,7 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               shouldCloseRun = false;
             }
 
-            emit(runId, { type: 'tool_use', data: { name: block.name, input: block.input, id: block.id } });
+            emit(runId, { type: 'tool_use', data: { name: block.name, module: block.module ?? null, tool: block.tool ?? null, input: block.input, id: block.id, transport: block.transport ?? null } });
             if (pausedForQuestion) break;
           } else if (block.type === 'thinking') {
             emit(runId, { type: 'thinking', data: { content: block.thinking?.slice(0, 500) || '' } });
@@ -1507,7 +1513,7 @@ async function executeDiagnosis(runId, run, isRetry = false) {
         const userContent = parsed.message?.content || [];
         for (const block of userContent) {
           if (block.type === 'tool_result') {
-            const resultContent = block.content;
+            const resultContent = typeof block.text === 'string' && block.text ? block.text : block.content;
             const summary = privateToolUses.has(block.tool_use_id) ? 'Knowledge retrieval (see retrieval audit)'
               : typeof resultContent === 'string'
                 ? resultContent.slice(0, 300)

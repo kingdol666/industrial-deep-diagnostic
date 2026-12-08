@@ -1,9 +1,29 @@
 // Test helpers — CLI shims + query draining for the multi-harness test suite.
+import { spawn } from 'child_process';
 import { chmodSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 
 const escape = (p) => p.replace(/\\/g, '\\\\');
+
+/**
+ * Stop a booted HTTP server and any children it spawned, portably.
+ * Windows needs `taskkill /T` (npm-style .cmd shims leave grandchild node
+ * processes); POSIX kills the process group. A raw `spawn('taskkill')` on
+ * Linux emits an async ENOENT that node:test reports as an uncaughtException.
+ */
+export function stopChildTree(child) {
+  if (!child?.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+        .on('error', () => { /* taskkill absent — the process is already gone */ });
+    } catch { /* best-effort */ }
+    return;
+  }
+  try { child.kill('SIGKILL'); } catch { /* already dead */ }
+  try { process.kill(-child.pid, 'SIGKILL'); } catch { /* no process group */ }
+}
 
 /**
  * Create an executable shim that runs `node <fixtureScript> <fixtureArg> %*`

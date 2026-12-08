@@ -170,7 +170,7 @@
 
 ### 🧠 Elimination-based diagnostic engine
 - **9-stage fully automated pipeline** — raw data to Chinese report, zero intervention
-- **25 standardized skills × 17 dedicated agents** working in concert
+- **26 standardized skills × 17 dedicated agents** working in concert
 - **Six analysis intents** — deep diagnosis, stability report, quick screen, DOE, experience mining, optimizer campaign; each runs its own skill protocol and reports artifact-derived score/verdict
 - **Competing-hypotheses protocol** — hypothesize, score discriminability, then eliminate
 - **9 quality gates (CP-1 ~ CP-9)** enforced stage by stage; the pipeline blocks or rolls back
@@ -746,7 +746,7 @@ draw value and the resulting index so the draw is both verifiable and replayable
 
 ## 🧩 Skills & agents
 
-### 25 standardized skills
+### 26 standardized skills
 
 `.claude/skills/<name>/` is the **single skill source** (discovered by OMP through the `claude` provider at priority 80, and simultaneously serving native Claude Code discovery). `scripts/`, `schemas/`, `references/`, `resources/` and `templates/` all live together under it.
 
@@ -777,6 +777,7 @@ draw value and the resulting index so the draw is both verifiable and replayable
 | `industrial-tuning-memory` | — | tuning experience / action attribution `recommendation.json` | — |
 | `industrial-optimizer-loop` | optimizer-pilot | campaign state + next design (never dispatches setpoints) | — |
 | `industrial-improvement-advisor` | improvement-advisor | graded A/B/C improvement actions + prescriptions + Chinese HTML advisory (three-gate evidence, never dispatches) | — |
+| `industrial-hetero-preprocessor` | — | E-1H heterogeneous-data preprocessing stage | — |
 | `rag-knowledge-builder` | — | domain knowledge graph | — |
 | `diagnostic-html-visualizer` | — | HTML design system | — |
 | `darwin-skill` | — | skill fitness evolution assessment | — |
@@ -1058,7 +1059,7 @@ industrial-deep-diagnostic/
 │   │       ├── index.mjs          # service entry point
 │   │       ├── routes/            # REST routes
 │   │       ├── services/          # business logic (incl. ENGINES dispatch table)
-│   │       ├── harness/           # 14 engine definitions (HARNESS_DEFS)
+│   │       ├── harness/           # HARNESS_DEFS: 12 engines + claude/omp in registry = 14
 │   │       ├── engine/            # diagnostic engine
 │   │       ├── transport/         # WebSocket
 │   │       └── db/                # SQLite (WAL)
@@ -1071,13 +1072,13 @@ industrial-deep-diagnostic/
 │           ├── i18n/              # zh / en locales
 │           └── stores/            # state management
 │
-├── .claude/skills/                # 18 skill implementations (single source)
+├── .claude/skills/                # 26 skill implementations (single source)
 │   ├── industrial-analysis-auto/  # fully automated orchestrator
 │   ├── industrial-data-processor/ # statistical analysis
 │   ├── industrial-diagnostician/  # competing-hypothesis diagnosis
 │   └── ...                        # scripts / schemas / resources
 │
-├── .omp/agents/                   # 14 OMP agent definitions
+├── .omp/agents/                   # 17 OMP agent definitions
 │   ├── context-builder.md
 │   ├── diagnostician.md
 │   └── ...

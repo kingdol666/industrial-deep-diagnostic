@@ -170,7 +170,7 @@
 
 ### 🧠 排除法诊断引擎
 - **9 步全自动管线** —— 从原始数据到中文报告零干预
-- **24 个标准化技能 × 16 个专职智能体** 协同作业
+- **26 个标准化技能 × 17 个专职智能体** 协同作业
 - **六种分析意图** —— 深度诊断、稳定性报告、快速筛检、DOE、经验挖掘、寻优战役；每种都执行自己的 skill 协议，结论/评分来自工件
 - **竞争假设协议** —— 先建假设、再评估判别力、后排除
 - **9 道质量门（CP-1 ~ CP-9）** 逐级强制校验，不通过则阻塞或回滚
@@ -625,7 +625,7 @@ RNG seed、均匀抽样值与命中索引，抽签既可验证又可精确复现
 
 ## 🧩 技能与智能体
 
-### 24 个标准化技能
+### 26 个标准化技能
 
 `.claude/skills/<name>/` 是**唯一技能源**（OMP 经 `claude` provider 以优先级 80 发现，同时服务原生 Claude Code 发现机制），`scripts/` `schemas/` `references/` `resources/` `templates/` 全部内聚于此。
 
@@ -657,11 +657,13 @@ RNG seed、均匀抽样值与命中索引，抽签既可验证又可精确复现
 | `industrial-optimizer-loop` | optimizer-pilot | 寻优战役状态 + 下一轮设计（绝不下发参数） | — |
 | `rag-knowledge-builder` | — | 领域知识图谱 | — |
 | `diagnostic-html-visualizer` | — | HTML 设计系统 | — |
+| `industrial-improvement-advisor` | improvement-advisor | 三级 A/B/C 改善建议 + 处方 + 中文 HTML（三重门证据，绝不派参） | — |
+| `industrial-hetero-preprocessor` | — | E-1H 异构数据预处理阶段 | — |
 | `darwin-skill` | — | 技能适应度演化评估 | — |
 
 </details>
 
-### 16 个专职智能体
+### 17 个专职智能体
 
 | 智能体 | 角色人设 | 核心产出 |
 |--------|---------|---------|
@@ -681,6 +683,7 @@ RNG seed、均匀抽样值与命中索引，抽签既可验证又可精确复现
 | `enhanced-html-reviewer` | 增强版评审 | 增强 HTML 评审 |
 | `doe-analyst` | 秦工 · 试验设计与工艺数据分析 | 确定性效应/相关性/稳定性分析 + 下游建议契约 |
 | `optimizer-pilot` | 骆工 · 小试闭环寻优驾驶员 | 战役轮次解读 + 中文寻优报告（数字仅来自脚本） |
+| `improvement-advisor` | 顾工 · 改善指导顾问 | 分级 A/B/C 改善动作 + 处方 + 中文 HTML（三重证据，仅解释） |
 
 > 六种分析意图都以真实 agent run 调度；上述专项 skill 是独立分析能力，**不是** 9 步管线的阶段。
 
@@ -928,7 +931,7 @@ industrial-deep-diagnostic/
 │   │       ├── index.mjs          # 服务入口
 │   │       ├── routes/            # REST 路由
 │   │       ├── services/          # 业务逻辑（含 ENGINES 分发表）
-│   │       ├── harness/           # 14 引擎定义（HARNESS_DEFS）
+│   │       ├── harness/           # HARNESS_DEFS：12 个引擎 + registry 中 claude/omp = 14
 │   │       ├── engine/            # 诊断引擎
 │   │       ├── transport/         # WebSocket
 │   │       └── db/                # SQLite（WAL）
@@ -941,13 +944,13 @@ industrial-deep-diagnostic/
 │           ├── i18n/              # 中英双语
 │           └── stores/            # 状态管理
 │
-├── .claude/skills/                # 18 个技能实现（唯一技能源）
+├── .claude/skills/                # 26 个技能实现（唯一技能源）
 │   ├── industrial-analysis-auto/  # 全自动编排器
 │   ├── industrial-data-processor/ # 统计分析
 │   ├── industrial-diagnostician/  # 竞争假设诊断
 │   └── ...                        # scripts / schemas / resources
 │
-├── .omp/agents/                   # 14 个 OMP 智能体定义
+├── .omp/agents/                   # 17 个 OMP 智能体定义
 │   ├── context-builder.md
 │   ├── diagnostician.md
 │   └── ...
