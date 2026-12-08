@@ -11,6 +11,7 @@ import { createToolRegistry } from '../src/tools/registry.mjs';
 import { loadExternalToolModules } from '../src/tools/load.mjs';
 import { createOntologyModule } from '../src/tools/modules/ontology.mjs';
 import { createKnowledgeModule } from '../src/tools/modules/knowledge.mjs';
+import { PROJECT_ROOT } from '../../../config/loader.mjs';
 
 const simpleModule = (overrides = {}) => defineToolModule({
   id: 'idd_demo',
@@ -115,6 +116,27 @@ test('developer modules load from a directory and skip private/broken files', as
   assert.deepEqual(modules.map((m) => m.id), ['idd_good']);
   assert.deepEqual(await loadExternalToolModules(join(dir, 'missing')), []);
   assert.deepEqual(await loadExternalToolModules(null), []);
+});
+
+test('a relative modules_dir is resolved against the project root', async (t) => {
+  // Live acceptance: bindToolRuntime passed the raw relative config value and
+  // the loader treated it as a process-cwd path, so no custom module ever
+  // loaded even though app/backend/extensions existed.
+  const name = `.tmp-relative-ext-${process.pid}-${Date.now().toString(36)}`;
+  const dir = join(PROJECT_ROOT, 'app/backend/test', name);
+  mkdirSync(dir, { recursive: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'rel.mjs'), `
+    import { z } from 'zod';
+    import { defineToolModule } from ${JSON.stringify(new URL('../src/tools/define.mjs', import.meta.url).href)};
+    export default defineToolModule({
+      id: 'idd_rel', title: 'Relative', description: 'relative module',
+      tools: [{ name: 'rel_echo', description: 'd', input: { text: z.string() }, handler: ({ text }) => ({ text }) }],
+    });
+  `);
+  const relative = `app/backend/test/${name}`;
+  const modules = await loadExternalToolModules(relative);
+  assert.deepEqual(modules.map((m) => m.id), ['idd_rel']);
 });
 
 test('the ontology module refuses to resolve a scene without host context', async () => {
