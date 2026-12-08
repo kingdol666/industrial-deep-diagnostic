@@ -186,7 +186,7 @@ integrations:
   #   url: "https://line-a.example.internal/api/export"
   #   method: GET                 # GET (params → query) | POST (params → JSON body)
   #   format: csv
-  #   headers: { Authorization: "Bearer ${LINE_A_TOKEN}" }
+  #   headers: { Authorization: "Bearer <ENV:LINE_A_TOKEN>" }
   #   timeout_ms: 30000
   #   max_bytes: 20971520
   #   default_line_id: "<line uuid>"     # advisory echo for the caller
