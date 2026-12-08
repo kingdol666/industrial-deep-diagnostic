@@ -629,7 +629,7 @@ export const MIGRATIONS = [
     // summary/audit; grants here are the shared-partition access surface.
     version: 12,
     name: 'knowledge-line-grants',
-    detect: (db) => tableExists(db, 'knowledge_asset_line_grants') && tableExists(db, 'ontology_scene_lines'),
+    detect: (db) => tableExists(db, 'knowledge_asset_line_grants'),
     up: (db) => {
       db.exec(`
         CREATE TABLE IF NOT EXISTS knowledge_asset_line_grants (
@@ -644,9 +644,18 @@ export const MIGRATIONS = [
         );
         CREATE INDEX IF NOT EXISTS idx_knowledge_line_grants_line
           ON knowledge_asset_line_grants(line_id);
-
-        -- Ontology scene → line ownership: the store fallback (loadOntologyForRun)
-        -- only resolves scenes owned by the run's line (or unowned legacy scenes).
+      `);
+    },
+  },
+  {
+    // Ontology scene → line ownership: the store fallback (loadOntologyForRun)
+    // only resolves scenes owned by the run's line (or unowned legacy scenes).
+    // v13 (not folded into v12) because v12 already shipped to live DBs.
+    version: 13,
+    name: 'ontology-scene-line-ownership',
+    detect: (db) => tableExists(db, 'ontology_scene_lines'),
+    up: (db) => {
+      db.exec(`
         CREATE TABLE IF NOT EXISTS ontology_scene_lines (
           scene_key TEXT PRIMARY KEY,
           line_id TEXT NOT NULL,
