@@ -571,6 +571,57 @@ export const MIGRATIONS = [
       `);
     },
   },
+  {
+    // Per-line online schedules. The worker claims due rows with a lease; the
+    // run itself goes through the exact same createDiagnosisRun/trigger path as
+    // a console/API run. Runs are owned by the schedule owner (data-folder
+    // ownership checks stay intact).
+    version: 11,
+    name: 'line-data-schedules',
+    detect: (db) => tableExists(db, 'data_schedules') && tableExists(db, 'data_schedule_runs'),
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS data_schedules (
+          schedule_id TEXT PRIMARY KEY NOT NULL,
+          line_id TEXT NOT NULL,
+          source_id TEXT NOT NULL,
+          intent TEXT NOT NULL,
+          harness TEXT NOT NULL,
+          cadence_seconds INTEGER NOT NULL CHECK (cadence_seconds >= 30),
+          params_json TEXT NOT NULL DEFAULT '{}',
+          knowledge_policy_json TEXT NOT NULL,
+          question TEXT,
+          report_language TEXT NOT NULL DEFAULT 'zh',
+          timeout_minutes INTEGER,
+          enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+          next_run_at TEXT,
+          lease_until TEXT,
+          last_run_id TEXT,
+          last_status TEXT,
+          last_error TEXT,
+          owner_user_id INTEGER NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_schedules_due
+          ON data_schedules(enabled, next_run_at);
+        CREATE INDEX IF NOT EXISTS idx_schedules_line
+          ON data_schedules(line_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS data_schedule_runs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          schedule_id TEXT NOT NULL,
+          run_id TEXT,
+          status TEXT NOT NULL,
+          started_at TEXT NOT NULL DEFAULT (datetime('now')),
+          finished_at TEXT,
+          error TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule
+          ON data_schedule_runs(schedule_id, id);
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);
