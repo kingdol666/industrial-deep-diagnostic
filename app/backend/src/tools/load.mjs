@@ -18,18 +18,31 @@ export function externalToolModuleDir() {
   return isAbsolute(configured) ? configured : join(PROJECT_ROOT, configured);
 }
 
+// The explicit `dir` argument may be the raw config value (relative). Resolve
+// it against the project root exactly like externalToolModuleDir() does — a
+// relative value used as a process-cwd path silently found nothing.
+function resolveModuleDir(dir) {
+  if (!dir) return null;
+  return isAbsolute(dir) ? dir : join(PROJECT_ROOT, dir);
+}
+
 export async function loadExternalToolModules(dir = externalToolModuleDir()) {
-  if (!dir || !existsSync(dir)) return [];
+  const resolved = resolveModuleDir(dir);
+  if (!resolved) return [];
+  if (!existsSync(resolved)) {
+    logger.warn(`Tool module directory not found: ${resolved}`, { context: 'Tools' });
+    return [];
+  }
   const modules = [];
   let entries;
-  try { entries = readdirSync(dir).sort(); } catch (err) {
-    logger.warn(`Tool module directory unreadable: ${dir} (${err.message})`, { context: 'Tools' });
+  try { entries = readdirSync(resolved).sort(); } catch (err) {
+    logger.warn(`Tool module directory unreadable: ${resolved} (${err.message})`, { context: 'Tools' });
     return [];
   }
   for (const file of entries) {
     if (!file.endsWith('.mjs') || file.startsWith('_') || file.startsWith('.')) continue;
     try {
-      const imported = await import(pathToFileURL(join(dir, file)).href);
+      const imported = await import(pathToFileURL(join(resolved, file)).href);
       const mod = imported.default;
       if (!mod || mod.contract !== TOOL_MODULE_CONTRACT) {
         logger.warn(`Tool module skipped (no defineToolModule default export): ${file}`, { context: 'Tools' });
