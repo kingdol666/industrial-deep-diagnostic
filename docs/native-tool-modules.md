@@ -1,0 +1,91 @@
+# 原生工具模块（Native Tool Modules）
+
+状态：2026-12-08 起 claude / omp 两个 harness 默认获得本体工具；产线记忆工具在授权策略满足时出现。
+契约：`idd-tool-module/1.0`（`app/backend/src/tools/define.mjs`）。
+
+## 为什么需要这一层
+
+在此之前：
+
+- **本体**只是一段启动提示词（`## Ontology Directive`），告诉 Agent 去跑脚本；本体内容从不进入上下文，resume 时连指令都不再注入。
+- **记忆**没有预注入（`buildLineMemoryDirective()` 已退役），只有 `knowledgePolicy.mode=on_demand` + `IDD_TRUSTED_KNOWLEDGE_RUNTIME=1` 时才注册 `memory_search` / `memory_get`。
+- **消息块**由 claude SDK 与 OMP RPC 各自解释，三个消费循环各自猜名字与载荷。
+
+现在：工具按 run 构建一次注册表，同时挂到两种传输上，消息块在引擎边界统一为 `idd-blocks/1.0`，系统提示词每次 spawn（含 resume）都带工具目录。
+
+## 架构
+
+```
+app/backend/src/tools/
+  define.mjs          defineToolModule() —— 唯一契约/校验
+  registry.mjs        createToolRegistry() —— 扁平命名空间 + 目录 + server 描述
+  server.mjs          createToolMcpServer() —— 唯一的 MCP server 构造器
+  load.mjs            外部模块发现（config.tools.modules_dir）
+  modules/ontology.mjs   内置：只读本体检索
+  modules/knowledge.mjs  内置：受审计的产线记忆
+  modules/_template.mjs  开发者模板（`_` 前缀不自动加载）
+app/backend/src/services/tool-runtime.service.mjs  bindToolRuntime()
+app/backend/src/engine/memory-http.mjs             openToolHttp()（loopback MCP broker）
+```
+
+| Harness | 传输 | Agent 看到的样子 |
+|---|---|---|
+| claude | 进程内 SDK MCP（每模块一个 server） | 原生 `tool_use`：`mcp__idd_ontology__ontology_lookup` |
+| omp 19.4 | loopback Streamable-HTTP MCP（每模块一个 broker，`mcp.json` + `--only-mcp`） | 系统提示词 "MCP Tool Commands"，模型用 `bash` 调 `mcp__idd_ontology_ontology_lookup -j '{...}'` |
+| codex / opencode | 保持原有 memory-only 传输 | 不变 |
+
+### OMP 能力实证（19.4.0）
+
+- `dumpTools` 恒为 11 个内置工具；MCP 工具**不**注册为原生模型工具。
+- `pi.registerTool` 扩展工具同样不进入 `dumpTools`，只出现在系统提示词 "More commands"。
+- 因此 OMP 的"原生工具"实际是 **MCP 命令**。适配器把携带内联 JSON 的 `mcp__idd_*` bash 调用改写为语义 `tool_use`：
+  `{ module, tool, input, transport:'mcp-cli', raw_name:'bash' }`。
+- `@file`、stdin（`-`）、管道、命令替换、未知 flag 一律保持 bash —— 适配器不会为渲染去读文件。
+- 工具传输使用独立的 `PI_CODING_AGENT_DIR`：复制用户的 `models.yml` / `config.yml`（保留模型与 UI 配置），只挂载本次的 `idd_*` server，因此不会污染全局配置，也不会把用户的其它 MCP server 带进 run。
+
+## 可用性（由宿主决定，模型不可覆盖）
+
+| 模块 | 条件 |
+|---|---|
+| `idd_ontology` | claude / omp 的每次 run，**包括 resume**；scene key 由 run 解析（`meta.ontology.scene_key` 或 `deriveSceneKey(run.scene_name)`），模型传入的 scene/run 参数会被 schema 丢弃 |
+| `idd_memory` | 仅当 `preflightKnowledgeRun` 返回 actor：产线绑定 + `knowledgePolicy.mode=on_demand` + `IDD_TRUSTED_KNOWLEDGE_RUNTIME=1`；resume 仍拒绝（既有安全契约） |
+| 外部模块 | `config.tools.modules_dir` 下通过校验的 `*.mjs` |
+
+工具调用被 `knowledge_retrievals` 审计（记忆模块）；`sensitive: true` 的工具在事件流里输入与结果都会脱敏，只保留"调用发生"这一事实。
+
+## 本体工具
+
+| 工具 | 作用 |
+|---|---|
+| `ontology_overview` | 场景 / 版本 / 节点数 / 各 bucket 计数 |
+| `ontology_lookup({query, limit?})` | 按 id/名称/单位/角色/物理含义模糊查找，返回单位、角色、物理含义 |
+| `ontology_impact({node_id, direction?, max_depth?})` | 沿声明关系上下溯，返回深度分层与到达边 |
+| `ontology_diff({from_version?, to_version?})` | 比较两个已发布版本（默认 latest vs previous） |
+
+数据源顺序：**本次 run 目录** `01_ontology/ontology.json` → store 中该 scene 的最新发布版本。都没有时返回 `{available:false, reason:'no_ontology_asset'}`，让 Agent 明确知道不能编造。
+
+## 开发自定义模块
+
+1. 复制 `app/backend/src/tools/modules/_template.mjs` 到 `modules/<name>.mjs`，或放到 `config.tools.modules_dir` 指向的目录。
+2. `id` 必须是 `idd_<token>`（成为 MCP server 名）。
+3. `input` 用 zod raw shape；`handler(input, ctx)` 返回可 JSON 序列化的数据。`ctx` 含 `{ run, actor, sceneKey, runDir }`，只可读、不可被模型提供。
+4. 预期失败抛 `Error` 并带稳定 `code`；未知错误只返回 `TOOL_UNAVAILABLE` / 模块级 `fallbackError`，不泄漏内部信息。
+5. 私有数据标 `sensitive: true`。
+6. 重启后端；目录、工具名、参数会出现在两种 harness 的系统提示词里，前端按 `module.tool` 渲染。
+
+```yaml
+# config/local.yaml（可选）
+tools:
+  modules_dir: "app/backend/src/tools/modules"   # 或任意绝对路径
+```
+
+## 验证
+
+```bash
+cd app/backend
+node --test test/blocks-adapter.test.mjs test/omp-canonical-stream.test.mjs \
+  test/tool-registry.test.mjs test/tool-server.test.mjs test/tool-runtime.test.mjs
+npm test
+```
+
+真实 OMP 传输的冒烟：`node test/live-knowledge-job.mjs`（需要 LM Studio 端点与预算）。

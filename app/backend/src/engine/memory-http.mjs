@@ -1,12 +1,18 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { createMemoryToolServer } from './memory-tools.mjs';
 
 const MAX_REQUEST = 16 * 1024;
 
-/** One stateless, loopback-only MCP endpoint per engine attempt. */
-export async function openMemoryHttp(handlers) {
+/**
+ * One stateless, loopback-only MCP endpoint per attempt.
+ *
+ * @param {() => {instance: {connect(transport): Promise<void>, close(): Promise<void>}}} makeServer
+ *   Factory returning a fresh SDK MCP server per HTTP request (a stateless
+ *   server must never share request state). Called lazily so a broker with no
+ *   tool traffic never builds a schema.
+ */
+export async function openToolHttp(makeServer) {
   const token = randomBytes(32).toString('base64url');
   const expected = Buffer.from(`Bearer ${token}`);
   let host;
@@ -33,7 +39,7 @@ export async function openMemoryHttp(handlers) {
       try { message = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return finish(400); }
       // Batch requests are not needed by the adapters or by MCP 2025-06-18.
       if (!message || typeof message !== 'object' || Array.isArray(message)) return finish(400);
-      const { instance } = createMemoryToolServer(handlers);
+      const { instance } = makeServer();
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.once('close', () => { void instance.close().catch(() => {}); });
       try {
@@ -63,4 +69,10 @@ export async function openMemoryHttp(handlers) {
       return closing;
     },
   };
+}
+
+/** Legacy single-server entry point (the memory tool server). */
+export async function openMemoryHttp(handlers) {
+  const { createMemoryToolServer } = await import('./memory-tools.mjs');
+  return openToolHttp(() => createMemoryToolServer(handlers));
 }

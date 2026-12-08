@@ -17,9 +17,9 @@ import {
 import logger from '../utils/logger.mjs';
 import { recordProviderError } from '../services/provider-error.service.mjs';
 import { whereLookup, spawnResolvedCli, killTree, withTimeout, resolveEngineTimeoutMinutes, resolveCliBinary } from './cli-common.mjs';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, readdirSync, statSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, readdirSync, statSync, writeFileSync, copyFileSync } from 'fs';
 import { join, isAbsolute } from 'path';
-import { tmpdir } from 'os';
+import { tmpdir, homedir } from 'os';
 import { adaptOmpAssistantMessage, adaptOmpToolResult } from './blocks/omp-adapter.mjs';
 import {
   buildRuntimeProtocol, buildPrompt, resolveAnalysisTarget,
@@ -143,6 +143,77 @@ const KNOWLEDGE_TOOLS = ['mcp__idd_memory_memory_search', 'mcp__idd_memory_memor
 const KNOWLEDGE_AUTH_ENV = 'IDD_OMP_KNOWLEDGE_AUTH';
 const KNOWLEDGE_STATE_ID = 'idd-knowledge-startup';
 
+// ── Native tool transport (idd_ontology + developer modules) ──
+// One loopback MCP broker per module; OMP reads servers from the agent
+// directory's mcp.json, so the attempt gets its own PI_CODING_AGENT_DIR with
+// the user's models.yml/config.yml copied in (model selection + UI config) and
+// only our servers mounted (`--only-mcp`). The run's own model is preserved —
+// no provider pinning.
+const TOOLS_STATE_ID = 'idd-tools-startup';
+const TOOL_AUTH_PREFIX = 'IDD_TOOL_AUTH_';
+const TOOL_SERVER_NAME = /^idd_[a-z0-9]+$/;
+
+export function validateToolTransport(transport, resume) {
+  if (resume) throw new Error('OMP tool transport does not support session resume');
+  if (!transport || !Array.isArray(transport.servers) || transport.servers.length === 0 || transport.servers.length > 8) {
+    throw new Error('OMP tool transport requires 1..8 servers');
+  }
+  const seen = new Set();
+  for (const server of transport.servers) {
+    if (!server || !TOOL_SERVER_NAME.test(String(server.name || ''))) throw new Error('Invalid OMP tool server name');
+    if (seen.has(server.name)) throw new Error(`Duplicate OMP tool server: ${server.name}`);
+    seen.add(server.name);
+    if (typeof server.url !== 'string' || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/mcp(?![\s\S])/.test(server.url)) {
+      throw new Error('OMP tool transport must use a loopback MCP endpoint');
+    }
+    if (typeof server.token !== 'string' || !server.token || /[^A-Za-z0-9._~+/=-]/.test(server.token)) {
+      throw new Error('Invalid OMP tool transport token');
+    }
+  }
+}
+
+function prepareToolAttempt({ servers }) {
+  const dir = mkdtempSync(join(tmpdir(), 'idd-omp-tools-'));
+  const cleanup = () => {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); }
+    catch { logger.warn('Could not remove OMP tool attempt directory', { context: 'OmpClient' }); }
+  };
+  const write = (file, value) => writeFileSync(join(dir, file), JSON.stringify(value), { mode: 0o600, flag: 'wx' });
+  try {
+    // Preserve the user's model declarations (and UI config) without copying
+    // the session/auth database; provider keys stay where they already were.
+    const agentDir = join(homedir(), '.omp', 'agent');
+    for (const file of ['models.yml', 'config.yml']) {
+      const source = join(agentDir, file);
+      if (existsSync(source)) copyFileSync(source, join(dir, file));
+    }
+    const mcpServers = {};
+    const env = { PI_CODING_AGENT_DIR: dir, OMP_PROFILE: 'default', PI_PROFILE: 'default' };
+    for (const server of servers) {
+      const authEnv = `${TOOL_AUTH_PREFIX}${server.name.toUpperCase()}`;
+      mcpServers[server.name] = { type: 'http', url: server.url, headers: { Authorization: authEnv } };
+      env[authEnv] = `Bearer ${server.token}`;
+    }
+    write('mcp.json', { mcpServers });
+    write('idd-config.yml', {
+      retry: { modelFallback: false },
+      mcp: { enableProjectConfig: false, startupTimeoutMs: 15000 },
+    });
+    return {
+      args: [
+        `--config=${join(dir, 'idd-config.yml')}`,
+        `--only-mcp=${servers.map((server) => server.name).join(',')}`,
+        '--no-prewalk', '--no-title', '--no-extensions',
+      ],
+      env,
+      cleanup,
+    };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
 function validateKnowledgeTransport(transport, resume) {
   if (resume) throw new Error('OMP knowledge transport does not support session resume');
   if (typeof transport.url !== 'string' || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/mcp(?![\s\S])/.test(transport.url)) {
@@ -195,7 +266,7 @@ function prepareKnowledgeAttempt({ url, token }) {
   };
 }
 
-function spawnOmpRpc({ sessionDir, resume = false, label = 'omp', timeoutMinutes = 0, model = null, knowledgeTransport }) {
+function spawnOmpRpc({ sessionDir, resume = false, label = 'omp', timeoutMinutes = 0, model = null, knowledgeTransport, toolTransport }) {
   const binary = resolveOmpBinary();
   const args = ['--mode=rpc', '-p'];
 
@@ -204,8 +275,7 @@ function spawnOmpRpc({ sessionDir, resume = false, label = 'omp', timeoutMinutes
   // Knowledge-transport runs pin their own provider/model via attempt.args, so
   // the generic model flag must not be duplicated there.
   const effectiveModel = knowledgeTransport ? null : (model || ompConfig().model || null);
-  if (effectiveModel) args.push(`--model=${effectiveModel}`);
-  if (ompConfig().auto_approve !== false) args.push('--auto-approve');
+  if (effectiveModel) args.push(`--model=${effectiveModel}`);  if (ompConfig().auto_approve !== false) args.push('--auto-approve');
   if (ompConfig().thinking && ompConfig().thinking !== 'auto') args.push(`--thinking=${ompConfig().thinking}`);
   const maxTimeMinutes = Number(timeoutMinutes) > 0 ? Number(timeoutMinutes) : ompConfig().timeout_minutes;
   if (maxTimeMinutes) args.push(`--max-time=${Math.round(maxTimeMinutes * 60)}`);
@@ -216,7 +286,9 @@ function spawnOmpRpc({ sessionDir, resume = false, label = 'omp', timeoutMinutes
     else args.push('-c');
   }
 
-  const attempt = knowledgeTransport && prepareKnowledgeAttempt(knowledgeTransport);
+  const attempt = toolTransport
+    ? prepareToolAttempt(toolTransport)
+    : (knowledgeTransport && prepareKnowledgeAttempt(knowledgeTransport));
   if (attempt) args.push(...attempt.args);
   let proc;
   try {
@@ -240,12 +312,13 @@ function spawnOmpRpc({ sessionDir, resume = false, label = 'omp', timeoutMinutes
 // Wraps an OMP RPC process as an async iterable of standardized messages
 // (Claude-SDK-compatible shapes), plus a close() handle.
 // Exported for tests (spawned with a directly-owned fake RPC process).
-export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', timeoutMinutes = 0, knowledgeToken, toolNames = null }) {
+export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', timeoutMinutes = 0, knowledgeToken, toolNames = null, expectedToolCommands = null, redactTokens = [] }) {
   const queue = [];
   let wake = null;
   let closed = false;
   let sawReady = false;
-  let knowledgeVerified = !knowledgeToken;
+  const commandsExpected = Array.isArray(expectedToolCommands) && expectedToolCommands.length > 0;
+  let startupVerified = !knowledgeToken && !commandsExpected;
   let wakeStartup;
   const startup = new Promise((resolve) => { wakeStartup = resolve; });
   let sawAgentEnd = false;
@@ -254,11 +327,17 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
   let startedAt = Date.now();
   const pendingToolCalls = new Map(); // toolCallId -> { name }
   const emittedToolResults = new Set(); // toolCallId already emitted (protocol reports results twice)
+  const secrets = [...redactTokens, ...(knowledgeToken ? [knowledgeToken] : [])].filter(Boolean);
 
   const push = (msg) => { queue.push(msg); if (wake) { wake(); wake = null; } };
   const end = () => { closed = true; wakeStartup(); if (wake) { wake(); wake = null; } };
 
-  const redact = (text) => knowledgeToken && typeof text === 'string' ? text.replaceAll(knowledgeToken, '[redacted]') : text;
+  const redact = (text) => {
+    if (typeof text !== 'string' || secrets.length === 0) return text;
+    let out = text;
+    for (const secret of secrets) out = out.replaceAll(secret, '[redacted]');
+    return out;
+  };
 
   const emitToolResultOnce = (toolCallId, text, isError) => {
     if (emittedToolResults.has(toolCallId)) return;
@@ -305,7 +384,7 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
     killTree(proc);
   };
   const handleLine = (line) => {
-    if (knowledgeToken && closed) return;
+    if ((knowledgeToken || commandsExpected) && closed) return;
     let evt;
     try { evt = JSON.parse(line); } catch { return; }
     if (!evt || typeof evt !== 'object') return;
@@ -316,10 +395,12 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
         sawReady = true;
         if (knowledgeToken) {
           proc.stdin.write(`${JSON.stringify({ type: 'get_state', id: KNOWLEDGE_STATE_ID })}\n`);
+        } else if (commandsExpected) {
+          proc.stdin.write(`${JSON.stringify({ type: 'get_state', id: TOOLS_STATE_ID })}\n`);
         } else wakeStartup();
         break;
       case 'response':
-        if (knowledgeToken && !knowledgeVerified && evt.id === KNOWLEDGE_STATE_ID && evt.command === 'get_state') {
+        if (knowledgeToken && !startupVerified && evt.id === KNOWLEDGE_STATE_ID && evt.command === 'get_state') {
           const { model, dumpTools, systemPrompt } = evt.data ?? {};
           if (!evt.success || model?.provider !== KNOWLEDGE_PROVIDER || model?.id !== KNOWLEDGE_MODEL
             || model?.baseUrl !== KNOWLEDGE_BASE_URL) {
@@ -334,7 +415,26 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
             failStartup('omp_knowledge_tools_unavailable');
             break;
           }
-          knowledgeVerified = true;
+          startupVerified = true;
+          wakeStartup();
+          break;
+        }
+        if (commandsExpected && !startupVerified && evt.id === TOOLS_STATE_ID && evt.command === 'get_state') {
+          // OMP 19.4 does not list MCP tools in dumpTools; it publishes them as
+          // "MCP Tool Commands" in the system prompt and the model invokes them
+          // through bash. Accept either surface so a future native registration
+          // keeps working.
+          const { dumpTools, systemPrompt } = evt.data ?? {};
+          if (!evt.success) { failStartup('omp_tools_unavailable'); break; }
+          const native = new Set((dumpTools ?? []).map(tool => tool.name));
+          const prompt = (systemPrompt ?? []).join('\n');
+          const missing = expectedToolCommands.filter((name) => !native.has(name) && !prompt.includes(name));
+          if (missing.length) {
+            logger.error(`OMP tool commands missing [${label}]: ${missing.join(', ')}`, { context: 'OmpClient', runKey });
+            failStartup('omp_tools_unavailable');
+            break;
+          }
+          startupVerified = true;
           wakeStartup();
           break;
         }
@@ -452,12 +552,12 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
     child: proc,
   });
 
-  if (knowledgeToken) proc.stdin.on('error', () => failStartup('omp_knowledge_rpc_write_failed'));
+  if (knowledgeToken || commandsExpected) proc.stdin.on('error', () => failStartup(knowledgeToken ? 'omp_knowledge_rpc_write_failed' : 'omp_tools_rpc_write_failed'));
 
   return {
     async sendPrompt(message) {
       if (closed) throw new Error('OMP process already closed');
-      if (!sawReady || !knowledgeVerified) {
+      if (!sawReady || !startupVerified) {
         let timer;
         try {
           await Promise.race([
@@ -467,8 +567,8 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
             }),
           ]);
         } catch (error) {
-          if (!knowledgeToken) throw error;
-          failStartup('omp_knowledge_startup_timeout');
+          if (!knowledgeToken && !commandsExpected) throw error;
+          failStartup(knowledgeToken ? 'omp_knowledge_startup_timeout' : 'omp_tools_startup_timeout');
         } finally { clearTimeout(timer); }
       }
       if (closed) return;
@@ -503,11 +603,16 @@ export function startDiagnosis({
   preprocessingMode = null,
   model = null,
   lineMemory = null, knowledgeTransport = null,
+  toolTransport = null, toolCatalog = '',
 }) {
   const lang = reportLanguage || config.diagnosis.default_language;
   const ompSession = parseOmpSessionId(sessionId);
   const isResume = !!ompSession;
+  if (knowledgeTransport !== null && toolTransport !== null) {
+    throw new Error('OMP accepts either knowledgeTransport or toolTransport, not both');
+  }
   if (knowledgeTransport !== null) validateKnowledgeTransport(knowledgeTransport, isResume);
+  if (toolTransport !== null) validateToolTransport(toolTransport, isResume);
 
   const { dataPaths, promptTarget } = resolveAnalysisTarget(isResume ? { mode: 'resume' } : analysisTarget);
 
@@ -543,12 +648,22 @@ ${buildPrompt(sceneName, userQuestion, promptTarget, lang, followUpMessage)}${bu
     prompt += buildMemoryToolDirective(knowledgeTransport)
       .replace('memory_search', KNOWLEDGE_TOOLS[0]).replace('memory_get', KNOWLEDGE_TOOLS[1]);
   }
+  // The catalog is re-emitted on every spawn (including resume): tools are
+  // registered per attempt, so "injected once at run start" must not apply to
+  // what the agent knows it can call.
+  if (toolTransport && toolCatalog) prompt += `\n${toolCatalog}\n`;
 
   const sessionDir = runSessionDir(runId);
   // The CLI cap and the JS process-tree guard remain in force for both modes.
   const label = `omp-diagnosis:${runId}`;
-  const { proc } = spawnOmpRpc({ sessionDir, resume: isResume, label, timeoutMinutes, model, knowledgeTransport });
-  const query = createOmpQuery(proc, { runKey: runId, maxTurns, label, timeoutMinutes, knowledgeToken: knowledgeTransport?.token });
+  const { proc } = spawnOmpRpc({ sessionDir, resume: isResume, label, timeoutMinutes, model, knowledgeTransport, toolTransport });
+  const query = createOmpQuery(proc, {
+    runKey: runId, maxTurns, label, timeoutMinutes,
+    knowledgeToken: knowledgeTransport?.token,
+    toolNames: toolTransport?.toolNames ? new Set(toolTransport.toolNames) : null,
+    expectedToolCommands: toolTransport?.commands ?? null,
+    redactTokens: toolTransport?.servers?.map((server) => server.token) ?? [],
+  });
 
   query.sendPrompt(prompt).catch(err => {
     logger.error(`OMP sendPrompt failed for ${runId}: ${err.message}`, { context: 'OmpClient', runId });
