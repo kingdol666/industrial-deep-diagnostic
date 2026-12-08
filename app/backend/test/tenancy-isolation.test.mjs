@@ -15,6 +15,7 @@
 
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { stopChildTree } from './helpers.mjs';
 import { spawn } from 'child_process';
 import { join, dirname, basename } from 'path';
 import { fileURLToPath } from 'url';
@@ -133,7 +134,7 @@ after(async () => {
   if (server && !server.killed) {
     server.kill();
     await new Promise((r) => setTimeout(r, 300));
-    try { spawn('taskkill', ['/pid', String(server.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* ignore */ }
+    try { stopChildTree(server); } catch { /* ignore */ }
   }
 });
 
