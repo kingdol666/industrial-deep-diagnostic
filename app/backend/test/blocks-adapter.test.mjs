@@ -43,6 +43,25 @@ test('a plain MCP tool command parses into a semantic call', () => {
     { node_id: 'T1', direction: 'upstream' });
 });
 
+test('benign trailing decorations do not hide a real tool call', () => {
+  // The live OMP run invoked the tool exactly like this.
+  const observed = parseToolCommand('mcp__idd_ontology_ontology_overview 2>&1 | head -60');
+  assert.equal(observed.module, 'idd_ontology');
+  assert.equal(observed.tool, 'ontology_overview');
+  assert.deepEqual(observed.input, {});
+  assert.equal(observed.command, 'mcp__idd_ontology_ontology_overview 2>&1 | head -60');
+
+  for (const command of [
+    'mcp__idd_ontology_ontology_overview 2>&1',
+    'mcp__idd_ontology_ontology_overview 2> /dev/null',
+    'mcp__idd_memory_memory_search -j \'{"query":"x"}\' | head',
+    'mcp__idd_memory_memory_search -j \'{"query":"x"}\' | tail -n 5',
+    'mcp__idd_ontology_ontology_overview --json=\'{"node_id":"T1"}\' 2>&1 | head -20',
+  ]) {
+    assert.ok(parseToolCommand(command), command);
+  }
+});
+
 test('ambiguous or shell-composed commands stay bash calls', () => {
   const rejected = [
     'mcp__idd_memory_memory_search @args.json',

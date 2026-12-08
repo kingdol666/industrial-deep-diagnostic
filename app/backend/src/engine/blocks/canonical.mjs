@@ -66,8 +66,49 @@ export function toolNameParts(name) {
 
 // ── Tool-command parsing (OMP 19.4 MCP/extension tools run through bash) ──
 
-const SHELL_META = /[\n\r`;|&<>]|\$\(/;
 const SAFE_FLAG = /^(?:-j|--json)(?:=|\s|$)/;
+
+/** Tokens that, standing alone, mean the command composes other programs. */
+const META_TOKENS = new Set([';', '&&', '||', '|', '>', '>>', '<', '<<', '&']);
+
+const isCount = (token) => {
+  const digits = token.startsWith('-') ? token.slice(1) : token;
+  return digits.length > 0 && [...digits].every((ch) => ch >= '0' && ch <= '9');
+};
+
+/**
+ * Strip the benign decorations models habitually add around a tool command:
+ * `2>&1`, `2> /dev/null`, `| head -N`, `| tail -N`. The command still EXECUTES
+ * as written by the harness — this only decides whether the block is a tool
+ * call for the event stream/UI. Anything else (`| jq`, `| grep`, `;`, `&&`,
+ * substitutions) is left as a shell command.
+ */
+export function stripShellDecoration(tokens) {
+  const out = tokens.slice();
+  let changed = true;
+  while (changed && out.length > 0) {
+    changed = false;
+    const n = out.length;
+    if (out[n - 1] === '2>&1') { out.pop(); changed = true; continue; }
+    if (n >= 2 && out[n - 1] === '/dev/null' && (out[n - 2] === '2>' || out[n - 2] === '>')) {
+      out.splice(n - 2); changed = true; continue;
+    }
+    if (n >= 2 && out[n - 2] === '|' && (out[n - 1] === 'head' || out[n - 1] === 'tail')) {
+      out.splice(n - 2); changed = true; continue;
+    }
+    if (n >= 3 && out[n - 3] === '|' && (out[n - 2] === 'head' || out[n - 2] === 'tail') && isCount(out[n - 1])) {
+      out.splice(n - 3); changed = true; continue;
+    }
+    if (n >= 4 && out[n - 4] === '|' && (out[n - 3] === 'head' || out[n - 3] === 'tail')
+      && out[n - 2] === '-n' && isCount(out[n - 1])) {
+      out.splice(n - 4); changed = true; continue;
+    }
+  }
+  return out;
+}
+
+const hasMeta = (tokens) => tokens.some((token) => META_TOKENS.has(token)
+  || token.includes('$(') || token.includes('`'));
 
 /** Minimal shell tokenizer: single/double quotes, backslash escapes. */
 export function tokenizeCommand(command) {
@@ -103,9 +144,12 @@ export function tokenizeCommand(command) {
 export function parseToolCommand(command) {
   if (typeof command !== 'string') return null;
   const text = command.trim();
-  if (!text || text.length > 8192 || SHELL_META.test(text)) return null;
-  const tokens = tokenizeCommand(text);
-  if (!tokens || tokens.length === 0) return null;
+  if (!text || text.length > 8192) return null;
+  if (text.includes('\n') || text.includes('\r') || text.includes('`')) return null;
+  const rawTokens = tokenizeCommand(text);
+  if (!rawTokens || rawTokens.length === 0) return null;
+  const tokens = stripShellDecoration(rawTokens);
+  if (tokens.length === 0 || hasMeta(tokens)) return null;
   const parts = toolNameParts(tokens[0]);
   if (!parts) return null;
 
