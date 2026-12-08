@@ -23,7 +23,7 @@ import { createToolRegistry } from '../tools/registry.mjs';
 import { createToolMcpServer } from '../tools/server.mjs';
 import { loadExternalToolModules } from '../tools/load.mjs';
 import { openToolHttp } from '../engine/memory-http.mjs';
-import { resolveRunDir } from './artifact-manifest.service.mjs';
+import { resolveRunDir, findLineRunDir } from './artifact-manifest.service.mjs';
 
 export const NATIVE_TOOL_HARNESSES = new Set(['claude', 'omp']);
 
@@ -45,6 +45,11 @@ export async function bindToolRuntime({ run, actor = null, active = () => true, 
 
   const resolvedScene = sceneKey ?? resolveToolSceneKey(run);
   const resolvedDir = runDir ?? resolveRunDir(PROJECT_ROOT, run.workspace_path);
+  // Specialist skills create `<ts>_iddline_<runId>` themselves, after this
+  // attempt is bound. Resolve lazily per tool call so a run that starts with
+  // no workspace_path can still read the ontology it produces.
+  const resolveAttemptDir = () => resolvedDir
+    || findLineRunDir(PROJECT_ROOT, run, config.data?.workspace_dir || 'workspace/diagnostic-runs');
   const modules = [createOntologyModule({ ontologyService })];
   if (actor) modules.push(createKnowledgeModule(createKnowledgeHandlers(run, actor, active)));
 
@@ -52,7 +57,9 @@ export async function bindToolRuntime({ run, actor = null, active = () => true, 
   if (external.length) modules.push(...external);
 
   const registry = createToolRegistry(modules);
-  const ctx = { run, actor, sceneKey: resolvedScene, runDir: resolvedDir };
+  const ctx = {
+    run, actor, sceneKey: resolvedScene, runDir: resolvedDir, resolveRunDir: resolveAttemptDir,
+  };
   const catalog = registry.catalog(ctx);
   const descriptors = registry.servers(ctx);
 

@@ -81,14 +81,29 @@ test('ambiguous or shell-composed commands stay bash calls', () => {
     'mcp__idd_memory_memory_search --help',
     'mcp__idd_memory_memory_search -j',
     'mcp__idd_memory_memory_search -j {not-json}',
-    'cd /tmp && mcp__idd_memory_memory_search',
+    'cd /tmp && rm -rf x && mcp__idd_memory_memory_search',
     'mcp__idd_memory_memory_search -j \'{"query":"x"}\' | jq .',
+    'cd /tmp && mcp__idd_memory_memory_search -j \'{"query":"x"}\' | jq .',
     'echo hi; mcp__idd_memory_memory_search',
     'mcp__idd_memory_memory_search -j "$(cat args.json)"',
     'mcp__idd_memory_memory_search -x 1',
     'bash -lc mcp__idd_memory_memory_search',
   ];
   for (const command of rejected) assert.equal(parseToolCommand(command), null, command);
+});
+
+test('a leading cd into the project root does not hide the tool call', () => {
+  // Observed live in the online acceptance: OMP anchored every MCP command.
+  const parsed = parseToolCommand(
+    'cd "D:/codes/myskills/idd-doe-impl" && mcp__idd_memory_memory_search -j \'{"query":"压力 漂移","limit":5}\'',
+  );
+  assert.equal(parsed.module, 'idd_memory');
+  assert.equal(parsed.tool, 'memory_search');
+  assert.deepEqual(parsed.input, { query: '压力 漂移', limit: 5 });
+  assert.equal(parsed.command,
+    'cd "D:/codes/myskills/idd-doe-impl" && mcp__idd_memory_memory_search -j \'{"query":"压力 漂移","limit":5}\'');
+  assert.equal(parseToolCommand('cd /d "D:/proj" && mcp__idd_ontology_ontology_overview').tool, 'ontology_overview');
+  assert.equal(parseToolCommand('cd /tmp && mcp__idd_memory_memory_search').tool, 'memory_search');
 });
 
 test('claude and omp turns normalize to identical canonical blocks', () => {

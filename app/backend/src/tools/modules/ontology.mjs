@@ -75,8 +75,12 @@ export function ontologyView(ontology) {
 
 /** Resolve the ontology visible to this run: run dir first, then store latest. */
 export function loadOntologyForRun(ctx) {
-  if (ctx?.runDir) {
-    const runOntologyPath = join(ctx.runDir, '01_ontology', 'ontology.json');
+  // `resolveRunDir` is the lazy variant: specialist skills create the run
+  // directory after the attempt binds (workspace_path stays null).
+  const runDir = ctx?.runDir
+    || (typeof ctx?.resolveRunDir === 'function' ? ctx.resolveRunDir() : null);
+  if (runDir) {
+    const runOntologyPath = join(runDir, '01_ontology', 'ontology.json');
     if (existsSync(runOntologyPath)) {
       const ontology = readJson(runOntologyPath);
       if (ontology) return { source: 'run_dir', path: runOntologyPath, version: ontology.ontology_version ?? null, ontology };

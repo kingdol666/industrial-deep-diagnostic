@@ -7,13 +7,13 @@
 // `local_review`. Rejections and edits are audited. Everything is line-scoped:
 // creation needs `run` on the run's line, listing `read`, review `manage`.
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, statSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { existsSync, statSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 import { config, PROJECT_ROOT } from '../../../../config/loader.mjs';
 import { db, stmts } from '../db/database.mjs';
 import logger from '../utils/logger.mjs';
 import { isInside } from '../utils/pathGuard.mjs';
-import { resolveRunDir } from './artifact-manifest.service.mjs';
+import { findLineRunDir } from './artifact-manifest.service.mjs';
 import { requireLineAction } from './production-line.service.mjs';
 import { requireRun } from './history.service.mjs';
 import { getReview, updateReview } from './human-review.service.mjs';
@@ -75,27 +75,9 @@ function view(row) {
   };
 }
 
-/** The run's own workspace. Line-bound runs are named `<ts>_iddline_<runId>`. */
+/** The run's own workspace (recorded path, else `<ts>_iddline_<runId>` scan). */
 export function findRunDirForProposal(run) {
-  if (!run) return null;
-  if (run.workspace_path) {
-    const dir = resolveRunDir(PROJECT_ROOT, run.workspace_path);
-    if (dir && existsSync(dir)) return dir;
-  }
-  const root = join(PROJECT_ROOT, config.data?.workspace_dir || 'workspace/diagnostic-runs');
-  let best = null;
-  let bestMtime = 0;
-  try {
-    for (const entry of readdirSync(root)) {
-      if (!entry.endsWith(`_iddline_${run.run_id}`)) continue;
-      const full = join(root, entry);
-      try {
-        const stat = statSync(full);
-        if (stat.isDirectory() && stat.mtimeMs > bestMtime) { best = full; bestMtime = stat.mtimeMs; }
-      } catch { /* skip */ }
-    }
-  } catch { /* root absent */ }
-  return best;
+  return findLineRunDir(PROJECT_ROOT, run, config.data?.workspace_dir || 'workspace/diagnostic-runs');
 }
 
 export function normalizeEvidenceRefs(refs) {

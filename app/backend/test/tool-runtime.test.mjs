@@ -1,13 +1,17 @@
 // Native tool transport: OMP broker wiring, startup verification, runtime bind.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 import { bindToolRuntime, resolveToolSceneKey } from '../src/services/tool-runtime.service.mjs';
 import { createOmpQuery, validateToolTransport } from '../src/engine/omp-client.mjs';
+import { config, PROJECT_ROOT } from '../../../config/loader.mjs';
 
 function fakeOmpProcess() {
   const proc = new EventEmitter();
@@ -131,6 +135,42 @@ test('omp runtime opens one loopback broker per module and serves the tools', as
   const reply = await client.callTool({ name: 'ontology_overview', arguments: {} });
   const parsed = JSON.parse(reply.content[0].text);
   assert.equal(parsed.available, false);
+});
+
+test('ontology reads a run dir that the skill creates after the attempt binds', async (t) => {
+  // Specialist skills name the dir `<ts>_iddline_<runId>` and leave
+  // workspace_path null; binding happens before the dir exists.
+  const runId = `lazy_${Date.now().toString(36)}`;
+  const workspace = join(PROJECT_ROOT, config.data.workspace_dir || 'workspace/diagnostic-runs');
+  const dir = join(workspace, `${Date.now()}_iddline_${runId}`);
+  mkdirSync(join(dir, '01_ontology'), { recursive: true });
+  writeFileSync(join(dir, '01_ontology', 'ontology.json'), JSON.stringify({
+    ontology_version: 7,
+    scene: { name: 'Lazy Line' },
+    signals: { process_parameters: [{ column: 'pressure_bar', unit: 'bar', role: 'input' }] },
+    relationships: [],
+  }));
+
+  const runtime = await bindToolRuntime({
+    run: run({ harness: 'claude', run_id: runId, workspace_path: null }),
+  });
+  t.after(async () => {
+    await runtime.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const descriptor = runtime.servers.find((server) => server.name === 'idd_ontology');
+  const client = new Client({ name: 'lazy-run-dir-test', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await descriptor.server.instance.connect(serverTransport);
+  await client.connect(clientTransport);
+  t.after(() => client.close());
+
+  const reply = await client.callTool({ name: 'ontology_overview', arguments: {} });
+  const parsed = JSON.parse(reply.content[0].text);
+  assert.equal(parsed.available, true);
+  assert.equal(parsed.source, 'run_dir');
+  assert.equal(parsed.version, 7);
+  assert.equal(parsed.node_count, 1);
 });
 
 test('non-native harnesses get no tool runtime', async () => {

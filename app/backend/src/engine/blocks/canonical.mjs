@@ -148,7 +148,14 @@ export function parseToolCommand(command) {
   if (text.includes('\n') || text.includes('\r') || text.includes('`')) return null;
   const rawTokens = tokenizeCommand(text);
   if (!rawTokens || rawTokens.length === 0) return null;
-  const tokens = stripShellDecoration(rawTokens);
+  let tokens = stripShellDecoration(rawTokens);
+  // OMP habitually anchors the command at the project root:
+  //   cd "<project>" && mcp__idd_memory_memory_search -j '{...}'
+  // The `cd` segment does not change what runs; drop one leading cd so the
+  // call still renders as the semantic tool it is. Anything composed after
+  // the tool command is still refused by hasMeta below.
+  if (tokens[0] === 'cd' && tokens[2] === '&&') tokens = tokens.slice(3);
+  else if (tokens[0] === 'cd' && tokens[1] === '/d' && tokens[3] === '&&') tokens = tokens.slice(4);
   if (tokens.length === 0 || hasMeta(tokens)) return null;
   const parts = toolNameParts(tokens[0]);
   if (!parts) return null;
