@@ -44,6 +44,15 @@ test('ontology lookup renders node rows with units and meaning', () => {
   const empty = structureToolResult('idd_ontology.ontology_lookup', { available: true, nodes: [] });
   assert.equal(empty.rows.length, 0);
   assert.equal(empty.noteKey, 'resultNoMatch');
+
+  // Exact payload observed from the live OMP run (fresh scene, no store asset).
+  const live = structureToolResult('idd_ontology.ontology_overview', {
+    available: false,
+    reason: 'no_ontology_asset',
+    hint: 'Run the ontology stage first, or continue with declared units only.',
+  });
+  assert.equal(live.rows.length, 0);
+  assert.equal(live.noteKey, 'resultNoOntology');
 });
 
 test('impact and overview results become depth-ordered rows', () => {
