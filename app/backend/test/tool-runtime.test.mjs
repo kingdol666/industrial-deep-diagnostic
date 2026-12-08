@@ -98,7 +98,8 @@ test('OMP fails the run when a declared tool command is not published', async ()
 test('claude runtime binds one in-process server per module and a catalog', async () => {
   const runtime = await bindToolRuntime({ run: run() });
   assert.equal(runtime.mode, 'claude-inprocess');
-  assert.deepEqual(runtime.servers.map((server) => server.name), ['idd_ontology']);
+  assert.deepEqual(runtime.servers.map((server) => server.name), ['idd_ontology', 'idd_linedata']);
+  assert.ok(runtime.toolNames.has('idd_linedata.fetch_window'), 'line-data tools mount without an actor');
   assert.ok(runtime.toolNames.has('idd_ontology.ontology_lookup'));
   assert.match(runtime.catalog, /## Native Tool Catalog/);
   assert.equal(runtime.registry.hasModule('idd_memory'), false, 'no actor means no memory module');
@@ -113,7 +114,8 @@ test('omp runtime opens one loopback broker per module and serves the tools', as
   });
   t.after(() => runtime.close());
   assert.equal(runtime.mode, 'omp-mcp-http');
-  assert.deepEqual(runtime.transports.map((transport) => transport.name), ['idd_ontology', 'idd_memory']);
+  assert.deepEqual(runtime.transports.map((transport) => transport.name),
+    ['idd_ontology', 'idd_memory', 'idd_linedata']);
   for (const transport of runtime.transports) {
     assert.match(transport.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
     assert.ok(transport.token.length > 20);

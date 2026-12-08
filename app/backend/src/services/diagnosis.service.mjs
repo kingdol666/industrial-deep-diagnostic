@@ -429,7 +429,7 @@ export function createDiagnosisRun(params) {
             ontologyDevOverride: params.ontologyDevOverride,
           })
         : (analysisIntent === 'stability-report' || analysisIntent === 'quick-screen'
-          || analysisIntent === 'improvement-advisory')
+          || analysisIntent === 'online-diagnosis' || analysisIntent === 'improvement-advisory')
           ? resolveWatchOntologyDirective({
               profile: analysisIntent === 'stability-report' ? 'stability'
                 : (analysisIntent === 'improvement-advisory' ? 'improvement' : 'sentinel'),
@@ -842,6 +842,7 @@ export function getPendingHITL(runId) {
 const REQUIRED_ARTIFACTS = {
   'stability-report': ['line_report/stability_report.json', 'line_report/line_stability_report.html'],
   'quick-screen': ['sentinel/alert.json', 'sentinel/quick_screen_report.html'],
+  'online-diagnosis': ['sentinel/alert.json', 'sentinel/quick_screen_report.html'],
   'improvement-advisory': ['advisory/advisory_actions.json', 'advisory/improvement_advisory.html'],
 };
 

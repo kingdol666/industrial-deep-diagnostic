@@ -19,6 +19,7 @@ import * as ontologyService from './ontology.service.mjs';
 import { createKnowledgeHandlers } from './knowledge-runtime.service.mjs';
 import { createKnowledgeModule } from '../tools/modules/knowledge.mjs';
 import { createOntologyModule } from '../tools/modules/ontology.mjs';
+import { createLineDataModule } from '../tools/modules/line-data.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { createToolMcpServer } from '../tools/server.mjs';
 import { loadExternalToolModules } from '../tools/load.mjs';
@@ -53,6 +54,8 @@ export async function bindToolRuntime({ run, actor = null, active = () => true, 
     || findLineRunDir(PROJECT_ROOT, run, config.data?.workspace_dir || 'workspace/diagnostic-runs');
   const modules = [createOntologyModule({ ontologyService, sceneVisibleToLine })];
   if (actor) modules.push(createKnowledgeModule(createKnowledgeHandlers(run, actor, active)));
+  // Line-data self-fetch (claude/omp only): named sources for the run's line.
+  modules.push(createLineDataModule({ run, actor, active, resolveRunDir: resolveAttemptDir }));
 
   const external = await loadExternalToolModules(config.tools?.modules_dir);
   if (external.length) modules.push(...external);

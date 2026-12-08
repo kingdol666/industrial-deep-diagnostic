@@ -457,7 +457,7 @@ describe('continue/chat routing — rebuild fallback + honest HTTP semantics', (
     }
     for (const h of json.data.harnesses) {
       // 7 specialist intents since improvement-advisory (2026-11-16).
-      assert.equal(h.supported_intents.length, 7, `${h.id} intents`);
+      assert.equal(h.supported_intents.length, 8, `${h.id} intents`);
       assert.ok(h.supported_intents.includes('stability-report'));
       assert.ok(h.supported_intents.includes('improvement-advisory'));
     }

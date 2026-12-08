@@ -109,6 +109,7 @@ export const SENTINEL_ARTIFACTS = [
 const SPECIALIST_INVENTORIES = {
   'stability-report': { items: STABILITY_ARTIFACTS, required: new Set(['stability_report', 'stability_html', 'stability_md']) },
   'quick-screen': { items: SENTINEL_ARTIFACTS, required: new Set(['alert', 'watch_report', 'quick_screen_html']) },
+  'online-diagnosis': { items: SENTINEL_ARTIFACTS, required: new Set(['alert', 'watch_report', 'quick_screen_html']) },
 };
 
 // Conditional-by-design artifacts: absent is not a failure.
