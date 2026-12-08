@@ -2,6 +2,8 @@
 //
 // Stable namespace: /api/external/v1/*
 //   GET  /capabilities                → modes (analysis intents) + harness list
+//   GET  /v1/data/sources             → list configured line data sources (metadata only)
+//   POST /v1/data/pull                → fetch a configured source into a managed CSV
 //   POST /v1/analyze                  → launch an analysis (mode + harness + folder)
 //   GET  /v1/analyze/:runId           → unified status/result view
 //   GET  /v1/analyze/:runId/stream    → SSE live events, ends with `result`
@@ -36,6 +38,7 @@ import { ANALYSIS_INTENTS } from '../engine/claude-client.mjs';
 import { supportedIntentsFor } from '../services/intent-capability.service.mjs';
 import { engineSupportsSessionChat } from '../services/session-integrity.service.mjs';
 import { supportsMemoryTools } from '../services/knowledge-runtime.service.mjs';
+import { listDataSources, pullDataSource } from '../services/data-source.service.mjs';
 import {
   listResults, getResultDetail, updateResult,
   listResultCategories, createResultCategory, renameResultCategory,
@@ -51,6 +54,14 @@ const startLimitCfg = config.security?.start_rate_limit || {};
 const analyzeRateLimit = userRateLimit({
   windowMs: Number(startLimitCfg.window_ms ?? startLimitCfg.windowMs ?? 60_000),
   max: Number(startLimitCfg.max ?? 10),
+});
+// Pulling a line export is cheaper than launching a run but still hits an
+// upstream system; give it its own budget so batches of pulls cannot starve
+// analysis starts (and vice versa).
+const pullLimitCfg = config.security?.data_pull_rate_limit || {};
+const dataPullRateLimit = userRateLimit({
+  windowMs: Number(pullLimitCfg.window_ms ?? pullLimitCfg.windowMs ?? 60_000),
+  max: Number(pullLimitCfg.max ?? 30),
 });
 const TERMINAL = new Set(['completed', 'failed', 'stopped', 'interrupted', 'expired', 'awaiting_input']);
 
@@ -69,6 +80,30 @@ function sendError(res, err, fallbackCode) {
 }
 
 // ── GET /v1/capabilities — mode + harness discovery ────────────────────────
+// ── GET /v1/data/sources — what this deployment can pull (no URLs/secrets) ──
+router.get('/v1/data/sources', (req, res) => {
+  res.json({ success: true, data: { sources: listDataSources() } });
+});
+
+// ── POST /v1/data/pull — configured line API → managed CSV ──
+// The caller names a source; it can never supply a URL. The staged path is a
+// normal data/ path, so the next call is /v1/analyze with data_path, lineId and
+// knowledgePolicy (ontology + memory reuse are the same services as the console).
+router.post('/v1/data/pull', dataPullRateLimit, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const data = await pullDataSource({
+      user: req.user,
+      sourceId: body.sourceId ?? body.source_id,
+      params: body.params,
+      filename: body.filename,
+    });
+    res.status(201).json({ success: true, data });
+  } catch (err) {
+    sendError(res, err, 'EXTERNAL_DATA_PULL_ERROR');
+  }
+});
+
 router.get('/v1/capabilities', async (req, res) => {
   try {
     const intents = listIntents();
