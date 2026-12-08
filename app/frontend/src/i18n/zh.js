@@ -180,7 +180,15 @@ export default {
       description: '每个已完成分析的扁平结果台账：自动摘要、关键数字、分类标签与描述管理，支持全文检索与两级 API 集成。',
       caption: 'Search, describe and categorize analysis results',
     },
-    memory: {
+    memoryProposals: {
+    title: 'Agent 记忆提案',
+    hint: 'Agent 提交的经验/记忆默认待审；人工确认后才会进入 memory_search，拒绝或未审的提案永不被检索。',
+    kind_observation: '产线观测', kind_experience: '可复用经验',
+    status_pending: '待审', status_approved: '已确认', status_rejected: '已拒绝',
+    editSubject: '主题（可修改）', editDetail: '内容（可修改）', comment: '审核意见', commentHint: '可选：确认依据或拒绝原因',
+    save: '保存修改', approve: '确认并写入记忆', reject: '拒绝',
+  },
+  memory: {
       label: 'Memory',
       kicker: 'Cross-run Line Memory',
       title: '产线记忆',

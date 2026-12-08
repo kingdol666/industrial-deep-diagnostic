@@ -521,6 +521,56 @@ export const MIGRATIONS = [
       && columnExists(db, 'diagnosis_review_revisions', 'source_completion_revision'),
     up: migrateKnowledgeRetrieval,
   },
+  {
+    // Agent-authored memory/experience proposals. They are deliberately NOT a
+    // retrieval source: a human must approve one, which writes a normal
+    // diagnosis_review_revisions row (confirmed + reuse_enabled), so
+    // memory_search returns it as a human-confirmed local_review. Line-scoped
+    // by line_id; every state change is audited.
+    version: 10,
+    name: 'agent-memory-proposals',
+    detect: (db) => tableExists(db, 'memory_proposals') && tableExists(db, 'memory_proposal_audit'),
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS memory_proposals (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          proposal_id TEXT NOT NULL UNIQUE,
+          line_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          owner_user_id INTEGER,
+          kind TEXT NOT NULL DEFAULT 'observation',
+          subject TEXT NOT NULL,
+          detail TEXT NOT NULL,
+          evidence_json TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          reviewed_by INTEGER,
+          reviewed_at TEXT,
+          review_comment TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_memory_proposals_line_status
+          ON memory_proposals(line_id, status);
+        CREATE INDEX IF NOT EXISTS idx_memory_proposals_run
+          ON memory_proposals(run_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_proposals_run_subject
+          ON memory_proposals(run_id, subject);
+
+        CREATE TABLE IF NOT EXISTS memory_proposal_audit (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          proposal_id TEXT NOT NULL,
+          action TEXT NOT NULL,
+          actor_id INTEGER,
+          actor_username TEXT,
+          detail_json TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_proposal_audit_proposal
+          ON memory_proposal_audit(proposal_id);
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);

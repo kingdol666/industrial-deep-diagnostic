@@ -591,8 +591,9 @@ read …` 均真实出现在组装后的 prompt 中（存证 `.runtime/acceptanc
    结果固定为 **L5 历史先验**，每次调用写入 `knowledge_retrievals` 审计；事件流对输入/结果脱敏。`on_demand` 不支持 resume（安全契约）。
 2. **本体（读）**：`idd_ontology` 的 `ontology_overview/lookup/impact/diff` 在 claude/omp 的每次 run（含 resume）可用；先读本次 run 目录的 `01_ontology/ontology.json`，再回落 store 中该场景最新发布版本。场景由宿主解析，调用方不能把工具指向别的场景。
 3. **回流（写）**：run 到达 `completed` 时，完成钩子从允许清单工件抽取 findings（稳定性发现/漂移、快筛告警、诊断结论、DOE 效应、调优归因、campaign 状态、改善动作/目标冲突），追加到产线 findings 并重算共识。`mock` 引擎不计入，且 mock 不支持 `on_demand`——验收请用 claude/omp。
-4. **共识规则不变**：≥3 次独立观察（不同 run、数据窗重叠 ≤50% 或间隔 ≥7 天）且方向无冲突 → consensus；同一数据窗重复跑不虚增。治理 API 在 console 面 `/api/line-memory/*`；外部 v1 暂不开放写操作。
-5. **本体自迭代**：Agent 可写 `05_review/ontology_proposals.json`，确定性校验后按“增补自动 / 修正需双佐证 / 删除待人工”分级应用，版本链可追溯。
+4. **Agent 主动提案（人工门）**：Agent 可调用 `memory_propose`（同 `idd_memory` 模块）提交 `{subject, detail, evidence_refs[], kind}`；证据必须是本次 run 目录内真实存在的相对路径（1–5 个），每 run ≤5 条。提案默认 `pending`，**不进入检索/共识**；人工在复核面板（`GET /api/memory-proposals?run_id=`、`PATCH /:id`、`POST /:id/approve|reject`，需登录会话 + 产线权限）确认后才写入 `diagnosis_review_revisions`，`memory_search` 才以 `local_review` 返回。拒绝永不检索；状态变化进 `memory_proposal_audit`。
+5. **共识规则不变：≥3 次独立观察（不同 run、数据窗重叠 ≤50% 或间隔 ≥7 天）且方向无冲突 → consensus；同一数据窗重复跑不虚增。治理 API 在 console 面 `/api/line-memory/*`；外部 v1 暂不开放写操作。
+6. **本体自迭代**：Agent 可写 `05_review/ontology_proposals.json`，确定性校验后按“增补自动 / 修正需双佐证 / 删除待人工”分级应用，版本链可追溯。
 
 **含义**：同一产线跑得越多，后续分析越“懂”这条线；但工具返回始终是可反驳的 L5 先验，不是事实，Agent 必须用本次数据核验。
 

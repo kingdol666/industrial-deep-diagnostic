@@ -48,10 +48,19 @@ app/backend/src/engine/memory-http.mjs             openToolHttp()（loopback MCP
 | 模块 | 条件 |
 |---|---|
 | `idd_ontology` | claude / omp 的每次 run，**包括 resume**；scene key 由 run 解析（`meta.ontology.scene_key` 或 `deriveSceneKey(run.scene_name)`），模型传入的 scene/run 参数会被 schema 丢弃 |
-| `idd_memory` | 仅当 `preflightKnowledgeRun` 返回 actor：产线绑定 + `knowledgePolicy.mode=on_demand` + `IDD_TRUSTED_KNOWLEDGE_RUNTIME=1`；resume 仍拒绝（既有安全契约） |
+| `idd_memory` | 仅当 `preflightKnowledgeRun` 返回 actor：产线绑定 + `knowledgePolicy.mode=on_demand` + `IDD_TRUSTED_KNOWLEDGE_RUNTIME=1`；resume 仍拒绝（既有安全契约）。读：`memory_search/get`；写提案：`memory_propose`（人工确认后才可检索） |
 | 外部模块 | `config.tools.modules_dir` 下通过校验的 `*.mjs` |
 
-工具调用被 `knowledge_retrievals` 审计（记忆模块）；`sensitive: true` 的工具在事件流里输入与结果都会脱敏，只保留"调用发生"这一事实。
+工具调用被 `knowledge_retrievals` 审计（记忆读取）；`sensitive: true` 的工具在事件流里输入与结果都会脱敏，只保留"调用发生"这一事实。
+
+### 记忆写入闭环（Agent 提案 → 人工确认）
+
+1. Agent 调用 `memory_propose({ subject, detail, evidence_refs[], kind? })`；`evidence_refs` 必须是本次 run 目录内真实存在的相对路径（1–5 个），否则 `MEMORY_EVIDENCE_INVALID`；每个 run 最多 5 条，同一 subject 不可重复。
+2. 提案写入 `memory_proposals`（`status=pending`，按 `line_id` 隔离），**不会**进入 `memory_search`，也不会进入共识。
+3. 人工在运行复核面板（`GET /api/memory-proposals?run_id=…`，Approve/Reject/Edit）确认；确认动作写入正常的 `diagnosis_review_revisions`（`confirmed` + `reuse_enabled=1`），`memory_search` 才以 `local_review`（L5、人工确认）返回；拒绝的提案永不检索。
+4. 人工可再次编辑该 run 的复核（takeaway/status/reuse_enabled），或对产线记忆执行 refute/merge/consolidate；每次提案状态变化写入 `memory_proposal_audit`。
+5. 写操作需要登录会话（API token 只能读提案，不能批准），并校验产线 `manage`/`run`/`read` 角色；别条产线的提案在列表与检索中都不可见。
+
 
 ## 本体工具
 
