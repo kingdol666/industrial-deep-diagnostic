@@ -6,7 +6,7 @@
 // this module rebuilds the same payload by probing the contract paths so callers
 // never have to care which produced it.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 
 /** The contract §4 artifact inventory: [kind, run-dir-relative path]. */
@@ -48,6 +48,34 @@ function contractVersionOf(abs) {
 export function resolveRunDir(projectRoot, recorded) {
   if (!recorded) return null;
   return isAbsolute(recorded) ? recorded : join(projectRoot, recorded);
+}
+
+/**
+ * The run's workspace for intents whose skill creates it itself. Specialist
+ * skills (sentinel, stability, DOE) name the directory `<ts>_iddline_<runId>`
+ * and never write `workspace_path` back to the run row, so `resolveRunDir`
+ * alone is null. Scan the workspace root for the newest matching directory;
+ * return null when the skill has not created it yet.
+ */
+export function findLineRunDir(projectRoot, run, workspaceDir = 'workspace/diagnostic-runs') {
+  if (!run) return null;
+  const recorded = resolveRunDir(projectRoot, run.workspace_path);
+  if (recorded && existsSync(recorded)) return recorded;
+  if (!run.run_id) return null;
+  const root = isAbsolute(workspaceDir) ? workspaceDir : join(projectRoot, workspaceDir);
+  let best = null;
+  let bestMtime = 0;
+  try {
+    for (const entry of readdirSync(root)) {
+      if (!entry.endsWith(`_iddline_${run.run_id}`)) continue;
+      const full = join(root, entry);
+      try {
+        const stat = statSync(full);
+        if (stat.isDirectory() && stat.mtimeMs > bestMtime) { best = full; bestMtime = stat.mtimeMs; }
+      } catch { /* racing deletion */ }
+    }
+  } catch { /* workspace root absent */ }
+  return best;
 }
 
 /** Analysis intents whose result contract is the DOE artifact inventory. */
