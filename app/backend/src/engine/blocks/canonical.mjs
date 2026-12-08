@@ -155,6 +155,17 @@ export function parseToolCommand(command) {
 
   let input = {};
   let sawInput = false;
+  // OMP's MCP CLI also accepts schema-derived named flags
+  // (`--query "x" --limit 10`), not only `-j '<json>'`. Merge them into the
+  // same canonical input; this is presentation/audit data — OMP already
+  // executed the command with its own parser.
+  const named = {};
+  const coerceFlag = (value) => {
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    if (value.length > 0 && /^-?\d+(\.\d+)?$/.test(value)) return Number(value);
+    return value;
+  };
   for (let i = 1; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token === '--help' || token === '-h') return null;
@@ -175,13 +186,29 @@ export function parseToolCommand(command) {
     }
     if (token === '@' || token.startsWith('@') || token === '-') return null;
     if (SAFE_FLAG.test(token)) continue;
+    if (token.startsWith('--') && token.length > 2) {
+      const eq = token.indexOf('=');
+      const rawKey = eq > 0 ? token.slice(2, eq) : token.slice(2);
+      const key = rawKey.replace(/-/g, '_');
+      if (!/^[a-z][a-z0-9_]*$/.test(key)) return null;
+      let value;
+      if (eq > 0) value = token.slice(eq + 1);
+      else {
+        value = tokens[i + 1];
+        if (value === undefined || value.startsWith('--')) return null;
+        i += 1;
+      }
+      named[key] = coerceFlag(value);
+      sawInput = true;
+      continue;
+    }
     // Unknown positional argument: not a form we can render confidently.
     return null;
   }
   return {
     module: parts.module,
     tool: parts.tool,
-    input,
+    input: { ...input, ...named },
     transport: 'mcp-cli',
     command: text,
     ...(sawInput ? {} : { noArguments: true }),

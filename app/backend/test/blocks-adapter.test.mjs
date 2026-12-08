@@ -62,6 +62,18 @@ test('benign trailing decorations do not hide a real tool call', () => {
   }
 });
 
+test('schema-style named flags are recognized (OMP CLI form)', () => {
+  // Observed live: the model used named flags instead of -j.
+  const parsed = parseToolCommand('mcp__idd_memory_memory_search --query "temp_c" --signals "temp_c" --limit 10');
+  assert.equal(parsed.module, 'idd_memory');
+  assert.equal(parsed.tool, 'memory_search');
+  assert.deepEqual(parsed.input, { query: 'temp_c', signals: 'temp_c', limit: 10 });
+  assert.equal(parseToolCommand('mcp__idd_memory_memory_search --query=temp_c --limit=3').input.limit, 3);
+  assert.equal(parseToolCommand('mcp__idd_memory_memory_search --help'), null);
+  assert.equal(parseToolCommand('mcp__idd_memory_memory_search --query'), null, 'missing value');
+  assert.equal(parseToolCommand('mcp__idd_memory_memory_search -x 1'), null, 'unknown single-dash flag');
+});
+
 test('ambiguous or shell-composed commands stay bash calls', () => {
   const rejected = [
     'mcp__idd_memory_memory_search @args.json',
@@ -73,7 +85,7 @@ test('ambiguous or shell-composed commands stay bash calls', () => {
     'mcp__idd_memory_memory_search -j \'{"query":"x"}\' | jq .',
     'echo hi; mcp__idd_memory_memory_search',
     'mcp__idd_memory_memory_search -j "$(cat args.json)"',
-    'mcp__idd_memory_memory_search --unknown flag',
+    'mcp__idd_memory_memory_search -x 1',
     'bash -lc mcp__idd_memory_memory_search',
   ];
   for (const command of rejected) assert.equal(parseToolCommand(command), null, command);
