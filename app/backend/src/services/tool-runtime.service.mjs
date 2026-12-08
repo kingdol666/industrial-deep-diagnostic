@@ -24,6 +24,7 @@ import { createToolMcpServer } from '../tools/server.mjs';
 import { loadExternalToolModules } from '../tools/load.mjs';
 import { openToolHttp } from '../engine/memory-http.mjs';
 import { resolveRunDir, findLineRunDir } from './artifact-manifest.service.mjs';
+import { sceneVisibleToLine } from './knowledge-promote.service.mjs';
 
 export const NATIVE_TOOL_HARNESSES = new Set(['claude', 'omp']);
 
@@ -50,7 +51,7 @@ export async function bindToolRuntime({ run, actor = null, active = () => true, 
   // no workspace_path can still read the ontology it produces.
   const resolveAttemptDir = () => resolvedDir
     || findLineRunDir(PROJECT_ROOT, run, config.data?.workspace_dir || 'workspace/diagnostic-runs');
-  const modules = [createOntologyModule({ ontologyService })];
+  const modules = [createOntologyModule({ ontologyService, sceneVisibleToLine })];
   if (actor) modules.push(createKnowledgeModule(createKnowledgeHandlers(run, actor, active)));
 
   const external = await loadExternalToolModules(config.tools?.modules_dir);

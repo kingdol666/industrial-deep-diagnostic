@@ -19,6 +19,7 @@ import knowledgePublicationRoutes from './routes/knowledge-publication.routes.mj
 import knowledgeRoutes from './routes/knowledge.routes.mjs';
 import productionLineRoutes from './routes/production-line.routes.mjs';
 import scheduleRoutes from './routes/schedule.routes.mjs';
+import knowledgePromoteRoutes from './routes/knowledge-promote.routes.mjs';
 import { startScheduler, stopScheduler, schedulerHealth } from './services/schedule.service.mjs';
 import { authGuard } from './middleware/auth.middleware.mjs';
 import { closeAllEngines } from './services/diagnosis.service.mjs';
@@ -389,6 +390,7 @@ app.use('/api/line-memory', lineMemoryRoutes);
 app.use('/api/memory-proposals', memoryProposalRoutes);
 app.use('/api', knowledgePublicationRoutes);
 app.use('/api/lines', productionLineRoutes);
+app.use('/api', knowledgePromoteRoutes);
 app.use('/api/schedules', scheduleRoutes);
 app.use('/api/knowledge', knowledgeRoutes);
 
