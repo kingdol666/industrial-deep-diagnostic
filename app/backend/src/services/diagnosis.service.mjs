@@ -1473,6 +1473,16 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               && (block.module === 'idd_memory'
                 || sensitiveToolNames?.has(block.name)
                 || /^(?:mcp__idd_memory[._]|mcp__idd_memory__|idd_memory[_:. -]+)?memory_(search|get)$/.test(block.name));
+            // Compound shell calls: `mcp__idd_memory_memory_search … | head`,
+            // `a && mcp__idd_memory_memory_get …`, or a read of the captured
+            // MCP stdout logs (`local://N.log`). The block stays bash, but the
+            // RESULT body can carry retrieval content — mark it private too.
+            const bashCommand = block.name === 'bash' || block.name === 'Bash' || block.name === 'sh'
+              ? String(block.input?.command || '') : '';
+            const compoundSensitive = hasKnowledgeTools && bashCommand
+              && (/mcp__idd_memory_\w+|idd_memory[._]memory_(search|get)|\bmemory_(search|get)\b/.test(bashCommand)
+                || bashCommand.includes('local://'));
+            if (compoundSensitive) privateToolUses.add(block.id);
             if (privateKnowledgeCall) {
               privateToolUses.add(block.id);
               stmts.insertLog.run({ runId, role: 'assistant', content: '{}', messageType: 'tool_use', toolName: block.name });

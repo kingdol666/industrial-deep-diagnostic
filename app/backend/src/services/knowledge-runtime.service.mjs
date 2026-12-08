@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { db, stmts } from '../db/database.mjs';
 import { requireLineAction, requireRunKnowledgeScope } from './production-line.service.mjs';
 import { getPublishedVersion, stageComparisonDataset } from './knowledge-publication.service.mjs';
+import { assertRunnerSufficient } from './execution-runner.service.mjs';
 import { getForRun, searchForRun } from './knowledge.service.mjs';
 
 const actorById = db.prepare('SELECT id, username, role FROM users WHERE id = ?');
@@ -48,6 +49,9 @@ export function assertKnowledgeExecutionPolicy(policy, datasets, { resuming = fa
   if (process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME !== '1') {
     throw fail('KNOWLEDGE_ISOLATION_REQUIRED', '按需记忆引擎只在明确配置的受信开发环境启用；请选择关闭记忆');
   }
+  // Multi-tenant deployments must not run memory-enabled line workloads on the
+  // local runner: the gate is explicit config, never inferred process state.
+  assertRunnerSufficient({ code: 'KNOWLEDGE_ISOLATION_REQUIRED' });
   return true;
 }
 
