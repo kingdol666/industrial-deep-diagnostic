@@ -204,6 +204,17 @@ integrations:
   #   default_line_id: "<line uuid>"     # advisory echo for the caller
   #   default_intent: quick-screen
 
+# --- Execution isolation (multi-tenant gate) ---
+# runner: which execution adapter is active. 'local' spawns harness CLIs with
+# full project access — production-valid for SINGLE-TENANT deployments only.
+# 'sandbox' is the adapter seam (execution-runner.service.mjs); implement it
+# before enabling multi-tenant operation.
+# required_runner: when set, knowledge-runtime refuses memory-enabled line
+# runs unless the active runner satisfies it (409 SANDBOX_REQUIRED path).
+execution:
+  runner: "local"
+  # required_runner: "sandbox"
+
 # --- Security ---
 security:
   hitl_auto_deny_seconds: 120

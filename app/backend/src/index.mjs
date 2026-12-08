@@ -293,6 +293,35 @@ async function engineCheck() {
   return result;
 }
 
+// GET /api/metrics — operational counters (auth-guarded like the rest of /api).
+// Deliberately plain JSON: scrape or forward as-is; no aggregation service.
+app.get('/api/metrics', async (req, res) => {
+  const metrics = { timestamp: new Date().toISOString(), runs: {}, scheduler: null, knowledge: {}, provider_errors: {} };
+  try {
+    const one = (sql, ...args) => db.prepare(sql).get(...args);
+    metrics.runs = {
+      active: stmts.getActiveRuns.all().length,
+      completed_24h: one(`SELECT COUNT(*) AS n FROM diagnostic_runs WHERE status='completed' AND completed_at >= datetime('now','-1 day')`).n,
+      failed_24h: one(`SELECT COUNT(*) AS n FROM diagnostic_runs WHERE status IN ('failed','interrupted') AND completed_at >= datetime('now','-1 day')`).n,
+      queued: one(`SELECT COUNT(*) AS n FROM diagnostic_runs WHERE status='queued'`).n,
+    };
+    const { schedulerHealth } = await import('./services/schedule.service.mjs');
+    metrics.scheduler = schedulerHealth();
+    metrics.knowledge = {
+      retrievals_24h: one(`SELECT COUNT(*) AS n FROM knowledge_retrievals WHERE created_at >= datetime('now','-1 day')`).n,
+      pending_memory_proposals: one(`SELECT COUNT(*) AS n FROM memory_proposals WHERE status='pending'`).n,
+      approved_memory_proposals_7d: one(`SELECT COUNT(*) AS n FROM memory_proposals WHERE status='approved' AND updated_at >= datetime('now','-7 day')`).n,
+    };
+    metrics.provider_errors = {
+      quota_or_auth_24h: one(`SELECT COUNT(*) AS n FROM diagnosis_event_stream
+        WHERE event_type='system' AND payload_json LIKE '%provider_quota%' AND created_at >= datetime('now','-1 day')`).n,
+    };
+  } catch (err) {
+    metrics.error = err.message;
+  }
+  res.json({ success: true, data: metrics });
+});
+
 // GET /api/health/ready — readiness：DB（关键依赖）+ 磁盘/引擎（告警项）
 //   · 关键依赖故障（DB 不可用 / 正在停机）→ 503 {status:"unavailable"}
 //   · 告警（数据目录剩余空间不足 / 无可用引擎）→ 200 {status:"degraded", reasons:[...]}
