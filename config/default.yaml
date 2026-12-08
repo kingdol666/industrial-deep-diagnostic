@@ -174,9 +174,30 @@ websocket:
   heartbeat_interval_ms: 30000          # Server sends ping every 30s
   heartbeat_timeout_ms: 60000           # 60s without pong → terminate connection
 
+# --- External data sources (server-side pull for online analysis) ---
+# POST /api/external/v1/data/pull { sourceId, params?, filename? } fetches a
+# CONFIGURED source into data/ingest-<sourceId>-u<userId>/<file>.csv, then the
+# caller runs /v1/analyze on the returned data_path. The caller can never pass
+# a URL; only these named sources are reachable (SSRF boundary). ${VAR} values
+# are expanded from the environment by the config loader.
+integrations:
+  data_sources: {}
+  # line_a_dcs:
+  #   url: "https://line-a.example.internal/api/export"
+  #   method: GET                 # GET (params → query) | POST (params → JSON body)
+  #   format: csv
+  #   headers: { Authorization: "Bearer ${LINE_A_TOKEN}" }
+  #   timeout_ms: 30000
+  #   max_bytes: 20971520
+  #   default_line_id: "<line uuid>"     # advisory echo for the caller
+  #   default_intent: quick-screen
+
 # --- Security ---
 security:
   hitl_auto_deny_seconds: 120
+  data_pull_rate_limit:
+    window_ms: 60000
+    max: 30
   allowed_env_vars:
     - PATH
     - HOME

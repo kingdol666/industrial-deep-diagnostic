@@ -51,7 +51,7 @@ POST /api/auth/tokens        （需要 Bearer 会话 JWT）
 | harnesses[].id | string | 引擎名，可直接填入 `/analyze` 的 `harness` |
 | harnesses[].label / runs_capable | string/bool | 展示名 / 是否支持 run 执行 |
 | harnesses[].session_resume | bool | 是否能跨进程恢复会话（true 仅 claude / omp / goose / mock；其余引擎的「继续」走同引擎受控重建） |
-| harnesses[].supported_intents | string[] | 该引擎可执行的 intent 列表（当前 14 引擎 × 6 intent 全支持） |
+| harnesses[].supported_intents | string[] | 该引擎可执行的 intent 列表（当前 14 引擎 × 7 intent 全支持） |
 | results_index | bool | 是否提供分析结果库两级接口（恒为 true；见 §16） |
 | results_endpoints | string[] | 结果库端点清单（索引 / 详情 / PATCH / 分类） |
 
@@ -84,7 +84,7 @@ POST /api/auth/tokens        （需要 Bearer 会话 JWT）
 | folderPath | string | ✓(与 dataPath/dataPaths 三选一) | — | 相对 `data/` 的文件夹名，如 `"bopet_demo"`；文件夹内至少 1 个可解析数据表 | 数据来源 |
 | dataPath | string | 三选一 | — | 相对 `data/` 的单文件路径 | 单文件模式 |
 | dataPaths | string[] | 三选一 | — | 多个相对文件路径 | 多文件模式 |
-| analysisIntent | string | - | `deep-diagnosis` | §2 表中 6 值之一；其他值 → 400 `EXTERNAL_INTENT_UNKNOWN`（响应附 supported） | 分析模式 |
+| analysisIntent | string | - | `deep-diagnosis` | §2 表中 7 值之一；其他值 → 400 `EXTERNAL_INTENT_UNKNOWN`（响应附 supported） | 分析模式 |
 | preprocessingMode | string | - | `single_primary` | `single_primary` / `integrate_merge`；**仅 `stability-report`**（其他 intent 传 → 400 `PREPROCESSING_MODE_UNSUPPORTED_INTENT`）；integrate_merge = 受控时间轴融合（cadence 门 + 列审计） | 文件夹输入预处理策略 |
 | harness | string | - | `claude` | §2 表中 14 值之一；未安装 → 409；未知 → 400 `HARNESS_UNKNOWN` | 执行引擎 |
 | sceneName | string | - | 文件夹名 | 任意字符串（用于 run 命名与场景识别） | 场景名 |
@@ -92,6 +92,9 @@ POST /api/auth/tokens        （需要 Bearer 会话 JWT）
 | reportLanguage | string | - | `zh` | `zh` / `en` | 报告语言 |
 | wait | bool | - | `false` | true/false | `true`=阻塞直到完成，响应即最终任务条目 |
 | wait_timeout_minutes | number | - | 30 | ≥1 整数 | wait 模式阻塞上限 |
+| lineId | string | - | — | 产线 UUID | 提供后 run 绑定产线：本体按场景复用、按需记忆工具按该产线授权 |
+| knowledgePolicy | object | - | 产线作业默认 `{mode:"on_demand", own_line:true, references:[]}` | `mode`: `on_demand`/`disabled`；`own_line`: bool；`references`: ≤8 个 `{asset_id, version}` | 记忆策略；`on_demand` 需后端 `IDD_TRUSTED_KNOWLEDGE_RUNTIME=1` 且引擎为 claude/omp/codex/opencode |
+| datasetRefs | array | - | `[]` | ≤8 个 `{asset_id, version}` | 受控物化的对照数据集引用 |
 | maxTurns | number | - | 200 | 正整数 | agent 最大轮次 |
 | timeoutMinutes | number | - | 引擎默认 | 正整数 | 单次执行超时 |
 | ontologyMode | string | - | `auto` | `auto` / `full` / `reuse` / `extend`（`off` 仅 doe + dev override） | 本体策略；**`deep-diagnosis` / `doe-analysis` / `stability-report` / `quick-screen` 支持**（watch 两 intent 的确定性 prepare 阶段消费） |
@@ -122,6 +125,79 @@ POST /api/auth/tokens        （需要 Bearer 会话 JWT）
 错误：400 `EXTERNAL_DATA_REQUIRED` / `EXTERNAL_INTENT_UNKNOWN` / `HARNESS_UNKNOWN`；409 `HARNESS_UNAVAILABLE`；401 `AUTH_REQUIRED`。
 
 ---
+
+
+## 3A. 在线产线数据拉取（POST /data/pull）— 在线作业前置步骤
+
+在线作业不需要调用方先把数据下载下来：服务端可按**预配置数据源**拉取，落盘为托管 CSV，再交给 `/analyze`。
+
+### 3A.1 配置（`config/local.yaml`，已被 gitignore）
+
+```yaml
+integrations:
+  data_sources:
+    line_a_dcs:
+      url: "https://line-a.example.internal/api/export"
+      method: GET                # GET: params → query string；POST: params → JSON body
+      format: csv
+      headers: { Authorization: "Bearer ${LINE_A_TOKEN}" }   # ${VAR} 由配置加载器从环境变量展开
+      timeout_ms: 30000
+      max_bytes: 20971520
+      default_line_id: "<line uuid>"   # 仅回显，便于调用方透传给 /analyze
+      default_intent: quick-screen
+security:
+  data_pull_rate_limit: { window_ms: 60000, max: 30 }
+```
+
+### 3A.2 GET /data/sources
+
+返回 `{ "sources": [{ "source_id": "line_a_dcs", "format": "csv", "max_bytes": 20971520, "default_line_id": "...", "default_intent": "quick-screen" }] }`。
+**只返回元数据**，不返回 URL、headers 或任何密钥。
+
+### 3A.3 POST /data/pull
+
+```bash
+curl -X POST "$BASE/data/pull" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{
+  "sourceId": "line_a_dcs",
+  "params": { "from": "2026-12-01T00:00:00Z", "to": "2026-12-01T02:00:00Z" },
+  "filename": "linea-20261201-0200.csv"
+}'
+```
+
+201 响应：
+
+```json
+{"success":true,"data":{
+  "source_id":"line_a_dcs","folder":"ingest-line_a_dcs-u42","filename":"linea-20261201-0200.csv",
+  "data_path":"data/ingest-line_a_dcs-u42/linea-20261201-0200.csv",
+  "bytes":18432,"sha256":"…","content_type":"text/csv; charset=utf-8",
+  "fetched_at":"…","default_line_id":"…","default_intent":"quick-screen"
+}}
+```
+
+安全边界（全部强制）：
+
+- 调用方只能传 **`sourceId`**，不能传 URL（配置里的命名源 = 唯一可达目标，无 SSRF 面）；
+- 仅 `http/https`；跨主机重定向直接拒绝；超时；流式字节上限（默认 20MB）；
+- 仅接受 CSV/纯文本/octet-stream，HTML 登录页会 415；
+- 文件名强制为纯 `*.csv`（无目录、无 `..`）；文件写入 `data/ingest-<sourceId>-u<userId>/`，目录行归属调用者；
+- 拉取有独立限流（`security.data_pull_rate_limit`）。
+
+### 3A.4 拉取 → 分析 → 复用
+
+```bash
+curl -X POST "$BASE/analyze" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{
+  "dataPath": "data/ingest-line_a_dcs-u42/linea-20261201-0200.csv",
+  "lineId": "<line uuid>",
+  "knowledgePolicy": {"mode":"on_demand","own_line":true,"references":[]},
+  "analysisIntent": "stability-report",
+  "harness": "omp",
+  "question": "这条产线过去 2 小时是否稳定？重点关注温度与厚度漂移。"
+}'
+```
+
+`data_path` 就是普通 `data/` 路径，`/analyze` 的 `dataPath` 直接消费；`lineId` 让本体按场景复用、让完成后的发现回流该产线，下一次 run 可用 `idd_memory` 工具检索。
+
 
 ## 4. GET /tasks/:taskId — 实时进度轮询
 
@@ -505,32 +581,36 @@ runtime 2161 / intent 1962 / ontology 1138 / lineMemory 动态 chars，绑定行
 `ANALYSIS_INTENT: stability-report` + `Executing skill: industrial-line-stability-report. FIRST
 read …` 均真实出现在组装后的 prompt 中（存证 `.runtime/acceptance/injection-proof-prompt.md`）。
 
-## 18. 产线记忆自动注入与回流（越用越懂产线）
+## 18. 产线记忆与本体复用（越用越懂产线）
 
-系统对每条产线维护跨 run 记忆（`data/line_memory/<line_key>/`），对外调用者无需做任何事，但应理解其行为：
+当前实现是**按需工具**，不是启动时整段预注入：
 
-1. **注入（读）**：spawn 时若该产线已有记忆，自动附加 §17 的 Line Memory 分段（≈600 token 预算：
-   共识 top8 + 候选 top4 + 线索 + 纪律声明）。run 完成后快照落 `00_input/context/line_memory.json` 供审计；
-2. **回流（写）**：run 到达终态时完成钩子自动抽取发现（稳定性发现/漂移、快筛告警、诊断结论、DOE
-   效应、调优归因、campaign 状态、改善动作/目标冲突 7 类抽取器）追加到产线 findings，并重算共识；
-3. **共识规则**：≥3 次**独立**观察（不同 run、数据窗重叠 ≤50% 或间隔 ≥7 天）且方向无冲突 → consensus；
-   同一数据窗的重复 run 算同一次事故（independent=1，corroboration 计次数）——**不会**因重复跑同一
-   份数据而虚增共识；
-4. **治理 API**（console 面 `/api/line-memory/*`）：lines / detail / findings / consolidate /
-   override / merge / proposals 审批；外部 v1 面暂不开放写操作（记忆治理属人工职责）。
+1. **记忆（读）**：run 绑定 `lineId` + `knowledgePolicy.mode=on_demand` + 后端 `IDD_TRUSTED_KNOWLEDGE_RUNTIME=1` 时，Agent 获得 `idd_memory` 工具：
+   - claude：原生 `tool_use`（`mcp__idd_memory__memory_search` / `memory_get`）；
+   - omp：`mcp__idd_memory_memory_search` 等命令（由适配器归一为同一 canonical 块）。
+   结果固定为 **L5 历史先验**，每次调用写入 `knowledge_retrievals` 审计；事件流对输入/结果脱敏。`on_demand` 不支持 resume（安全契约）。
+2. **本体（读）**：`idd_ontology` 的 `ontology_overview/lookup/impact/diff` 在 claude/omp 的每次 run（含 resume）可用；先读本次 run 目录的 `01_ontology/ontology.json`，再回落 store 中该场景最新发布版本。场景由宿主解析，调用方不能把工具指向别的场景。
+3. **回流（写）**：run 到达 `completed` 时，完成钩子从允许清单工件抽取 findings（稳定性发现/漂移、快筛告警、诊断结论、DOE 效应、调优归因、campaign 状态、改善动作/目标冲突），追加到产线 findings 并重算共识。`mock` 引擎不计入，且 mock 不支持 `on_demand`——验收请用 claude/omp。
+4. **共识规则不变**：≥3 次独立观察（不同 run、数据窗重叠 ≤50% 或间隔 ≥7 天）且方向无冲突 → consensus；同一数据窗重复跑不虚增。治理 API 在 console 面 `/api/line-memory/*`；外部 v1 暂不开放写操作。
+5. **本体自迭代**：Agent 可写 `05_review/ontology_proposals.json`，确定性校验后按“增补自动 / 修正需双佐证 / 删除待人工”分级应用，版本链可追溯。
 
-**含义**：同一产线跑得越多，后续分析的先验越强（共识→候选→线索分级注入）；且所有注入都是
-"可反驳的 L5 建议"而非事实——agent 被明确要求重新验证并在冲突时以本次数据为准。
+**含义**：同一产线跑得越多，后续分析越“懂”这条线；但工具返回始终是可反驳的 L5 先验，不是事实，Agent 必须用本次数据核验。
 
-### 18.1 line_memory 快速验证配方
+### 18.1 快速验证配方（真实引擎）
 
 ```bash
-# 1) 同产线跑两次 stability（同数据窗）→ findings 累积但 consensus 不虚增
-curl -X POST "$BASE/analyze" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"folderPath":"my-folder","analysisIntent":"stability-report","harness":"mock","sceneName":"lineA"}'
-# 2) console 面查看记忆沉淀
-curl "http://<host>:3210/api/line-memory/lines" -H "Authorization: Bearer $TOKEN"
-curl "http://<host>:3210/api/line-memory/<line_key>/findings" -H "Authorization: Bearer $TOKEN"
-# 3) 第三次 run 的 prompt 将自动携带 L5 记忆简报（见 run 的 00_input/context/line_memory.json）
-```
+# 1) 拉取一段产线数据（见 §3A）
+curl -X POST "$BASE/data/pull" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json"   -d '{"sourceId":"line_a_dcs","params":{"from":"2026-12-01T00:00:00Z","to":"2026-12-01T02:00:00Z"}}'
 
+# 2) 第一次真实分析（omp/claude），绑定产线并按需记忆
+curl -X POST "$BASE/analyze" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{
+  "dataPath":"data/ingest-line_a_dcs-u42/<file>.csv","lineId":"<uuid>",
+  "knowledgePolicy":{"mode":"on_demand","own_line":true,"references":[]},
+  "analysisIntent":"quick-screen","harness":"omp","question":"跑哨兵快筛并生成告警与 HTML"}'
+
+# 3) 完成后查看产线记忆沉淀（console 面）
+curl "http://<host>:3210/api/line-memory/lines" -H "Authorization: Bearer $TOKEN"
+
+# 4) 第二次 run 让 Agent 调 memory_search（同一 lineId/策略）：
+#    "先调用 idd_memory.memory_search 检索 temp_c，再开始分析"
+```
