@@ -1,0 +1,373 @@
+// Per-line online schedules — durable due-row claims + the same execution path
+// as a console/API run.
+//
+// The scheduler never invents an analysis: it pulls a configured source,
+// validates/normalizes it (data-source.service), then creates + triggers a
+// normal diagnosis run owned by the schedule owner. A DB lease prevents two
+// workers from executing the same schedule.
+import { randomUUID } from 'node:crypto';
+import { db } from '../db/database.mjs';
+import { config } from '../../../../config/loader.mjs';
+import logger from '../utils/logger.mjs';
+import { requireLineAction, listLines } from './production-line.service.mjs';
+import { listDataSources, pullDataSource } from './data-source.service.mjs';
+import { ANALYSIS_INTENTS } from '../engine/claude-client.mjs';
+import { createDiagnosisRun, triggerDiagnosis } from './diagnosis.service.mjs';
+
+const SOURCE_ID = /^[a-z0-9][a-z0-9_-]{1,40}$/;
+const PARAM_KEY = /^[A-Za-z0-9_.-]{1,40}$/;
+const HARNESSES = new Set(['claude', 'omp', 'codex', 'opencode', 'goose', 'mock']);
+const DEFAULT_POLICY = Object.freeze({ mode: 'on_demand', own_line: true, references: [] });
+const DEFAULT_TICK_MS = 15_000;
+const LEASE_SECONDS = 90;
+const MIN_CADENCE = 30;
+const MAX_CADENCE = 7 * 24 * 60 * 60;
+
+const fail = (status, code, message) => { throw Object.assign(new Error(message), { status, code }); };
+const nowIso = (date = new Date()) => date.toISOString();
+
+const byId = db.prepare('SELECT * FROM data_schedules WHERE schedule_id = ?');
+const byLine = db.prepare('SELECT * FROM data_schedules WHERE line_id = ? ORDER BY created_at DESC');
+const dueRows = db.prepare(`SELECT * FROM data_schedules
+  WHERE enabled = 1 AND (next_run_at IS NULL OR next_run_at <= ?)
+    AND (lease_until IS NULL OR lease_until < ?)
+  ORDER BY next_run_at ASC LIMIT 5`);
+const insertRun = db.prepare(`INSERT INTO data_schedule_runs (schedule_id, run_id, status, started_at, finished_at, error)
+  VALUES (@schedule_id, @run_id, @status, @started_at, @finished_at, @error)`);
+const listRunsStmt = db.prepare('SELECT * FROM data_schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT 50');
+
+function view(row) {
+  if (!row) return null;
+  return {
+    schedule_id: row.schedule_id,
+    line_id: row.line_id,
+    source_id: row.source_id,
+    intent: row.intent,
+    harness: row.harness,
+    cadence_seconds: row.cadence_seconds,
+    params: JSON.parse(row.params_json || '{}'),
+    knowledge_policy: JSON.parse(row.knowledge_policy_json || '{}'),
+    question: row.question ?? null,
+    report_language: row.report_language,
+    timeout_minutes: row.timeout_minutes ?? null,
+    enabled: row.enabled === 1,
+    next_run_at: row.next_run_at,
+    last_run_id: row.last_run_id,
+    last_status: row.last_status,
+    last_error: row.last_error,
+    owner_user_id: row.owner_user_id,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function lineRow(lineId) {
+  return db.prepare('SELECT line_id, name FROM production_lines WHERE line_id = ?').get(lineId) || null;
+}
+
+function requireSave(actor, lineId) {
+  if (!actor?.id) fail(401, 'AUTH_REQUIRED', '请先登录');
+  requireLineAction(actor, lineId, 'manage');
+  return lineRow(lineId);
+}
+
+function requireRead(actor, lineId) {
+  if (!actor?.id) fail(401, 'AUTH_REQUIRED', '请先登录');
+  requireLineAction(actor, lineId, 'read');
+}
+
+function sourceForLine(sourceId, lineId) {
+  if (typeof sourceId !== 'string' || !SOURCE_ID.test(sourceId)) {
+    fail(400, 'SCHEDULE_SOURCE_INVALID', 'sourceId 无效');
+  }
+  const source = listDataSources().find((entry) => entry.source_id === sourceId);
+  if (!source) fail(404, 'DATA_SOURCE_UNKNOWN', `未配置数据源: ${sourceId}`);
+  if (!source.default_line_id) {
+    fail(409, 'DATA_SOURCE_LINE_UNBOUND', '调度数据源必须绑定 default_line_id 到目标产线');
+  }
+  if (source.default_line_id !== lineId) {
+    fail(409, 'DATA_SOURCE_LINE_MISMATCH', '数据源不属于该产线');
+  }
+  return source;
+}
+
+function cadence(value) {
+  const seconds = Number(value);
+  if (!Number.isInteger(seconds) || seconds < MIN_CADENCE || seconds > MAX_CADENCE) {
+    fail(400, 'SCHEDULE_CADENCE_INVALID', `cadence_seconds 须为 ${MIN_CADENCE}–${MAX_CADENCE} 的整数`);
+  }
+  return seconds;
+}
+
+function flatParams(value) {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'object' || Array.isArray(value)) fail(400, 'SCHEDULE_PARAMS_INVALID', 'params 必须是扁平对象');
+  if (Object.keys(value).length > 20) fail(400, 'SCHEDULE_PARAMS_INVALID', 'params 最多 20 个键');
+  const out = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (!PARAM_KEY.test(key)) fail(400, 'SCHEDULE_PARAMS_INVALID', `无效参数: ${key}`);
+    if (typeof val === 'string') out[key] = val.slice(0, 500);
+    else if (typeof val === 'number' && Number.isFinite(val)) out[key] = val;
+    else if (typeof val === 'boolean') out[key] = val;
+    else fail(400, 'SCHEDULE_PARAMS_INVALID', `参数 ${key} 必须是字符串/数字/布尔`);
+  }
+  return out;
+}
+
+function policy(value) {
+  if (value === undefined || value === null) value = { ...DEFAULT_POLICY, references: [] };
+  if (typeof value !== 'object' || Array.isArray(value)
+      || !['on_demand', 'disabled'].includes(value.mode)
+      || typeof value.own_line !== 'boolean') {
+    fail(400, 'SCHEDULE_POLICY_INVALID', 'knowledgePolicy 需要 mode/own_line');
+  }
+  if (value.mode === 'on_demand' && process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME !== '1') {
+    fail(409, 'SCHEDULE_KNOWLEDGE_UNTRUSTED',
+      '按需记忆调度需要受信运行时（IDD_TRUSTED_KNOWLEDGE_RUNTIME=1）；请改用 disabled 或配置受信单租户环境');
+  }
+  return { mode: value.mode, own_line: value.own_line, references: [] };
+}
+
+function intent(value) {
+  if (!Object.hasOwn(ANALYSIS_INTENTS, value)) fail(400, 'SCHEDULE_INTENT_INVALID', `未知分析意图: ${value}`);
+  return value;
+}
+
+export function listSchedules(actor, { lineId } = {}) {
+  if (lineId) {
+    requireRead(actor, lineId);
+    return byLine.all(lineId).map(view);
+  }
+  const lines = listLines(actor).map((line) => line.line_id);
+  if (lines.length === 0) return [];
+  const placeholders = lines.map(() => '?').join(',');
+  return db.prepare(`SELECT * FROM data_schedules WHERE line_id IN (${placeholders}) ORDER BY created_at DESC`)
+    .all(...lines).map(view);
+}
+
+export function getSchedule(actor, scheduleId) {
+  const row = byId.get(String(scheduleId || ''));
+  if (!row) fail(404, 'SCHEDULE_NOT_FOUND', '调度不存在');
+  requireRead(actor, row.line_id);
+  return view(row);
+}
+
+export const createSchedule = db.transaction((actor, body = {}) => {
+  const line = requireSave(actor, body.lineId);
+  const source = sourceForLine(body.sourceId, line.line_id);
+  const seconds = cadence(body.cadence_seconds ?? body.cadenceSeconds);
+  const scheduleId = randomUUID();
+  const now = new Date();
+  db.prepare(`INSERT INTO data_schedules
+    (schedule_id, line_id, source_id, intent, harness, cadence_seconds, params_json,
+     knowledge_policy_json, question, report_language, timeout_minutes, enabled,
+     next_run_at, owner_user_id, created_at, updated_at)
+    VALUES (@schedule_id, @line_id, @source_id, @intent, @harness, @cadence_seconds, @params_json,
+     @knowledge_policy_json, @question, @report_language, @timeout_minutes, 1,
+     @next_run_at, @owner_user_id, @created_at, @created_at)`)
+    .run({
+      schedule_id: scheduleId,
+      line_id: line.line_id,
+      source_id: source.source_id,
+      intent: intent(body.intent || source.default_intent || 'quick-screen'),
+      harness: HARNESSES.has(body.harness) ? body.harness : 'omp',
+      cadence_seconds: seconds,
+      params_json: JSON.stringify(flatParams(body.params)),
+      knowledge_policy_json: JSON.stringify(policy(body.knowledgePolicy)),
+      question: typeof body.question === 'string' ? body.question.slice(0, 2000) : null,
+      report_language: body.reportLanguage === 'en' ? 'en' : 'zh',
+      timeout_minutes: Number(body.timeoutMinutes) > 0 ? Number(body.timeoutMinutes) : 15,
+      next_run_at: body.startNow === true ? nowIso(now) : nowIso(new Date(now.getTime() + seconds * 1000)),
+      owner_user_id: actor.id,
+      created_at: nowIso(now),
+    });
+  logger.info(`Schedule created: ${scheduleId} line=${line.line_id} source=${source.source_id} every ${seconds}s`, { context: 'Scheduler' });
+  return view(byId.get(scheduleId));
+}).immediate;
+
+export const updateSchedule = db.transaction((actor, scheduleId, patch = {}) => {
+  const row = byId.get(String(scheduleId || ''));
+  if (!row) fail(404, 'SCHEDULE_NOT_FOUND', '调度不存在');
+  requireSave(actor, row.line_id);
+  const next = {
+    cadence_seconds: patch.cadence_seconds ?? patch.cadenceSeconds ?? row.cadence_seconds,
+    params_json: patch.params === undefined ? row.params_json : JSON.stringify(flatParams(patch.params)),
+    knowledge_policy_json: patch.knowledgePolicy === undefined
+      ? row.knowledge_policy_json : JSON.stringify(policy(patch.knowledgePolicy)),
+    question: patch.question === undefined ? row.question : (typeof patch.question === 'string' ? patch.question.slice(0, 2000) : null),
+    report_language: patch.reportLanguage === undefined ? row.report_language : (patch.reportLanguage === 'en' ? 'en' : 'zh'),
+    timeout_minutes: patch.timeoutMinutes === undefined ? row.timeout_minutes : (Number(patch.timeoutMinutes) > 0 ? Number(patch.timeoutMinutes) : null),
+    intent: patch.intent === undefined ? row.intent : intent(patch.intent),
+    harness: patch.harness === undefined ? row.harness : (HARNESSES.has(patch.harness) ? patch.harness : fail(400, 'SCHEDULE_HARNESS_INVALID', 'harness 不受支持')),
+  };
+  next.cadence_seconds = cadence(next.cadence_seconds);
+  db.prepare(`UPDATE data_schedules SET cadence_seconds=@cadence_seconds, params_json=@params_json,
+    knowledge_policy_json=@knowledge_policy_json, question=@question, report_language=@report_language,
+    timeout_minutes=@timeout_minutes, intent=@intent, harness=@harness, updated_at=@updated_at
+    WHERE schedule_id=@schedule_id`).run({
+    ...next, schedule_id: row.schedule_id, updated_at: nowIso(),
+  });
+  return view(byId.get(row.schedule_id));
+}).immediate;
+
+export const setScheduleEnabled = db.transaction((actor, scheduleId, enabled) => {
+  const row = byId.get(String(scheduleId || ''));
+  if (!row) fail(404, 'SCHEDULE_NOT_FOUND', '调度不存在');
+  requireSave(actor, row.line_id);
+  const now = new Date();
+  db.prepare('UPDATE data_schedules SET enabled=?, next_run_at=?, lease_until=NULL, updated_at=? WHERE schedule_id=?')
+    .run(enabled ? 1 : 0, enabled ? nowIso(now) : row.next_run_at, nowIso(now), row.schedule_id);
+  return view(byId.get(row.schedule_id));
+}).immediate;
+
+export const deleteSchedule = db.transaction((actor, scheduleId) => {
+  const row = byId.get(String(scheduleId || ''));
+  if (!row) fail(404, 'SCHEDULE_NOT_FOUND', '调度不存在');
+  requireSave(actor, row.line_id);
+  db.prepare('DELETE FROM data_schedule_runs WHERE schedule_id = ?').run(row.schedule_id);
+  db.prepare('DELETE FROM data_schedules WHERE schedule_id = ?').run(row.schedule_id);
+  return { schedule_id: row.schedule_id, deleted: true };
+}).immediate;
+
+export function listScheduleRuns(actor, scheduleId) {
+  const row = byId.get(String(scheduleId || ''));
+  if (!row) fail(404, 'SCHEDULE_NOT_FOUND', '调度不存在');
+  requireRead(actor, row.line_id);
+  return listRunsStmt.all(row.schedule_id);
+}
+
+function claimDue(now) {
+  return db.transaction(() => {
+    const due = dueRows.all(now, now);
+    const lease = new Date(Date.parse(now) + LEASE_SECONDS * 1000).toISOString();
+    for (const row of due) {
+      db.prepare('UPDATE data_schedules SET lease_until=?, updated_at=? WHERE schedule_id=?')
+        .run(lease, now, row.schedule_id);
+    }
+    return due;
+  }).immediate();
+}
+
+async function executeSchedule(row, deps) {
+  const owner = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(row.owner_user_id);
+  const line = lineRow(row.line_id);
+  if (!owner || !line) throw Object.assign(new Error('调度归属用户或产线不存在'), { code: 'SCHEDULE_OWNER_MISSING' });
+  const startedAt = nowIso();
+  const pulled = await deps.pull({
+    user: owner,
+    sourceId: row.source_id,
+    params: JSON.parse(row.params_json || '{}'),
+  });
+  const created = deps.createRun({
+    dataPath: pulled.data_path,
+    sceneName: `online_${row.line_id.replace(/[^a-z0-9]/gi, '')}`,
+    analysisIntent: row.intent,
+    harness: row.harness,
+    lineId: row.line_id,
+    knowledgePolicy: JSON.parse(row.knowledge_policy_json || '{}'),
+    userQuestion: row.question || undefined,
+    reportLanguage: row.report_language,
+    timeoutMinutes: row.timeout_minutes || undefined,
+    executeImmediately: true,
+    userId: owner.id,
+    ownerUserId: owner,
+  });
+  deps.trigger(created.runId, owner);
+  insertRun.run({
+    schedule_id: row.schedule_id, run_id: created.runId, status: 'started',
+    started_at: startedAt, finished_at: null, error: null,
+  });
+  const next = new Date(Date.parse(startedAt) + row.cadence_seconds * 1000).toISOString();
+  db.prepare(`UPDATE data_schedules SET lease_until=NULL, next_run_at=?, last_run_id=?,
+    last_status='started', last_error=NULL, updated_at=? WHERE schedule_id=?`)
+    .run(next, created.runId, startedAt, row.schedule_id);
+  logger.info(`Schedule fired: ${row.schedule_id} → run ${created.runId}`, { context: 'Scheduler' });
+  return { schedule_id: row.schedule_id, run_id: created.runId, status: 'started', next_run_at: next };
+}
+
+async function recordFailure(row, err, deps) {
+  const now = nowIso();
+  const backoff = Math.min(Math.max(row.cadence_seconds, 300) * 2, 3600);
+  const next = new Date(Date.now() + backoff * 1000).toISOString();
+  const message = String(err?.message || err).slice(0, 500);
+  insertRun.run({
+    schedule_id: row.schedule_id, run_id: null, status: 'failed',
+    started_at: now, finished_at: now, error: message,
+  });
+  db.prepare(`UPDATE data_schedules SET lease_until=NULL, next_run_at=?, last_status='failed',
+    last_error=?, updated_at=? WHERE schedule_id=?`).run(next, message, now, row.schedule_id);
+  logger.warn(`Schedule failed: ${row.schedule_id} — ${message}`, { context: 'Scheduler' });
+  return { schedule_id: row.schedule_id, status: 'failed', error: message, next_run_at: next };
+}
+
+let lastTickAt = null;
+let lastTickError = null;
+let timer = null;
+let ticking = false;
+
+export async function tickSchedules(now = nowIso(), overrides = {}) {
+  if (ticking) return { skipped: 'busy' };
+  ticking = true;
+  const deps = {
+    pull: overrides.pull || pullDataSource,
+    createRun: overrides.createRun || createDiagnosisRun,
+    trigger: overrides.trigger || triggerDiagnosis,
+  };
+  lastTickAt = now;
+  lastTickError = null;
+  const results = [];
+  try {
+    for (const row of claimDue(now)) {
+      try {
+        results.push(await executeSchedule(row, deps));
+      } catch (err) {
+        results.push(await recordFailure(row, err, deps));
+      }
+    }
+    return { now, fired: results.length, results };
+  } catch (err) {
+    lastTickError = String(err.message || err);
+    throw err;
+  } finally {
+    ticking = false;
+  }
+}
+
+export async function runScheduleNow(actor, scheduleId) {
+  const row = byId.get(String(scheduleId || ''));
+  if (!row) fail(404, 'SCHEDULE_NOT_FOUND', '调度不存在');
+  requireSave(actor, row.line_id);
+  return executeSchedule(row, {
+    pull: pullDataSource, createRun: createDiagnosisRun, trigger: triggerDiagnosis,
+  });
+}
+
+export function schedulerHealth() {
+  const now = nowIso();
+  const due = db.prepare(`SELECT COUNT(*) AS n FROM data_schedules
+    WHERE enabled=1 AND (next_run_at IS NULL OR next_run_at <= ?)`).get(now)?.n ?? 0;
+  const enabled = db.prepare('SELECT COUNT(*) AS n FROM data_schedules WHERE enabled=1').get()?.n ?? 0;
+  const failed = db.prepare(`SELECT COUNT(*) AS n FROM data_schedule_runs
+    WHERE status='failed' AND started_at >= datetime('now','-1 day')`).get()?.n ?? 0;
+  return { status: lastTickError ? 'warn' : 'ok', enabled, due, failed_24h: failed, last_tick_at: lastTickAt, last_error: lastTickError };
+}
+
+export function startScheduler() {
+  if (timer) return;
+  const configured = Number(config.diagnosis?.schedule_tick_ms);
+  if (configured === 0) {
+    logger.info('Scheduler worker disabled (diagnosis.schedule_tick_ms=0); run-now remains available', { context: 'Scheduler' });
+    return;
+  }
+  const tickMs = configured > 0 ? configured : DEFAULT_TICK_MS;
+  timer = setInterval(() => {
+    tickSchedules().catch((err) => logger.warn(`Scheduler tick failed: ${err.message}`, { context: 'Scheduler' }));
+  }, tickMs);
+  timer.unref?.();
+  logger.info(`Scheduler started (tick=${tickMs}ms)`, { context: 'Scheduler' });
+}
+
+export function stopScheduler() {
+  if (timer) clearInterval(timer);
+  timer = null;
+}

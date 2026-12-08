@@ -18,6 +18,8 @@ import memoryProposalRoutes from './routes/memory-proposal.routes.mjs';
 import knowledgePublicationRoutes from './routes/knowledge-publication.routes.mjs';
 import knowledgeRoutes from './routes/knowledge.routes.mjs';
 import productionLineRoutes from './routes/production-line.routes.mjs';
+import scheduleRoutes from './routes/schedule.routes.mjs';
+import { startScheduler, stopScheduler, schedulerHealth } from './services/schedule.service.mjs';
 import { authGuard } from './middleware/auth.middleware.mjs';
 import { closeAllEngines } from './services/diagnosis.service.mjs';
 import { initWebSocket, closeWebSocket, getWSS } from './transport/ws-server.mjs';
@@ -178,6 +180,13 @@ app.get('/api/health', async (req, res) => {
     checks.checks.rag = await ragHealthCheck();
   } catch (err) {
     checks.checks.rag = { status: 'down', detail: err.message };
+  }
+
+  // Scheduler (informational): due/enabled/failed-24h and the last tick.
+  try {
+    checks.checks.scheduler = schedulerHealth();
+  } catch (err) {
+    checks.checks.scheduler = { status: 'unknown', detail: err.message };
   }
 
   const httpCode = checks.status === 'ok' ? 200 : 503;
@@ -380,6 +389,7 @@ app.use('/api/line-memory', lineMemoryRoutes);
 app.use('/api/memory-proposals', memoryProposalRoutes);
 app.use('/api', knowledgePublicationRoutes);
 app.use('/api/lines', productionLineRoutes);
+app.use('/api/schedules', scheduleRoutes);
 app.use('/api/knowledge', knowledgeRoutes);
 
 // 专项分析（稳定性/快筛/经验/寻优）已全部改为 harness 真实执行：前端经
@@ -429,6 +439,7 @@ let shutdownInProgress = false;
 
 // (c) WAL flush: 注册为停机钩子，保证在退出前把 -wal 内容并回主库。
 registerShutdownHook(() => {
+  stopScheduler();
   db.pragma('wal_checkpoint(TRUNCATE)');
   logger.info('SQLite WAL checkpointed', { context: 'Shutdown' });
 });
@@ -570,6 +581,9 @@ initialize().then(() => {
     import('./services/rag-supervisor.mjs')
       .then(({ ensureRagStarted }) => ensureRagStarted())
       .catch((err) => logger.warn(`RAG supervisor bootstrap failed: ${err.message}`, { context: 'RagSupervisor' }));
+
+    // Per-line online schedules (durable lease; no schedules → no work).
+    startScheduler();
   });
 }).catch(err => {
   logger.error(`Failed to start: ${err.message}`, { context: 'Init' });
