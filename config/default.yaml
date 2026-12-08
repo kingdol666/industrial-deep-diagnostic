@@ -57,6 +57,13 @@ rag:
   startup_timeout_ms: 45000   # /health wait budget before marking down
   python: ""                  # Optional explicit interpreter; default = rag-retrieval-engine/.venv python, else PATH
 
+# --- Developer tool modules (native tools for claude/omp) ---
+# Built-in modules (idd_ontology, idd_memory) always load. Point modules_dir at
+# additional defineToolModule() files to extend both harnesses; see
+# docs/native-tool-modules.md. Files starting with "_" are ignored.
+# tools:
+#   modules_dir: "app/backend/src/tools/modules"
+
 # --- OMP Engine Integration (live execution harness) ---
 omp:
   binary: "omp"                              # Resolved to an absolute path at runtime (omp.exe / where / LOCALAPPDATA fallbacks)

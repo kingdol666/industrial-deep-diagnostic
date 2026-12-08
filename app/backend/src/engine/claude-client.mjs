@@ -530,6 +530,7 @@ export function startDiagnosis({
   preprocessingMode = null,
   model = null, permissionMode = null,
   memoryServer = null,
+  toolServers = null, toolCatalog = '',
 }) {
   if (!sdkAvailable || !queryFn) {
     throw new Error('Claude Agent SDK not available. Install with: npm install @anthropic-ai/claude-agent-sdk');
@@ -552,16 +553,17 @@ export function startDiagnosis({
         skillContent = readFileSync(SKILL_MD, 'utf-8').slice(0, 8000);
       } catch { /* ignore */ }
     }
-    systemPrompt = buildSystemPrompt(sceneName, lang, skillContent);
+    systemPrompt = buildSystemPrompt(sceneName, lang, skillContent) + (toolCatalog ? `\n${toolCatalog}\n` : '');
   }
 
   const prompt = resumeSessionId
-    ? buildResumePrompt(followUpMessage)
+    ? buildResumePrompt(followUpMessage) + (toolCatalog ? `\n${toolCatalog}\n` : '')
     : buildPrompt(sceneName, userQuestion, promptTarget, lang, followUpMessage)
       + buildIntentDirective(analysisIntent, sceneName, { preprocessingMode })
       + buildOntologyDirective(ontology)
       + buildEnhancementDirective(enhancement)
-      + buildMemoryToolDirective(memoryServer);
+      + buildMemoryToolDirective(memoryServer)
+      + (toolCatalog ? `\n${toolCatalog}\n` : '');
 
   // Build SDK options — model and permissionMode are per-run switchable
   // (validated against the harness catalog upstream). bypassPermissions is
@@ -583,11 +585,16 @@ export function startDiagnosis({
   }
 
   if (systemPrompt) options.systemPrompt = systemPrompt;
-  if (memoryServer) options.mcpServers = { [memoryServer.name]: memoryServer };
+  // In-process SDK MCP servers: one per tool module. `memoryServer` remains as
+  // the legacy single-server path for callers that have not migrated.
+  const mcpServers = toolServers?.length
+    ? Object.fromEntries(toolServers.map((entry) => [entry.name, entry.server]))
+    : (memoryServer ? { [memoryServer.name]: memoryServer } : null);
+  if (mcpServers) options.mcpServers = mcpServers;
 
   // Start the SDK query — wrapped so a hung turn ends (interrupt + close +
   // standard error result frame) instead of running forever.
-  const input = memoryServer ? (async function* () {
+  const input = mcpServers ? (async function* () {
     yield { type: 'user', message: { role: 'user', content: prompt }, parent_tool_use_id: null, session_id: '' };
   })() : prompt;
   const query = withQueryTimeout(queryFn({ prompt: input, options }), { minutes: timeout, runId });

@@ -214,6 +214,21 @@ workspace/diagnostic-runs/<timestamp>_<scene>/
 └── .pipeline_events.jsonl
 ```
 
+### Native Tool Modules (2026-12-08)
+
+Agent-callable tools (not prompt-only directives) for `claude` and `omp`, built from one
+developer-extensible registry: `app/backend/src/tools/` (`define.mjs` contract, `registry.mjs`
+namespace/catalog, `server.mjs` single MCP builder, `modules/` built-ins, `_template.mjs`).
+`services/tool-runtime.service.mjs` binds a fresh registry per attempt and mounts it natively:
+claude gets in-process SDK MCP servers; OMP 19.4 gets one loopback Streamable-HTTP broker per module
+(its `dumpTools` never lists MCP tools — the model runs `mcp__idd_<module>_<tool> -j '{...}'` through
+bash, and the OMP block adapter reclassifies that call into a semantic `tool_use`). The catalog is
+re-injected on every spawn including resume. Built-ins: `idd_ontology` (overview/lookup/impact/diff,
+read-only, run-dir → store-latest resolution) and `idd_memory` (authorized `memory_search`/`memory_get`,
+same audit + `on_demand` policy; no resume). Message blocks are canonical `idd-blocks/1.0` in
+`engine/blocks/`. Developer modules: `config.tools.modules_dir`; contract + OMP capability evidence in
+`docs/native-tool-modules.md`.
+
 ### Web Application
 - **Backend** (`app/backend/`): Express.js + SQLite (WAL mode) + WebSocket, event-bus architecture
 - **Frontend** (`app/frontend/`): Vue 3 + Vite + tabbed layout (Data / Diagnose / Reports / Results / History), SSE live stream + WebSocket

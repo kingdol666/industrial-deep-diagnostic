@@ -129,6 +129,7 @@ import {
 import { extractIntentOutcome, enrichRunOutcome } from './intent-outcome.service.mjs';
 import { upsertResultFromRun } from './results-library.service.mjs';
 import { assertKnowledgeExecutionPolicy, assertKnowledgeHarness, bindKnowledgeTools, bindKnowledgeTransport, preflightKnowledgeRun, validateKnowledgeSelection } from './knowledge-runtime.service.mjs';
+import { bindToolRuntime } from './tool-runtime.service.mjs';
 import { recordRunLocalObservations } from './knowledge-writeback.service.mjs';
 import { authorizeBoundInputs } from './line-input.service.mjs';
 import {
@@ -1333,6 +1334,7 @@ async function executeDiagnosis(runId, run, isRetry = false) {
   let pausedForQuestion = false;
   let resumeSessionId = null;
   let knowledgeTransport = null;
+  let toolRuntime = null;
 
   try {
     const followUpMessage = meta.followUpMessage || null;
@@ -1354,10 +1356,26 @@ async function executeDiagnosis(runId, run, isRetry = false) {
     }
     let attemptQuery;
     const isActiveAttempt = () => Boolean(attemptQuery && executingRuns.has(runId) && getChild(runId) === attemptQuery);
-    const memoryServer = run.harness === 'claude' ? await bindKnowledgeTools(run, runtimeActor, isActiveAttempt) : null;
-    knowledgeTransport = await bindKnowledgeTransport(run, runtimeActor, isActiveAttempt);
+    // Native tool modules (ontology + authorized line memory) on claude/omp.
+    // The registry is rebuilt per attempt, so the catalog is re-injected on
+    // every spawn — including resume — instead of only once at run start.
+    toolRuntime = await bindToolRuntime({
+      run,
+      actor: runtimeActor,
+      active: isActiveAttempt,
+      sceneKey: meta.ontology?.scene_key ?? null,
+    });
+    const memoryServer = (!toolRuntime && run.harness === 'claude')
+      ? await bindKnowledgeTools(run, runtimeActor, isActiveAttempt)
+      : null;
+    knowledgeTransport = toolRuntime ? null : await bindKnowledgeTransport(run, runtimeActor, isActiveAttempt);
     if (stoppingRuns.has(runId)) throw new Error('Run stopped before engine launch');
-    const hasKnowledgeTools = Boolean(memoryServer || knowledgeTransport);
+    const hasKnowledgeTools = Boolean(
+      memoryServer || knowledgeTransport || toolRuntime?.registry?.hasModule('idd_memory'),
+    );
+    // Developer modules may mark individual tools sensitive; the registry
+    // carries those full names so the event stream redacts them like memory.
+    const sensitiveToolNames = toolRuntime?.registry?.sensitiveTools ?? null;
     const workspaceScene = run.line_id
       ? `iddline_${runId.replace(/[^a-z0-9]/gi, '')}`
       : run.scene_name;
@@ -1385,6 +1403,17 @@ async function executeDiagnosis(runId, run, isRetry = false) {
       preprocessingMode: meta.preprocessingMode || 'single_primary',
       memoryServer,
       knowledgeTransport,
+      // Native tool transport: claude gets in-process SDK servers, omp gets
+      // loopback MCP brokers plus the exact command set it must publish.
+      toolServers: toolRuntime?.servers ?? null,
+      toolTransport: toolRuntime?.transports
+        ? {
+          servers: toolRuntime.transports.map(({ name, url, token }) => ({ name, url, token })),
+          commands: [...toolRuntime.registry.commandNames],
+          toolNames: [...toolRuntime.toolNames],
+        }
+        : null,
+      toolCatalog: toolRuntime?.catalog ?? '',
       // Forward ONLY an explicitly selected model — run.model is display data
       // (may hold a legacy claude default) and must not reach other engines.
       model: meta.model || null,
@@ -1439,6 +1468,7 @@ async function executeDiagnosis(runId, run, isRetry = false) {
             // resolves `module`/`tool`, which is the primary signal now.
             const privateKnowledgeCall = hasKnowledgeTools
               && (block.module === 'idd_memory'
+                || sensitiveToolNames?.has(block.name)
                 || /^(?:mcp__idd_memory[._]|mcp__idd_memory__|idd_memory[_:. -]+)?memory_(search|get)$/.test(block.name));
             if (privateKnowledgeCall) {
               privateToolUses.add(block.id);
@@ -1731,6 +1761,9 @@ async function executeDiagnosis(runId, run, isRetry = false) {
     releaseExecutionSlot(runId);
   } finally {
     await knowledgeTransport?.close();
+    try { await toolRuntime?.close(); } catch (err) {
+      logger.warn(`Tool runtime close failed: ${err.message}`, { context: 'Diagnosis', runId });
+    }
   }
 }
 

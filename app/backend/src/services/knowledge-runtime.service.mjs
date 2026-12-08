@@ -64,7 +64,7 @@ export function preflightKnowledgeRun(run, { resuming = false } = {}) {
   return assertKnowledgeExecutionPolicy(policy, datasets, { resuming }) ? actor : null;
 }
 
-function bindHandlers(run, actor, active) {
+export function createKnowledgeHandlers(run, actor, active) {
   const attempt_id = randomUUID();
   const scope = () => {
     if (!active()) throw fail('KNOWLEDGE_ITEM_NOT_FOUND', '执行尝试已结束', 404);
@@ -81,11 +81,11 @@ function bindHandlers(run, actor, active) {
 export async function bindKnowledgeTools(run, actor, active) {
   if (!actor) return null;
   const { createMemoryToolServer } = await import('../engine/memory-tools.mjs');
-  return createMemoryToolServer(bindHandlers(run, actor, active));
+  return createMemoryToolServer(createKnowledgeHandlers(run, actor, active));
 }
 
 export async function bindKnowledgeTransport(run, actor, active) {
   if (!actor || !remoteTransports.has(run.harness)) return null;
   const { openMemoryHttp } = await import('../engine/memory-http.mjs');
-  return openMemoryHttp(bindHandlers(run, actor, active));
+  return openMemoryHttp(createKnowledgeHandlers(run, actor, active));
 }
