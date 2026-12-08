@@ -830,6 +830,29 @@ def case_f9():
     g = run_gate(run / "sentinel" / "alert.json")
     record("F9_gate_pass", g.returncode == 0, g.stdout[-300:])
 
+    # regression (live 2026-12-08): an EMPTY skeleton already in the run dir
+    # (scene+signals keys, zero nodes) must not be adopted on rebuild. A
+    # quick-screen run reused an empty store shell, then mode=full adopted
+    # that skeleton and left the real table with a 0-node ontology.
+    empty_skeleton = {
+        "scene": {"name": "f9scene", "process_type": "production_watch"},
+        "signals": {
+            "inspection_signals": [], "process_parameters": [], "control_variables": [],
+            "events": [], "metadata_columns": [],
+        },
+        "relationships": [],
+    }
+    Path(res["ontology_path"]).write_text(json.dumps(empty_skeleton), encoding="utf-8")
+    r_rebuild = prepare_run("--mode", "full")
+    record("F9_rebuild_empty_skeleton_exit0", r_rebuild.returncode == 0,
+           r_rebuild.stdout[-300:] + r_rebuild.stderr[-300:])
+    require(r_rebuild.returncode == 0, "F9_abort", "rebuild failed")
+    res_rebuild = json.loads(r_rebuild.stdout)
+    ont_rebuild = read(res_rebuild["ontology_path"])
+    n_rebuilt = sum(len(v) for v in ont_rebuild["signals"].values())
+    record("F9_rebuild_ignores_empty_skeleton", n_rebuilt >= 2,
+           f"signals={n_rebuilt} action={res_rebuild['action']}")
+
     # explicit --ontology adoption: verbatim asset, build_mode=full, store publish
     adopted = d / "adopted_ontology.json"
     adopted.write_text(json.dumps({

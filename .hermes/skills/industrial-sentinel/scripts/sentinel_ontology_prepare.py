@@ -586,6 +586,14 @@ def _skipped_result(elapsed_ms):
     }
 
 
+def _declared_signal_count(ontology):
+    """Count declared signal entries — an all-empty skeleton is not an asset."""
+    signals = ontology.get("signals") if isinstance(ontology, dict) else None
+    if not isinstance(signals, dict):
+        return 0
+    return sum(len(v) for v in signals.values() if isinstance(v, list))
+
+
 def _resolve_explicit_asset(ontology):
     """--ontology explicit adoption: valid JSON with scene+signals, verbatim."""
     asset_path = oc.contained(ontology)
@@ -715,7 +723,8 @@ def prepare(run_dir, *, data=None, context=None, mode="auto", scene_key=None,
                 candidate = oc.read_json(run_ontology_path)
             except (json.JSONDecodeError, OSError):
                 candidate = None
-            if isinstance(candidate, dict) and candidate.get("scene") and candidate.get("signals"):
+            if (isinstance(candidate, dict) and candidate.get("scene")
+                    and candidate.get("signals") and _declared_signal_count(candidate) > 0):
                 ontology = candidate
                 prov = ontology.get("provenance") if isinstance(ontology.get("provenance"), dict) else {}
                 build_mode = prov.get("build_mode") or "full"
