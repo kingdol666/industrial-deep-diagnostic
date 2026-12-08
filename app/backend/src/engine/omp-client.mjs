@@ -20,6 +20,7 @@ import { whereLookup, spawnResolvedCli, killTree, withTimeout, resolveEngineTime
 import { existsSync, mkdirSync, mkdtempSync, rmSync, readdirSync, statSync, writeFileSync } from 'fs';
 import { join, isAbsolute } from 'path';
 import { tmpdir } from 'os';
+import { adaptOmpAssistantMessage, adaptOmpToolResult } from './blocks/omp-adapter.mjs';
 import {
   buildRuntimeProtocol, buildPrompt, resolveAnalysisTarget,
   isDangerousCommand, buildOntologyDirective, buildEnhancementDirective, buildLineMemoryDirective, buildMemoryToolDirective,
@@ -239,7 +240,7 @@ function spawnOmpRpc({ sessionDir, resume = false, label = 'omp', timeoutMinutes
 // Wraps an OMP RPC process as an async iterable of standardized messages
 // (Claude-SDK-compatible shapes), plus a close() handle.
 // Exported for tests (spawned with a directly-owned fake RPC process).
-export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', timeoutMinutes = 0, knowledgeToken }) {
+export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', timeoutMinutes = 0, knowledgeToken, toolNames = null }) {
   const queue = [];
   let wake = null;
   let closed = false;
@@ -264,44 +265,22 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
     emittedToolResults.add(toolCallId);
     push({
       type: 'user',
-      message: {
-        role: 'user',
-        content: [{
-          type: 'tool_result',
-          tool_use_id: toolCallId,
-          content: text,
-          is_error: isError === true,
-        }],
-      },
+      message: { role: 'user', content: [adaptOmpToolResult({ toolCallId, content: text, isError })] },
+      meta: { harness: 'omp', canonical: 'idd-blocks/1.0' },
     });
   };
 
   const emitAssistantMessage = (ompMessage) => {
-    const blocks = [];
-    for (const block of ompMessage.content || []) {
-      if (block.type === 'text') {
-        if (block.text && block.text.trim()) blocks.push({ type: 'text', text: block.text });
-      } else if (block.type === 'thinking') {
-        blocks.push({ type: 'thinking', thinking: block.thinking || '' });
-      } else if (block.type === 'toolCall') {
-        let input = block.arguments;
-        if (typeof input === 'string') {
-          try { input = JSON.parse(input); } catch { input = { raw: input }; }
-        }
-        blocks.push({ type: 'tool_use', id: block.id, name: block.name, input: input || {} });
-        pendingToolCalls.set(block.id, { name: block.name });
-      }
-    }
-    if (blocks.length > 0) {
-      push({ type: 'assistant', message: { role: 'assistant', content: blocks } });
-    }
+    const adapted = adaptOmpAssistantMessage(ompMessage, { toolNames });
+    if (!adapted) return;
+    // Keep the raw tool-name map for result correlation; the emitted block may
+    // carry a reclassified semantic name (OMP MCP tools run through bash).
+    for (const call of adapted.toolCalls) pendingToolCalls.set(call.id, { name: call.name });
+    push(adapted.message);
   };
 
   const emitToolResult = (ompMessage) => {
-    const text = (ompMessage.content || [])
-      .map(b => (typeof b === 'string' ? b : b.text || ''))
-      .join('\n');
-    emitToolResultOnce(ompMessage.toolCallId, text, ompMessage.isError);
+    emitToolResultOnce(ompMessage.toolCallId, ompMessage.content, ompMessage.isError);
   };
 
   const emitResult = (subtype, stopReason) => {

@@ -13,6 +13,7 @@ import { getEngineClient } from '../harness/engines.mjs';
 import { hasHarness } from '../harness/registry.mjs';
 import { validateEngineOption } from '../harness/engine-options.mjs';
 import { canView, resolveOwnerId, INTERNAL } from './tenancy.mjs';
+import { normalizeContent } from '../engine/blocks/canonical.mjs';
 
 let queryFn = null;
 try {
@@ -423,7 +424,7 @@ export async function startChat(params = {}) {
             eventSubtype: msg.subtype || 'system',
           });
         } else if (type === 'assistant') {
-          const content = msg.message?.content || [];
+          const content = normalizeContent(msg.message?.content, { harness: 'claude' });
           for (const block of content) {
             if (block.type === 'text') {
               emitter.emit('event', 'message', { role: 'assistant', content: block.text });
@@ -435,11 +436,11 @@ export async function startChat(params = {}) {
                 eventSubtype: 'text',
               });
             } else if (block.type === 'tool_use') {
-              emitter.emit('event', 'tool_use', { name: block.name, input: block.input, id: block.id });
+              emitter.emit('event', 'tool_use', { name: block.name, module: block.module ?? null, tool: block.tool ?? null, input: block.input, id: block.id });
               stmts.insertChatMessage.run({
                 chatId,
                 role: 'assistant',
-                content: JSON.stringify({ name: block.name, input: block.input, id: block.id }),
+                content: JSON.stringify({ name: block.name, module: block.module ?? null, tool: block.tool ?? null, input: block.input, id: block.id }),
                 eventType: 'tool_use',
                 eventSubtype: block.name,
               });
@@ -455,12 +456,10 @@ export async function startChat(params = {}) {
             }
           }
         } else if (type === 'user') {
-          const content = msg.message?.content || [];
+          const content = normalizeContent(msg.message?.content, { harness: 'claude' });
           for (const block of content) {
             if (block.type === 'tool_result') {
-              const summary = typeof block.content === 'string'
-                ? block.content.slice(0, 300)
-                : '';
+              const summary = typeof block.text === 'string' ? block.text.slice(0, 300) : '';
               emitter.emit('event', 'tool_result', { toolUseId: block.tool_use_id, summary, isError: !!block.is_error });
               stmts.insertChatMessage.run({
                 chatId,
@@ -673,16 +672,16 @@ function runEngineChatLoop({ chatId, query, emitter, harness, stored, title, ses
         if (!msg || typeof msg !== 'object') continue;
 
         if (msg.type === 'assistant') {
-          for (const block of msg.message?.content || []) {
+          for (const block of normalizeContent(msg.message?.content, { harness })) {
             if (block.type === 'text') {
               emitter.emit('event', 'message', { role: 'assistant', content: block.text });
               stmts.insertChatMessage.run({
                 chatId, role: 'assistant', content: block.text, eventType: 'message', eventSubtype: 'text',
               });
             } else if (block.type === 'tool_use') {
-              emitter.emit('event', 'tool_use', { name: block.name, input: block.input, id: block.id });
+              emitter.emit('event', 'tool_use', { name: block.name, module: block.module ?? null, tool: block.tool ?? null, input: block.input, id: block.id });
               stmts.insertChatMessage.run({
-                chatId, role: 'assistant', content: JSON.stringify({ name: block.name, input: block.input, id: block.id }),
+                chatId, role: 'assistant', content: JSON.stringify({ name: block.name, module: block.module ?? null, tool: block.tool ?? null, input: block.input, id: block.id }),
                 eventType: 'tool_use', eventSubtype: block.name,
               });
             } else if (block.type === 'thinking') {
@@ -694,9 +693,9 @@ function runEngineChatLoop({ chatId, query, emitter, harness, stored, title, ses
             }
           }
         } else if (msg.type === 'user') {
-          for (const block of msg.message?.content || []) {
+          for (const block of normalizeContent(msg.message?.content, { harness })) {
             if (block.type === 'tool_result') {
-              const summary = typeof block.content === 'string' ? block.content.slice(0, 300) : '';
+              const summary = typeof block.text === 'string' ? block.text.slice(0, 300) : '';
               emitter.emit('event', 'tool_result', {
                 toolUseId: block.tool_use_id, summary, isError: !!block.is_error,
               });
