@@ -8,6 +8,7 @@ const DATASET_RIGHTS = ['read', 'download', 'analyze'];
 const MAX_DATASET_BYTES = 1024 * 1024;
 const MAX_FIELDS = 128;
 const ASSET_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const UUID_RE = ASSET_ID;
 const SQLITE_TIMESTAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 const DIGITS = /^[1-9]\d*$/;
 
@@ -267,9 +268,42 @@ function changeGrant(actor, versionRef, grantee, body, revoke) {
 export function setVersionGrant(actor, ref, userId, body) { return changeGrant(actor, ref, userId, body, false); }
 export function revokeVersionGrant(actor, ref, userId) { return changeGrant(actor, ref, userId, undefined, true); }
 
+// ── Line grants: a published version granted to a whole production line ──
+
+function changeLineGrant(actor, versionRef, lineId, body, revoke) {
+  return forManagedVersion(actor, versionRef, 'published', (user, ref, kind) => {
+    const line = typeof lineId === 'string' && UUID_RE.test(lineId)
+      ? db.prepare('SELECT line_id FROM production_lines WHERE line_id = ?').get(lineId) : null;
+    if (!line) throw new KnowledgePublicationError(404, 'KNOWLEDGE_LINE_NOT_FOUND', '授权目标产线不存在');
+    if (line.line_id === db.prepare('SELECT line_id FROM knowledge_assets WHERE asset_id = ?').get(ref.asset_id)?.line_id) {
+      bad('不能授权给资产所属产线（本线默认可见）');
+    }
+    const allowed = kind === 'dataset' ? DATASET_RIGHTS : TEXT_RIGHTS;
+    if (!revoke && (!onlyFields(body, ['rights']) || !Array.isArray(body.rights) || body.rights.length < 1
+        || body.rights.length > allowed.length || new Set(body.rights).size !== body.rights.length
+        || !body.rights.every((right) => allowed.includes(right)))) bad('rights 必须为该类型支持的非空权限列表');
+    const target = { ...ref, line_id: line.line_id };
+    const rights = revoke ? [] : [...body.rights].sort();
+    const previous = db.prepare(`SELECT right FROM knowledge_asset_line_grants
+      WHERE asset_id = @asset_id AND version = @version AND line_id = @line_id ORDER BY right`).pluck().all(target);
+    if (previous.length !== rights.length || previous.some((right, i) => right !== rights[i])) {
+      db.prepare('DELETE FROM knowledge_asset_line_grants WHERE asset_id = @asset_id AND version = @version AND line_id = @line_id').run(target);
+      const insert = db.prepare('INSERT INTO knowledge_asset_line_grants (asset_id,version,line_id,right,granted_by_user_id) VALUES (@asset_id,@version,@line_id,@right,@granted_by)');
+      for (const right of rights) insert.run({ ...target, right, granted_by: user.id });
+      audit(user, ref, revoke ? 'grant_revoked' : 'grant_set', { previous, rights, line_id: line.line_id });
+    }
+    return { ...target, rights };
+  });
+}
+
+export function setVersionLineGrant(actor, ref, lineId, body) { return changeLineGrant(actor, ref, lineId, body, false); }
+export function revokeVersionLineGrant(actor, ref, lineId) { return changeLineGrant(actor, ref, lineId, undefined, true); }
+
 const BRIEF_COLUMNS = 'v.asset_id, v.version, a.kind, v.title, v.summary, v.published_at';
 const GRANT_EXISTS = `EXISTS (SELECT 1 FROM knowledge_asset_grants AS g
   WHERE g.asset_id = v.asset_id AND g.version = v.version AND g.user_id = @userId AND g.right = @right)`;
+const LINE_GRANT_EXISTS = `EXISTS (SELECT 1 FROM knowledge_asset_line_grants AS lg
+  WHERE lg.asset_id = v.asset_id AND lg.version = v.version AND lg.line_id = @lineId AND lg.right = @right)`;
 
 function authorizedVersion(actor, versionRef, right, includeBytes = false) {
   const user = authenticated(actor);
@@ -281,8 +315,9 @@ function authorizedVersion(actor, versionRef, right, includeBytes = false) {
     WHERE v.asset_id = @asset_id AND v.version = @version AND v.state = 'published'
       AND (@right = 'read' OR (a.kind <> 'dataset' AND @right = 'reuse')
         OR (a.kind = 'dataset' AND @right IN ('download', 'analyze')))
-      AND ((@right = 'read' AND v.public_read = 1) OR ${GRANT_EXISTS})`)
-    .get({ ...ref, userId: user.id, right });
+      AND ((@right = 'read' AND v.public_read = 1) OR ${GRANT_EXISTS}
+        OR (@lineId IS NOT NULL AND ${LINE_GRANT_EXISTS}))`)
+    .get({ ...ref, userId: user.id, right, lineId: user.line_id ?? null });
   if (!row) missing();
   return row;
 }
@@ -290,6 +325,74 @@ function authorizedVersion(actor, versionRef, right, includeBytes = false) {
 /** A published version is never an authorization to read an underlying line/run. */
 export function getPublishedVersion(actor, versionRef, right) {
   return detail(authorizedVersion(actor, versionRef, right));
+}
+
+/**
+ * Shared-partition text for agent retrieval: published catalog items readable
+ * by the user (public_read) plus versions granted to the run's line. Text
+ * kinds only — datasets never enter memory_search.
+ */
+export function listSharedText(actor, { lineId = null, kinds = ['experience', 'memory_excerpt'], limit = 5 } = {}) {
+  const user = authenticated(actor);
+  const kindParams = {};
+  kinds.forEach((kind, index) => { kindParams[`kind${index}`] = kind; });
+  const placeholders = kinds.map((_, index) => `@kind${index}`).join(',');
+  return db.prepare(`SELECT ${BRIEF_COLUMNS}, v.content, v.applicability, a.line_id AS source_line_id
+    FROM knowledge_asset_versions AS v JOIN knowledge_assets AS a USING (asset_id)
+    WHERE v.state = 'published' AND a.kind IN (${placeholders})
+      AND (v.public_read = 1
+        OR EXISTS (SELECT 1 FROM knowledge_asset_grants AS g
+          WHERE g.asset_id = v.asset_id AND g.version = v.version AND g.user_id = @userId AND g.right = 'read')
+        OR (@lineId IS NOT NULL AND EXISTS (SELECT 1 FROM knowledge_asset_line_grants AS lg
+          WHERE lg.asset_id = v.asset_id AND lg.version = v.version AND lg.line_id = @lineId AND lg.right IN ('read','reuse'))))
+    ORDER BY v.published_at DESC, v.asset_id DESC, v.version DESC LIMIT @limit`)
+    .all({ ...kindParams, userId: user.id, lineId, limit })
+    .map((row) => ({ ...brief(row), content: row.content, applicability: row.applicability, source_line_id: row.source_line_id }));
+}
+
+/** Copy a published version into a target line as a NEW v1 draft (snapshot). */
+export function copyVersionToLine(actor, versionRef, targetLineId) {
+  return transaction(() => {
+    const user = authenticated(actor);
+    const sourceRef = strictRef(versionRef);
+    const target = typeof targetLineId === 'string' && UUID_RE.test(targetLineId)
+      ? db.prepare('SELECT line_id FROM production_lines WHERE line_id = ?').get(targetLineId) : null;
+    if (!target) throw new KnowledgePublicationError(404, 'KNOWLEDGE_LINE_NOT_FOUND', '目标产线不存在');
+    requireLineAction(user, target.line_id, 'manage');
+    const asset = db.prepare('SELECT asset_id, line_id, kind FROM knowledge_assets WHERE asset_id = ?').get(sourceRef.asset_id);
+    if (!asset) missing();
+    const right = asset.kind === 'dataset' ? 'download' : 'reuse';
+    const row = db.prepare(`SELECT v.title, v.summary, v.content, v.applicability, v.dataset_bytes, v.sha256,
+        v.fields_json, v.use_restrictions
+      FROM knowledge_asset_versions AS v JOIN knowledge_assets AS a USING (asset_id)
+      WHERE v.asset_id = @asset_id AND v.version = @version AND v.state = 'published'
+        AND (v.public_read = 1 OR ${GRANT_EXISTS}
+          OR (@lineId IS NOT NULL AND ${LINE_GRANT_EXISTS}))`)
+      .get({ ...sourceRef, userId: user.id, right, lineId: target.line_id });
+    if (!row) missing();
+    if (row.dataset_bytes !== null) {
+      const bytes = Buffer.from(row.dataset_bytes);
+      if (!Buffer.isBuffer(bytes) || sha256(bytes) !== row.sha256) {
+        throw new KnowledgePublicationError(409, 'KNOWLEDGE_DATASET_UNAVAILABLE', '数据集快照不可用');
+      }
+    }
+    const provenance = `复制自产线资产 ${sourceRef.asset_id} v${sourceRef.version}（源产线 ${asset.line_id}），由 ${user.id} 于 ${new Date().toISOString()} 复制`;
+    const payload = {
+      title: boundedText(row.title, 120, 'title'),
+      summary: boundedText(`${row.summary}；${provenance}`.slice(0, 240), 240, 'summary'),
+      content: row.content, applicability: row.applicability,
+      bytes: row.dataset_bytes, sha256: row.sha256, fields_json: row.fields_json,
+      use_restrictions: row.use_restrictions,
+    };
+    const newAsset = { asset_id: randomUUID(), kind: asset.kind };
+    db.prepare('INSERT INTO knowledge_assets (asset_id,line_id,kind,created_by_user_id) VALUES (?,?,?,?)')
+      .run(newAsset.asset_id, target.line_id, asset.kind, user.id);
+    const draft = createDraft(user, newAsset, 1, payload);
+    audit(user, { asset_id: newAsset.asset_id, version: 1 }, 'draft_created', {
+      copied_from: { asset_id: sourceRef.asset_id, version: sourceRef.version, line_id: asset.line_id },
+    });
+    return { ...draft, copied_from: { asset_id: sourceRef.asset_id, version: sourceRef.version, line_id: asset.line_id } };
+  });
 }
 
 function datasetSnapshot(actor, versionRef, right) {

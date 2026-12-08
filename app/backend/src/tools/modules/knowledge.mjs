@@ -61,9 +61,9 @@ export function createKnowledgeModule({ search, get, propose }) {
   return defineToolModule({
     id: 'idd_memory',
     title: '产线记忆 (on-demand)',
-    description: 'Authorized historical references for this production line and a human-gated proposal path: human-confirmed takeaways, automatic observations from completed runs, and explicitly selected published assets. Advisory L5 priors only — never current-run evidence. Proposals are pending until a human confirms them.',
+    description: 'Authorized history for THIS production line plus the explicitly shared partition: human-confirmed takeaways, automatic observations from completed runs, published experiences granted/public, and a human-gated proposal path. Advisory L5 priors only — never current-run evidence. Proposals are pending until a human confirms them.',
     fallbackError: 'KNOWLEDGE_UNAVAILABLE',
-    prompt: () => 'Write discipline: call `memory_propose` only after this run has produced artifact evidence, at most 5 proposals per run, each with a distinct subject and at least one run-relative evidence path. A human must approve before the proposal becomes retrievable; never treat a pending proposal as stored knowledge.',
+    prompt: () => 'Write discipline: call `memory_propose` only after this run has produced artifact evidence, at most 5 proposals per run, each with a distinct subject and at least one run-relative evidence path. A human must approve before the proposal becomes retrievable; never treat a pending proposal as stored knowledge. Shared-partition results (published_asset) carry the source line — verify applicability against THIS line before citing.',
     tools,
   });
 }
