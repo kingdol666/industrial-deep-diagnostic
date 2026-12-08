@@ -1,0 +1,52 @@
+{
+  "when": "2026-12-08T17:49:40.770Z",
+  "suffix": "mxezbgud",
+  "lines": {
+    "A": "6fa49081-03ab-4c54-a7d5-9b3d361941e6",
+    "B": "ddbc6502-5107-42fb-999e-e5f923132cbd",
+    "C": "e72aefd5-3713-4a9b-8099-409c5b421d57"
+  },
+  "online": {
+    "pull": {
+      "data_path": "data/ingest-e2e_line_b-u291/e2e-b-mxezbgud.csv",
+      "rows": 240,
+      "sha256": "b311a29ac017"
+    },
+    "runA": {
+      "id": "799a3f0b",
+      "status": "completed"
+    },
+    "schedule": {
+      "id": "7803107f-fe8d-4ace-bd6d-65d816d88fe9",
+      "fired_run": "ab921099"
+    },
+    "runB2": {
+      "id": "e92bd670",
+      "status": "failed"
+    },
+    "runB3": {
+      "id": "4ebf99ef"
+    }
+  },
+  "knowledge": {
+    "shared_asset": "fcb32d5b-2af8-4233-8482-5552226df305",
+    "private_asset": "acd66e4c-b62d-4b66-84cf-1ec1b56e50c0",
+    "proposals": [
+      "MP-94b09ea1-e56d-4f2b-9637-be4a9e3acae1"
+    ],
+    "approve": {}
+  },
+  "broker": {
+    "tools": [
+      "fetch_window",
+      "list_sources",
+      "stage_to_run"
+    ],
+    "source_ids": [
+      "e2e_line_b"
+    ],
+    "fetch_rows": 240,
+    "fetch_sha256": "b311a29ac01735fa5e7834b6219e90ba578d177602d49c7c079fe6ad68f2182c",
+    "fetch_number": 1
+  }
+}
