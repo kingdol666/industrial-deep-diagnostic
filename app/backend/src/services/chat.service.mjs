@@ -13,7 +13,7 @@ import { getEngineClient } from '../harness/engines.mjs';
 import { hasHarness } from '../harness/registry.mjs';
 import { validateEngineOption } from '../harness/engine-options.mjs';
 import { canView, resolveOwnerId, INTERNAL } from './tenancy.mjs';
-import { normalizeContent } from '../engine/blocks/canonical.mjs';
+import { normalizeContent, parseResultJson } from '../engine/blocks/canonical.mjs';
 
 let queryFn = null;
 try {
@@ -460,7 +460,8 @@ export async function startChat(params = {}) {
           for (const block of content) {
             if (block.type === 'tool_result') {
               const summary = typeof block.text === 'string' ? block.text.slice(0, 300) : '';
-              emitter.emit('event', 'tool_result', { toolUseId: block.tool_use_id, summary, isError: !!block.is_error });
+              const data = parseResultJson(block.text);
+              emitter.emit('event', 'tool_result', { toolUseId: block.tool_use_id, summary, isError: !!block.is_error, ...(data !== null ? { data } : {}) });
               stmts.insertChatMessage.run({
                 chatId,
                 role: 'tool',
@@ -696,8 +697,9 @@ function runEngineChatLoop({ chatId, query, emitter, harness, stored, title, ses
           for (const block of normalizeContent(msg.message?.content, { harness })) {
             if (block.type === 'tool_result') {
               const summary = typeof block.text === 'string' ? block.text.slice(0, 300) : '';
+              const data = parseResultJson(block.text);
               emitter.emit('event', 'tool_result', {
-                toolUseId: block.tool_use_id, summary, isError: !!block.is_error,
+                toolUseId: block.tool_use_id, summary, isError: !!block.is_error, ...(data !== null ? { data } : {}),
               });
               stmts.insertChatMessage.run({
                 chatId, role: 'tool', content: summary,

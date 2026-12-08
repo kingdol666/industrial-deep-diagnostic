@@ -79,6 +79,21 @@ tools:
   modules_dir: "app/backend/src/tools/modules"   # 或任意绝对路径
 ```
 
+## 前端渲染
+
+`MessageStream.vue` 用 `frontend/src/utils/toolBlocks.js` 把 `<module>.<tool>`（以及历史记录里的
+`mcp__*` / `idd_*_*` / 裸 `memory_*`）统一解析成卡片：模块徽标、色调、标题、结构化结果。
+
+- `ontology_lookup` → 节点行（id + `[单位] · 角色 · 物理含义`）
+- `ontology_impact` → 深度分层链（`d1 · temp→thickness`）
+- `ontology_overview` → bucket 计数
+- `memory_search/get` → 标题/摘要 + `L5 先验` 与来源徽标（本线人工 / 本线自动 / 跨线发布）
+- 其他模块 → 可展开的原始 JSON（默认折叠）
+
+后端只在 `tool_result` 事件上附带 `data`（JSON，≤20KB）；敏感工具（`idd_memory` 或
+`sensitive: true`）不附带 `data`，事件流只保留"发生了检索"和审计入口。claude 与 omp
+产生完全相同的事件形状，因此两个 harness 的卡片、结构化行与展开行为一致。
+
 ## 验证
 
 ```bash

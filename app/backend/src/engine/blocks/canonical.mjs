@@ -358,3 +358,20 @@ export function comparableBlocks(blocks) {
     return block;
   });
 }
+
+/**
+ * Parse a tool-result body when it is a bounded JSON object/array.
+ * Used by the consumers to attach a structured `data` payload to the SSE
+ * event so the UI can render module-aware rows without re-parsing prose.
+ */
+export function parseResultJson(text, maxLength = 20000) {
+  if (typeof text !== 'string' || text.length === 0 || text.length > maxLength) return null;
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null;
+  try {
+    const value = JSON.parse(trimmed);
+    return value && typeof value === 'object' ? value : null;
+  } catch {
+    return null;
+  }
+}

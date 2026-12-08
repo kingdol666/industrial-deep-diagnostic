@@ -54,10 +54,11 @@
       </div>
 
       <div v-else-if="item.kind === 'tool'" class="ms-item ms-tool">
-        <div class="ms-rail"><div class="ms-dot" :class="toolDotClass(item.name)"></div></div>
+        <div class="ms-rail"><div class="ms-dot" :class="item.dot || toolDotClass(item.name)"></div></div>
         <div class="ms-body">
-          <div class="ms-card card-tool" :class="['tool-' + toolCategory(item.name), item.result ? 'tool-complete' : 'tool-running']">
+          <div class="ms-card card-tool" :class="['tool-' + (item.meta?.tone || toolCategory(item.name)), item.result ? 'tool-complete' : 'tool-running']">
             <div class="ms-card-header">
+              <span v-if="item.meta?.moduleLabelKey" class="ms-tool-module">{{ $t(item.meta.moduleLabelKey) }}</span>
               <span class="ms-tool-badge">{{ item.title }}</span>
               <span class="ms-tool-id" v-if="item.shortId">{{ item.shortId }}</span>
               <span class="tool-state" :class="item.result?.isError ? 'tool-state-error' : 'tool-state-ok'">
@@ -70,9 +71,31 @@
                 <code>{{ item.preview }}</code>
               </template>
             </div>
-            <div v-if="item.result?.summary" :class="['ms-result-card tool-result-inline', item.result.isError ? 'result-err' : 'result-ok']">
+            <div v-if="item.result?.view?.rows?.length" class="ms-tool-structured">
+              <div v-for="(row, ri) in item.result.view.rows" :key="ri" class="structured-row">
+                <span v-if="row.badge" class="row-badge">{{ row.badge }}</span>
+                <span v-else-if="row.badgeKey" class="row-badge row-badge-evidence">{{ $t(row.badgeKey) }}</span>
+                <div class="row-body">
+                  <div class="row-primary">{{ row.primary }}</div>
+                  <div class="row-secondary" v-if="row.sourceKey || row.secondary">
+                    <span v-if="row.sourceKey" class="row-source">{{ $t(row.sourceKey) }}</span>
+                    <span v-if="row.secondary">{{ row.secondary }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div v-else-if="item.result?.view?.noteKey || item.result?.view?.noteText" class="structured-note">
+              {{ item.result.view.noteKey ? $t('messageStream.' + item.result.view.noteKey) : item.result.view.noteText }}
+            </div>
+            <div v-else-if="item.result?.summary" :class="['ms-result-card tool-result-inline', item.result.isError ? 'result-err' : 'result-ok']">
               <span class="result-icon">{{ item.result.isError ? '✗' : '✓' }}</span>
               <span class="result-text">{{ item.result.summary }}</span>
+            </div>
+            <div v-if="item.result?.view?.json" class="ms-result-json">
+              <button class="result-toggle" type="button" @click="toggleResult(item)">
+                {{ expandedResults.has(item.key) ? $t('messageStream.resultCollapse') : $t('messageStream.resultExpand') }}
+              </button>
+              <pre v-if="expandedResults.has(item.key)" class="result-raw">{{ item.result.view.json }}</pre>
             </div>
           </div>
         </div>
@@ -214,8 +237,8 @@
 import { ref, computed, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, watch, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { renderMarkdown } from '../../utils/markdown.js';
-
-const { t } = useI18n();
+import { resolveToolMeta, structureToolResult } from '../../utils/toolBlocks.js';
+const { t, te } = useI18n();
 
 const props = defineProps({
   events: { type: Array, default: () => [] },
@@ -225,6 +248,7 @@ const props = defineProps({
 });
 
 const expandedThinking = ref(new Set());
+const expandedResults = ref(new Set());
 const streamEl = ref(null);
 const bottomSentinel = ref(null);
 const MAX_ITEMS = 300;
@@ -293,15 +317,18 @@ function applyEvent(ctx, ev) {
     }
 
     if (ev.type === 'tool_use') {
+      const meta = resolveToolMeta(ev.data || {});
       const item = {
         kind: 'tool',
         key: `tool:${ev.data?.id || ev._seq}`,
         toolId: ev.data?.id || null,
         name: ev.data?.name || 'Tool',
-        title: toolTitle(ev.data?.name),
+        meta,
+        dot: meta.dot,
+        title: toolTitle(meta),
         shortId: ev.data?.id?.slice(0, 8) || '',
-        summary: toolSummary(ev.data?.name),
-        preview: toolPreview(ev.data?.name, ev.data?.input),
+        summary: toolSummary(meta),
+        preview: toolPreview(meta, ev.data?.input),
         result: null,
       };
       toolMap.set(item.toolId, item);
@@ -315,20 +342,28 @@ function applyEvent(ctx, ev) {
         const isQuestionTool = matched.name === 'AskUserQuestion';
         const rawSummary = ev.data?.summary || '';
         const looksLikeQuestionAck = isQuestionTool && /answer questions\??/i.test(rawSummary);
+        const payload = ev.data?.data ?? null;
         matched.result = looksLikeQuestionAck
-          ? { summary: t('messageStream.questionAck'), isError: false }
-          : { summary: rawSummary, isError: !!ev.data?.isError };
+          ? { summary: t('messageStream.questionAck'), isError: false, payload: null, view: null }
+          : {
+            summary: rawSummary,
+            isError: !!ev.data?.isError,
+            payload,
+            view: structureToolResult(matched.meta?.full || matched.name, payload),
+          };
       } else {
         items.push({
           kind: 'tool',
           key: `tool-result:${ev._seq}`,
           toolId: ev.data?.toolUseId || null,
           name: 'Tool Result',
+          meta: null,
+          dot: 'dot-blue',
           title: t('messageStream.toolResult'),
           shortId: ev.data?.toolUseId?.slice?.(0, 8) || '',
           summary: t('messageStream.toolEnded'),
           preview: '',
-          result: { summary: ev.data?.summary || '', isError: !!ev.data?.isError },
+          result: { summary: ev.data?.summary || '', isError: !!ev.data?.isError, payload: null, view: null },
         });
       }
       return;
@@ -472,7 +507,17 @@ function toolDotClass(name) {
   return map[name] || 'dot-blue';
 }
 
-function toolTitle(name) {
+function toggleResult(item) {
+  const next = new Set(expandedResults.value);
+  if (next.has(item.key)) next.delete(item.key);
+  else next.add(item.key);
+  expandedResults.value = next;
+}
+
+function toolTitle(meta) {
+  if (meta?.titleKey && te(meta.titleKey)) return t(meta.titleKey);
+  const name = meta?.full || '';
+  const legacy = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : name;
   const map = {
     Read: t('messageStream.tool_read'),
     Glob: t('messageStream.tool_glob'),
@@ -486,10 +531,13 @@ function toolTitle(name) {
     Agent: t('messageStream.tool_agent'),
     AskUserQuestion: t('messageStream.tool_ask'),
   };
-  return map[name] || (name || t('messageStream.tool_default'));
+  return map[name] || map[legacy] || name || t('messageStream.tool_default');
 }
 
-function toolSummary(name) {
+function toolSummary(meta) {
+  if (meta?.summaryKey && te(meta.summaryKey)) return t(meta.summaryKey);
+  const name = meta?.full || '';
+  const legacy = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : name;
   const map = {
     Read: t('messageStream.summary_read'),
     Glob: t('messageStream.summary_glob'),
@@ -503,11 +551,21 @@ function toolSummary(name) {
     Agent: t('messageStream.summary_agent'),
     AskUserQuestion: t('messageStream.summary_ask'),
   };
-  return map[name] || t('messageStream.summary_default');
+  return map[name] || map[legacy] || t('messageStream.summary_default');
 }
 
-function toolPreview(name, input) {
+function toolPreview(meta, input) {
   if (!input) return '';
+  if (meta?.moduleId === 'idd_ontology') {
+    if (typeof input.query === 'string') return input.query;
+    if (typeof input.node_id === 'string') return input.node_id;
+    const versions = [input.from_version, input.to_version].filter((v) => v != null);
+    if (versions.length) return `v${versions.join(' → v')}`;
+    return '';
+  }
+  // Memory inputs are redacted by the backend (only `{}` reaches the UI).
+  if (meta?.moduleId === 'idd_memory') return '';
+  const name = meta?.full || '';
   if (name === 'Bash') return input.command || '';
   if (name === 'Read' || name === 'Write' || name === 'Edit' || name === 'NotebookEdit') return input.file_path || '';
   if (name === 'Glob') return input.pattern || '';
@@ -1359,7 +1417,108 @@ onBeforeUnmount(() => {
 .tool-bash { background: var(--surface); border: 1px solid var(--border); border-left: 2px solid var(--yellow); }
 .tool-web { background: var(--surface); border: 1px solid var(--border); border-left: 2px solid var(--cyan); }
 .tool-skill { background: var(--surface); border: 1px solid var(--border); border-left: 2px solid var(--purple); }
+.tool-ontology { background: var(--surface); border: 1px solid var(--border); border-left: 2px solid var(--cyan); }
+.tool-memory { background: var(--surface); border: 1px solid var(--border); border-left: 2px solid var(--purple); }
 .tool-default { background: var(--surface); border: 1px solid var(--border); }
+.ms-tool-module {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text2);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+}
+.ms-tool-structured {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 8px 8px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.structured-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--surface2);
+  border: 1px solid rgba(255, 255, 255, 0.04);
+}
+.row-badge {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--cyan-soft);
+  color: var(--accent);
+  margin-top: 1px;
+}
+.row-badge-evidence { background: var(--purple-fill); color: var(--purple); }
+.row-body { min-width: 0; flex: 1; }
+.row-primary {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text);
+  word-break: break-word;
+}
+.row-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text2);
+  line-height: 1.45;
+}
+.row-source {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--purple);
+  background: var(--purple-fill);
+  padding: 0 6px;
+  border-radius: 999px;
+}
+.structured-note {
+  padding: 4px 10px 8px;
+  font-size: 11px;
+  color: var(--text2);
+  font-style: italic;
+}
+.ms-result-json { padding: 0 8px 8px; }
+.result-toggle {
+  background: none;
+  border: 1px solid var(--border);
+  color: var(--text2);
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  padding: 3px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.result-toggle:hover { border-color: var(--border-accent); color: var(--accent); }
+.result-raw {
+  margin: 8px 0 0;
+  padding: 10px;
+  max-height: 260px;
+  overflow: auto;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .tool-running {
   position: relative;
   overflow: hidden;
