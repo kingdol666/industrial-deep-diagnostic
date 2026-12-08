@@ -29,8 +29,10 @@ describe('isSystemDatabaseFile — configured db name plus WAL/SHM siblings', ()
 });
 
 describe('listDataDir — hides system database artifacts from the user listing', () => {
-  test('db + siblings are filtered, user files stay', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'idd-files-'));
+  test('db + siblings are filtered, user files stay', async (t) => {
+    mkdirSync(DATA_DIR, { recursive: true });
+    const dir = mkdtempSync(join(DATA_DIR, 'idd-files-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
     writeFileSync(join(dir, DB_FILE), 'db');
     writeFileSync(join(dir, `${DB_FILE}-wal`), 'wal');
     writeFileSync(join(dir, `${DB_FILE}-shm`), 'shm');
