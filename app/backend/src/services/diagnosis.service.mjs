@@ -1652,6 +1652,14 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               try { upsertResultFromRun(runId); } catch (e) {
                 logger.warn(`Results-library upsert failed for ${runId}: ${e.message}`, { context: 'Results', runId });
               }
+              // Ontology scene ownership: claim the run's scene for its line so
+              // the store fallback never leaks another line's ontology.
+              try {
+                const { claimSceneForRun } = await import('./knowledge-promote.service.mjs');
+                claimSceneForRun(stmts.getRunById.get(runId));
+              } catch (e) {
+                logger.warn(`Scene ownership claim failed for ${runId}: ${e.message}`, { context: 'Ontology', runId });
+              }
               // Only exact, bound workspaces contribute local observations. Legacy
               // alias-based ingestion is not a production line write path.
               try { recordRunLocalObservations(runId); } catch (e) {

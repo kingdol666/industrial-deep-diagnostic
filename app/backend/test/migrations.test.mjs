@@ -70,6 +70,7 @@ describe('migrations — fresh database', () => {
         'chat_sessions', 'chat_messages', 'users', 'api_tokens', 'schema_version',
         'run_categories', 'external_tasks', 'analysis_results', 'diagnosis_review_revisions',
         'memory_proposals', 'memory_proposal_audit', 'data_schedules', 'data_schedule_runs',
+        'knowledge_asset_line_grants', 'ontology_scene_lines',
       ]) {
         assert.ok(tableExists(db, t), `table ${t} must exist`);
       }

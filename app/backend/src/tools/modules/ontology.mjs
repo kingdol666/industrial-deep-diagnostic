@@ -92,6 +92,13 @@ export function loadOntologyForRun(ctx) {
   // for runs without an ontology module.
   const service = ctx.ontologyService;
   if (!service) return null;
+  // Line isolation: a scene owned by another production line never resolves
+  // via the store fallback (unowned legacy scenes stay visible). The check is
+  // injected by tool-runtime (host-bound), keeping this module DB-free.
+  if (typeof ctx.sceneVisibleToLine === 'function'
+      && !ctx.sceneVisibleToLine(sceneKey, ctx?.run?.line_id ?? null)) {
+    return null;
+  }
   let latest = null;
   try {
     const assets = service.listAssets({ scene: sceneKey }).assets || [];
@@ -112,8 +119,8 @@ const matchText = (node, needle) => [
   node.id, node.name, node.unit, node.role, node.physical_meaning, node.governing_law,
 ].filter(Boolean).join(' ').toLowerCase().includes(needle);
 
-export function createOntologyModule({ ontologyService = null } = {}) {
-  const ctxBase = { ontologyService };
+export function createOntologyModule({ ontologyService = null, sceneVisibleToLine = null } = {}) {
+  const ctxBase = { ontologyService, sceneVisibleToLine };
 
   return defineToolModule({
     id: 'idd_ontology',
