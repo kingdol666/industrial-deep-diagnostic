@@ -208,6 +208,13 @@ export const ANALYSIS_INTENTS = {
     htmlStep: 'uv run --project .claude/shared/scripts python .claude/skills/industrial-sentinel/scripts/build_screen_report.py --run-dir "<RUN_DIR>"',
     unitRule: true,
   },
+  // Online quick-screen over a staged/fetched window (idd_line_data or the
+  // server-side sourceId pre-pull). Thin sentinel alias — no new statistics.
+  'online-diagnosis': {
+    skill: 'industrial-sentinel',
+    htmlStep: 'uv run --project .claude/shared/scripts python .claude/skills/industrial-sentinel/scripts/build_screen_report.py --run-dir "<RUN_DIR>"',
+    unitRule: true,
+  },
   'doe-analysis': { skill: 'industrial-doe-analyzer' },
   'experience-mining': { skill: 'industrial-tuning-memory' },
   'optimizer-campaign': { skill: 'industrial-optimizer-loop' },

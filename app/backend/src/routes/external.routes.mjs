@@ -150,7 +150,8 @@ router.post('/v1/analyze', analyzeRateLimit, async (req, res) => {
     const body = req.body || {};
     const harness = body.harness || 'claude';
     const intent = body.analysisIntent
-      ? findIntent(body.analysisIntent) : 'deep-diagnosis';
+      ? findIntent(body.analysisIntent)
+      : (body.sourceId ? 'online-diagnosis' : 'deep-diagnosis');
     if (body.analysisIntent && !intent) {
       return res.status(400).json({
         success: false, code: 'EXTERNAL_INTENT_UNKNOWN',
@@ -159,14 +160,30 @@ router.post('/v1/analyze', analyzeRateLimit, async (req, res) => {
       });
     }
     await assertRunHarnessUsable(harness);
-    if (!body.folderPath && !body.dataPath && !(Array.isArray(body.dataPaths) && body.dataPaths.length)) {
-      return res.status(400).json({
-        success: false, code: 'EXTERNAL_DATA_REQUIRED',
-        error: 'folderPath (or dataPath/dataPaths) is required',
+    // Server-side pre-pull: a named source (never a URL) is fetched into the
+    // managed ingest bundle and analyzed as a folder (data + report_context).
+    let pulledSource = null;
+    if (body.sourceId) {
+      pulledSource = await pullDataSource({
+        user: req.user,
+        sourceId: body.sourceId,
+        params: body.sourceParams,
+        ...(body.sourceFilename ? { filename: body.sourceFilename } : {}),
       });
     }
-    if (body.folderPath) await validateDataPath(body.folderPath);
-    if (body.dataPath) await validateDataPath(body.dataPath);
+    if (!pulledSource && !body.folderPath && !body.dataPath && !(Array.isArray(body.dataPaths) && body.dataPaths.length)) {
+      return res.status(400).json({
+        success: false, code: 'EXTERNAL_DATA_REQUIRED',
+        error: 'folderPath (or dataPath/dataPaths or sourceId) is required',
+      });
+    }
+    if (pulledSource) {
+      // Analyze the ingest folder so report_context.json travels with the CSV.
+      body.folderPath = pulledSource.folder ? `data/${pulledSource.folder}` : body.folderPath;
+    } else {
+      if (body.folderPath) await validateDataPath(body.folderPath);
+      if (body.dataPath) await validateDataPath(body.dataPath);
+    }
 
     const created = createDiagnosisRun({
       folderPath: body.folderPath,

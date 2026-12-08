@@ -55,12 +55,13 @@ POST /api/auth/tokens        （需要 Bearer 会话 JWT）
 | results_index | bool | 是否提供分析结果库两级接口（恒为 true；见 §16） |
 | results_endpoints | string[] | 结果库端点清单（索引 / 详情 / PATCH / 分类） |
 
-**analysisIntent 支持值（7 个）**：
+**analysisIntent 支持值（8 个）**：
 
 | 值 | 执行 skill | 产出 |
 |---|---|---|
 | `deep-diagnosis`（默认） | industrial-analysis-auto | 9 阶段根因诊断：竞争假设+证据链+`diagnostic-report.html` |
 | `quick-screen` | industrial-sentinel | 哨兵快筛：`alert.json` + `sentinel/watch_report.md` + `quick_screen_report.html`（本体集成后另有 `01_ontology/` 四件套，见 §3.1 ontology 字段） |
+| `online-diagnosis` | industrial-sentinel | 在线快筛（thin alias，与 quick-screen 同产出）：配合 `sourceId`/`sourceParams` 服务端预取或 Agent 的 `idd_linedata.fetch_window` 自取数 |
 | `stability-report` | industrial-line-stability-report | 稳定性评分（0-100/A-D）+ `line_stability_report.html` + `line_stability_report.md`（本体集成后另有 `01_ontology/` 四件套；**内置改善建议步骤**：`advisory/` 三件套自动产出并嵌入报告第三章） |
 | `doe-analysis` | industrial-doe-analyzer | DOE/工况分析 + 操作窗 `recommendations.json`（**内置改善建议步骤**：报告 §12 自动集成） |
 | `experience-mining` | industrial-tuning-memory | 调优动作归因 + 经验条目 |
@@ -84,7 +85,7 @@ POST /api/auth/tokens        （需要 Bearer 会话 JWT）
 | folderPath | string | ✓(与 dataPath/dataPaths 三选一) | — | 相对 `data/` 的文件夹名，如 `"bopet_demo"`；文件夹内至少 1 个可解析数据表 | 数据来源 |
 | dataPath | string | 三选一 | — | 相对 `data/` 的单文件路径 | 单文件模式 |
 | dataPaths | string[] | 三选一 | — | 多个相对文件路径 | 多文件模式 |
-| analysisIntent | string | - | `deep-diagnosis` | §2 表中 7 值之一；其他值 → 400 `EXTERNAL_INTENT_UNKNOWN`（响应附 supported） | 分析模式 |
+| analysisIntent | string | - | `deep-diagnosis`（sourceId 预取时默认 `online-diagnosis`） | §2 表中 8 值之一；其他值 → 400 `EXTERNAL_INTENT_UNKNOWN`（响应附 supported） | 分析模式 |
 | preprocessingMode | string | - | `single_primary` | `single_primary` / `integrate_merge`；**仅 `stability-report`**（其他 intent 传 → 400 `PREPROCESSING_MODE_UNSUPPORTED_INTENT`）；integrate_merge = 受控时间轴融合（cadence 门 + 列审计） | 文件夹输入预处理策略 |
 | harness | string | - | `claude` | §2 表中 14 值之一；未安装 → 409；未知 → 400 `HARNESS_UNKNOWN` | 执行引擎 |
 | sceneName | string | - | 文件夹名 | 任意字符串（用于 run 命名与场景识别） | 场景名 |
