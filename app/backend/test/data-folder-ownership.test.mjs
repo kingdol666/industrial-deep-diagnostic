@@ -1,5 +1,6 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { stopChildTree } from './helpers.mjs';
 import { spawn } from 'child_process';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -107,7 +108,7 @@ after(async () => {
     server.kill();
     await new Promise((resolve) => setTimeout(resolve, 300));
     try {
-      spawn('taskkill', ['/pid', String(server.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      stopChildTree(server);
     } catch { /* best-effort child cleanup */ }
   }
   try { rmSync(dataDir, { recursive: true, force: true }); } catch { /* best-effort fixture cleanup */ }

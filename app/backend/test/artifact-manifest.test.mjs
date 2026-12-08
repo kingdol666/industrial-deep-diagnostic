@@ -4,7 +4,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const {
   DOE_ARTIFACTS, buildArtifactManifest, resolveRunDir,
@@ -152,9 +152,10 @@ describe('buildArtifactManifest', () => {
 
 describe('resolveRunDir', () => {
   test('absolute stays absolute; relative joins the project root', () => {
-    const abs = 'C:/runs/x';
-    assert.equal(resolveRunDir('C:/proj', abs), abs);
-    assert.equal(resolveRunDir('C:/proj', 'workspace/x'), join('C:/proj', 'workspace/x'));
+    const projectRoot = resolve('/proj');
+    const abs = resolve('/runs/x');
+    assert.equal(resolveRunDir(projectRoot, abs), abs);
+    assert.equal(resolveRunDir(projectRoot, 'workspace/x'), join(projectRoot, 'workspace/x'));
     assert.equal(resolveRunDir('C:/proj', null), null);
   });
 });
