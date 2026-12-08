@@ -6,7 +6,7 @@ This file provides guidance to AI coding agents working with code in this reposi
 
 Industrial Deep Diagnostic — an end-to-end industrial deep-diagnosis system that runs 9-stage root-cause analysis plus an E0-E8 enhancement pipeline over sensor and process data. Core architecture:
 
-1. **Skills** (`.claude/skills/`) — 25 standardized skills (discovered by OMP through the `claude` provider) × 17 dedicated agents, with JSON Schema validation + a script toolchain (incl. the standalone `industrial-doe-analyzer`, its thin `industrial-doe-orchestrator` contract, the specialist quartet `industrial-sentinel` / `industrial-tuning-memory` / `industrial-optimizer-loop` / `industrial-line-stability-report`, the graded-advisory engine `industrial-improvement-advisor`, and the E-1H heterogeneous-data stage `industrial-hetero-preprocessor`). There are **no fixed-script HTTP analysis endpoints**: every specialist analysis is a real harness agent run dispatched via `POST /api/diagnosis/start { analysisIntent }` (ids: `deep-diagnosis` / `stability-report` / `quick-screen` / `doe-analysis` / `experience-mining` / `optimizer-campaign` / `improvement-advisory`), streamed live in the frontend (Analysis workbench + Specialist panels) and persisted like any diagnostic run.
+1. **Skills** (`.claude/skills/`) — 26 standardized skills (discovered by OMP through the `claude` provider) × 17 dedicated agents, with JSON Schema validation + a script toolchain (incl. the standalone `industrial-doe-analyzer`, its thin `industrial-doe-orchestrator` contract, the specialist quartet `industrial-sentinel` / `industrial-tuning-memory` / `industrial-optimizer-loop` / `industrial-line-stability-report`, the graded-advisory engine `industrial-improvement-advisor`, and the E-1H heterogeneous-data stage `industrial-hetero-preprocessor`). There are **no fixed-script HTTP analysis endpoints**: every specialist analysis is a real harness agent run dispatched via `POST /api/diagnosis/start { analysisIntent }` (ids: `deep-diagnosis` / `stability-report` / `quick-screen` / `doe-analysis` / `experience-mining` / `optimizer-campaign` / `improvement-advisory`), streamed live in the frontend (Analysis workbench + Specialist panels) and persisted like any diagnostic run.
 2. **Web application** — Express.js backend (port 3210) + Vue 3 / Vite frontend (port 5180)
 3. **RAG Retrieval Engine** (`rag-retrieval-engine/`) — ChromaDB + FastAPI microservice (port 8764)
 
@@ -44,9 +44,9 @@ A diagnostic job can be driven by any one of 14 execution engines (selected in t
 
 ```bash
 # Start project (backend + frontend)
-ind-diag all
-ind-diag backend      # http://localhost:3210
-ind-diag frontend     # http://localhost:5180
+ind-diag start --all
+ind-diag start --backend   # http://localhost:3210
+ind-diag start --frontend  # http://localhost:5180
 ind-diag build        # Production build
 ind-diag init         # Initialize (check DB / config)
 ind-diag status       # Status
@@ -147,7 +147,7 @@ execution contract), `docs/benchmark/reproduction-guide.md` (reproduction + drif
 - **Mandatory anti-spurious-correlation (v6.4–v6.7)**: lag-compensated CCF · production-state detection + steady-state filtering · batch identifier integrity · outlier leverage leave-one-out
 - **Automatic HTML build (non-interactive)**: after CP-8 `ENDORSED`, Steps 8→8.5→9 run back to back automatically by default, with no user prompt
 
-### Skill System (25 skills)
+### Skill System (26 skills)
 
 | Skill | Trigger conditions | Model |
 |-------|---------|:----:|

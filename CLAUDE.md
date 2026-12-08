@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Industrial Deep Diagnostic — an end-to-end industrial deep-diagnosis system that runs 9-stage root-cause analysis plus an E0-E8 enhancement pipeline over sensor and process data. Core architecture:
 
-1. **Skills** (`.claude/skills/`) — 24 standardized skills (discovered by OMP through the `claude` provider) × 16 dedicated agents, with JSON Schema validation + a script toolchain
+1. **Skills** (`.claude/skills/`) — 26 standardized skills (discovered by OMP through the `claude` provider) × 17 dedicated agents, with JSON Schema validation + a script toolchain
 2. **Web application** — Express.js backend (port 3210) + Vue 3 / Vite frontend (port 5180)
 3. **RAG Retrieval Engine** (`rag-retrieval-engine/`) — ChromaDB + FastAPI microservice (port 8764)
 
