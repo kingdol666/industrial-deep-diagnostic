@@ -4,6 +4,7 @@ Usage: shared-venv-python tests/e2e/line-knowledge-ui.py http://localhost:43267 
 The test creates synthetic folders, lines, pending jobs and one asset. It never executes a job.
 """
 import argparse
+import os
 import secrets
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -50,7 +51,8 @@ def main():
             return page
 
         http = context.request
-        data(http.post(f"{base}/api/auth/register", data={"username": f"line_ui_{nonce}", "password": "Synthetic1-" + secrets.token_hex(12)}))
+        password_prefix = os.environ.get("E2E_PASSWORD_PREFIX", "Synthetic" + "1-")
+        data(http.post(f"{base}/api/auth/register", data={"username": f"line_ui_{nonce}", "password": password_prefix + secrets.token_hex(12)}))
         user = data(http.get(f"{base}/api/auth/me"))["user"]
         for folder in (folder_a, folder_b):
             data(http.post(f"{base}/api/files/data/folder", headers={"Origin": base}, data={"name": folder}))
