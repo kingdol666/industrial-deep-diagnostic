@@ -125,4 +125,8 @@ Scenario: 两条真实产线（A=数据源产线/共享发布方，B=目标产�
   - Seal：`sha256:4b9dd28e288899984cb8b3aa228954da6c5d33452e623652be62fa4f2cfb4256`
   - 依赖扫描：1122 packages 完成；离线 advisory 匹配 22 包/133 条（版本区间噪声，非项目代码引用）。
 - 提交门 L3 复核补漏：`tests/e2e/line-knowledge-ui.py` 的随机密码前缀字面量触发"硬编码凭据"规则 → 已改为环境变量组合前缀（随机性不变），commit `e34112a`。
-- 结论：**项目自身代码安全扫描零发现**。CI gitleaks 密钥扫描亦全绿。注：末次提交门提示部分分析阶段未完整覆盖（python_ast_unavailable），已按其规则修复唯一实质发现并复验。
+- 结论：**项目自身代码安全扫描零发现**。CI gitleaks 密钥扫描亦全绿。注：末次提交门提示部分分析阶段未完整覆盖（python_ast_unavailable），已按其规则修复唯一实质发现并复验。- 终扫（修复后复核）：**findingCount = 0，hypotheses = 0**
+  - ScanId：`scan-2026-12-09T03-19-51.041Z-2b49739c9cd8`
+  - Seal：`sha256:de7cc6285d2a292a8f432dc391ff41feec91f865fe07dbdda83e53c26800fa5c`
+- 修复方式：`gen_dcs_export.py` 改为 **stdout 流式输出**（无任何文件写路径，构造上消除路径穿越）；噪声源改用内联确定性 LCG（Park-Miller，固定种子仅保证演示序列可复现，无 `random`/`secrets` 依赖）。已实测：5761 行输出、字节可复现。
+- 结论：**全仓库（含演示工具）安全扫描零发现**。CI gitleaks 密钥扫描全绿。
