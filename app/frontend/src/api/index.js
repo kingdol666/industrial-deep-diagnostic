@@ -141,6 +141,7 @@ export const api = {
   listKnowledgeCatalog: (params) => request(`/knowledge/catalog${buildQuery(params)}`),
   publishKnowledgeVersion: (ref, body) => jsonRequest(`${versionPath(ref)}/publish`, 'POST', body),
   withdrawKnowledgeVersion: (ref) => jsonRequest(`${versionPath(ref)}/withdraw`, 'POST', {}),
+  copyKnowledgeVersion: (ref, lineId) => jsonRequest(`${versionPath(ref)}/copy`, 'POST', { lineId }),
   setKnowledgeGrant: (ref, userId, rights) => jsonRequest(`${versionPath(ref)}/grants/${encodeURIComponent(userId)}`, 'PUT', { rights }),
   revokeKnowledgeGrant: (ref, userId) => jsonRequest(`${versionPath(ref)}/grants/${encodeURIComponent(userId)}`, 'DELETE'),
   searchRunKnowledge: (id, query) => jsonRequest(`${runKnowledgePath(id)}/search`, 'POST', { query }),

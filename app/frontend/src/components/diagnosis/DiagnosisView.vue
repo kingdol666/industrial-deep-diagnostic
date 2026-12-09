@@ -142,6 +142,9 @@
               <label v-if="knowledgeMode === 'on_demand'" class="scope-check">
                 <input v-model="ownLine" type="checkbox" :disabled="creatingRun" /> {{ $t('lines.includeOwn') }}
               </label>
+              <label v-if="knowledgeMode === 'on_demand'" class="scope-check">
+                <input v-model="sharedRetrieval" type="checkbox" :disabled="creatingRun" /> {{ $t('lines.sharedRetrieval') }}
+              </label>
               <details class="wb-advanced">
                 <summary>{{ $t('lines.catalog') }} · {{ effectiveReferences.length + datasets.length }}</summary>
                 <KnowledgeReferencePicker v-model:references="references" v-model:datasets="datasets" select :allow-text="knowledgeMode === 'on_demand'" />
@@ -435,6 +438,7 @@ const lineLoadError = ref(false);
 const lineId = ref(props.initialLineId);
 const knowledgeMode = ref('disabled');
 const ownLine = ref(true);
+const sharedRetrieval = ref(false);
 const references = ref([]);
 const datasets = ref([]);
 const creatingRun = ref(false);
@@ -747,6 +751,8 @@ async function start() {
       mode: knowledgeMode.value,
       own_line: knowledgeMode.value === 'on_demand' && ownLine.value,
       references: effectiveReferences.value.map(asRef),
+      ...(knowledgeMode.value === 'on_demand' && sharedRetrieval.value
+        ? { shared: { enabled: true, kinds: ['experience', 'memory_excerpt'], limit: 5 } } : {}),
     };
     payload.datasetRefs = datasets.value.map(asRef);
   }

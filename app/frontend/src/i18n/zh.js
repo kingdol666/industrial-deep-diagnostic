@@ -123,6 +123,8 @@ export default {
     pickLineFirst: '请先选择主数据文件或文件夹。所选产线将带入诊断表单。',
     changeLine: '打开产线工作台', readOnly: '只读', knowledgeMode: '知识策略', onDemand: '按需知识', disabled: '关闭知识',
     includeOwn: '纳入本线符合条件的知识', ownIncluded: '纳入本线符合条件的知识。', ownExcluded: '不纳入本线知识。',
+    includeOwn: '纳入本线符合条件的知识', sharedRetrieval: '检索共享分区经验（已授权/公开，作为 L5 先验）',
+    copyToLine: '复制到当前产线', copiedToLine: '已复制为本产线草稿（待发布）',
     pinnedHint: '创建后不能变更产线或版本。若需调整，请创建新作业。',
     createPending: '创建待执行作业', pendingHint: '作业尚未执行，未启动引擎。可在下方预览已授权范围，再决定是否执行。', execute: '执行待运行作业',
     isolationGate: '引擎沙箱隔离验收前，含共享引用或对照数据集的作业不可执行。授权预览不会启动引擎。',

@@ -131,7 +131,7 @@
           </div>
         </template>
       </section>
-      <KnowledgeReferencePicker :revision="catalogRevision" />
+      <KnowledgeReferencePicker :revision="catalogRevision" :copy-target-line-id="lineId" @copied="onCopied" />
     </div>
   </div>
 </template>
@@ -306,6 +306,11 @@ function changeGrant(revoke) {
     else await api.setKnowledgeGrant(target, id, rights.value);
     catalogRevision.value++;
   }, revoke ? 'grantRevoked' : 'grantSaved');
+}
+
+function onCopied(item) {
+  catalogRevision.value++;
+  assetNotice.value = `${t('lines.copiedToLine')}: ${item.title || item.asset_id}`;
 }
 
 onMounted(loadLines);

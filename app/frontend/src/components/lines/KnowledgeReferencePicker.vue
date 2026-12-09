@@ -27,6 +27,10 @@
           :disabled="!isSelected(item) && atLimit(item.kind)" @click="toggle(item)">
           {{ $t(isSelected(item) ? 'lines.remove' : item.kind === 'dataset' ? 'lines.selectDataset' : 'lines.selectExperience') }}
         </button>
+        <button v-if="copyTargetLineId && item.kind !== 'dataset'" type="button" class="btn btn-sm"
+          :disabled="copyingId === versionKey(item)" @click="copyToLine(item)">
+          {{ $t('lines.copyToLine') }}
+        </button>
       </li>
     </ul>
     <button v-if="cursor" type="button" class="btn btn-sm" :disabled="loading" @click="load(true)">{{ $t('lines.loadMore') }}</button>
@@ -74,8 +78,24 @@ const props = defineProps({
   references: { type: Array, default: () => [] },
   datasets: { type: Array, default: () => [] },
   revision: { type: Number, default: 0 },
+  copyTargetLineId: { type: String, default: '' },
 });
-const emit = defineEmits(['update:references', 'update:datasets']);
+const emit = defineEmits(['update:references', 'update:datasets', 'copied']);
+const copyingId = ref('');
+const copyError = ref('');
+async function copyToLine(item) {
+  if (!props.copyTargetLineId || copyingId.value) return;
+  copyingId.value = versionKey(item);
+  copyError.value = '';
+  try {
+    await api.copyKnowledgeVersion(item, props.copyTargetLineId);
+    emit('copied', item);
+  } catch (err) {
+    copyError.value = err?.message || String(err);
+  } finally {
+    copyingId.value = '';
+  }
+}
 const { t } = useI18n();
 const kinds = ['experience', 'memory_excerpt', 'dataset'];
 const query = ref('');

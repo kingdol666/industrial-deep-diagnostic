@@ -123,6 +123,8 @@ export default {
     pickLineFirst: 'Choose the primary data file or folder first. The selected line will be carried into the diagnosis form.',
     changeLine: 'Open line workspace', readOnly: 'Read only', knowledgeMode: 'Knowledge policy', onDemand: 'On-demand knowledge', disabled: 'Knowledge disabled',
     includeOwn: 'Include eligible knowledge from this line', ownIncluded: 'Includes eligible knowledge from this line.', ownExcluded: 'Knowledge from this line is excluded.',
+    includeOwn: 'Include eligible knowledge from this line', sharedRetrieval: 'Search the shared partition (granted/public experiences as L5 priors)',
+    copyToLine: 'Copy to this line', copiedToLine: 'Copied as a draft on this line (pending publish)',
     pinnedHint: 'Line and version selections cannot be changed after creation. Create a new job to change them.',
     createPending: 'Create pending job', pendingHint: 'The job is pending. No engine has been started. Preview the approved scope below before executing.', execute: 'Execute pending job',
     isolationGate: 'Execution with shared references or comparison datasets is blocked until engine sandbox isolation is verified. Authorized preview does not start an engine.',
