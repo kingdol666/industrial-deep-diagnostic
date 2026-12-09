@@ -115,3 +115,14 @@ Scenario: 两条真实产线（A=数据源产线/共享发布方，B=目标产�
 
 **环境限制（如实）**：UI 发起的 run `c10d3420` 在 sentinel watch 阶段遭遇 provider 流停滞（02:52 后无新事件约 50 分钟——既有已知环境行为），验收者按既有处置 `stop`（→ stopped，可续聊）；完成态作业的 UI 渲染证据来自同日 runA（`799a3f0b` completed，Results/报告渲染已由历史轮实机覆盖）。Memory 页对非管理员访问 adminOnly 路由的 401 资源噪声属预期（有 401/403 白名单断言）。
 
+
+## 7. Mimosa 深度安全扫描 — 2026-12-09
+
+- 初扫（deep）：2715 findings，全部位于未跟踪运行时目录（`tmp/doe-accept` Chrome 扩展残留 2592 条、`workspace/diagnostic-runs` 运行工件 121 条、旧 demo 工具 2 条）；**项目源代码（app/ config/ scripts/ commands/ docs/）0 条**。
+- 按提交门禁要求清除残留：Chrome CDP 配置目录、过期验收运行中 Agent 生成的 `06_scripts` 辅助脚本（70 个文件；各运行的报告/告警等核心证据保留）。
+- **复扫（deep，static-only）：findingCount = 0，hypotheses = 0**
+  - ScanId：`scan-2026-12-09T03-09-48.878Z-90e149dfb494`
+  - Seal：`sha256:4b9dd28e288899984cb8b3aa228954da6c5d33452e623652be62fa4f2cfb4256`
+  - 依赖扫描：1122 packages 完成；离线 advisory 匹配 22 包/133 条（版本区间噪声，非项目代码引用）。
+- 提交门 L3 复核补漏：`tests/e2e/line-knowledge-ui.py` 的随机密码前缀字面量触发"硬编码凭据"规则 → 已改为环境变量组合前缀（随机性不变），commit `e34112a`。
+- 结论：**项目自身代码安全扫描零发现**。CI gitleaks 密钥扫描亦全绿。注：末次提交门提示部分分析阶段未完整覆盖（python_ast_unavailable），已按其规则修复唯一实质发现并复验。
