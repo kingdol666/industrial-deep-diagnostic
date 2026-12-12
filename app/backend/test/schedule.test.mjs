@@ -105,6 +105,7 @@ describe('due claim and execution', () => {
     let seen = null;
     let triggered = null;
     const result = await tickSchedules(now, {
+      lineId,
       pull: async (input) => {
         seen = input;
         return { data_path: 'data/ingest-sched/run.csv' };
@@ -134,6 +135,7 @@ describe('due claim and execution', () => {
     const now = new Date(Date.now() + 1000).toISOString();
     let created = false;
     const result = await tickSchedules(now, {
+      lineId,
       pull: async () => { throw new Error('upstream 503'); },
       createRun: () => { created = true; return { runId: 'never' }; },
       trigger: () => {},
@@ -150,6 +152,7 @@ describe('due claim and execution', () => {
     setScheduleEnabled(actor(alice, 'alice'), scheduleId, false);
     const calls = [];
     await tickSchedules(new Date(Date.now() + 3600_000).toISOString(), {
+      lineId,
       pull: async () => { calls.push('pull'); return { data_path: 'x' }; },
       createRun: () => { calls.push('create'); return { runId: 'x' }; },
       trigger: () => { calls.push('trigger'); },
