@@ -668,6 +668,29 @@ export const MIGRATIONS = [
       `);
     },
   },
+  {
+    // Incremental pull watermarks (watchdog plan PR1): per (source, line), the
+    // max timestamp of the last SUCCESSFULLY staged window. A failed pull never
+    // advances it. Numbering note: the watchdog plan draft labelled this v15,
+    // but PR1 ships first, so the table claims v14 and later watchdog tables
+    // shift up accordingly (append-only discipline — never renumber shipped).
+    version: 14,
+    name: 'source-watermarks',
+    detect: (db) => tableExists(db, 'source_watermarks'),
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS source_watermarks (
+          id INTEGER PRIMARY KEY,
+          source_id TEXT NOT NULL,
+          line_id TEXT NOT NULL,
+          last_ts TEXT,
+          last_sha256 TEXT,
+          updated_at TEXT,
+          UNIQUE(source_id, line_id)
+        );
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);

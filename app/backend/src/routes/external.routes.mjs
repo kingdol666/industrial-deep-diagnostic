@@ -97,6 +97,11 @@ router.post('/v1/data/pull', dataPullRateLimit, async (req, res) => {
       sourceId: body.sourceId ?? body.source_id,
       params: body.params,
       filename: body.filename,
+      // Incremental mode (watchdog PR1): pull only rows newer than the line's
+      // watermark. The watermark key needs a line — explicit or the source's
+      // configured default_line_id; neither → 400 DATA_SOURCE_LINE_REQUIRED.
+      incremental: body.incremental === true || body.incremental === 'true',
+      lineId: body.lineId ?? body.line_id ?? null,
     });
     res.status(201).json({ success: true, data });
   } catch (err) {
