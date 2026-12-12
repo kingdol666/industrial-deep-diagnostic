@@ -1692,6 +1692,15 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               } catch (e) {
                 logger.warn(`Dispatch evaluation failed for ${runId}: ${e.message}`, { context: 'Dispatch', runId });
               }
+              // Dispatch execution (PR7): pending decisions from this run, plus
+              // completion bookkeeping for runs that WERE dispatched.
+              try {
+                const { executePendingForRun, handleDispatchRunCompletion } = await import('./dispatch-executor.service.mjs');
+                await executePendingForRun(runId);
+                handleDispatchRunCompletion(runId);
+              } catch (e) {
+                logger.warn(`Dispatch execution failed for ${runId}: ${e.message}`, { context: 'Dispatch', runId });
+              }
             }
           } else {
             questionSessions.delete(runId);

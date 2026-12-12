@@ -12,6 +12,7 @@ import {
 } from '../services/watch-policy.service.mjs';
 import { listWatchSession, getWatchSessionDigest, compactWatchSession } from '../services/watch-session.service.mjs';
 import { listIncidents, getIncident, closeIncident } from '../services/dispatch.service.mjs';
+import { replayIncidentDispatch } from '../services/dispatch-executor.service.mjs';
 import logger from '../utils/logger.mjs';
 
 const router = Router();
@@ -52,5 +53,6 @@ router.get('/lines/:lineId/watch/incidents', wrap((req) => ({ items: listInciden
 }) })));
 router.get('/incidents/:id', wrap((req) => getIncident(req.user, req.params.id)));
 router.post('/incidents/:id/close', wrap((req) => closeIncident(req.user, req.params.id, { comment: req.body?.comment ?? null })));
+router.post('/incidents/:id/dispatch-now', wrap((req) => replayIncidentDispatch(req.user, req.params.id)));
 
 export default router;
