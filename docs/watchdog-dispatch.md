@@ -102,3 +102,17 @@ WebSocket/SSE 事件：`incident_update`、`dispatch_update`、`watch_cycle`、`
 | T5 会话回放 | compaction 快照可重建当时上下文；digest 确定性 | 同上 |
 
 测试入口：`cd app/backend && node --test test/watchdog-e2e.test.mjs`；全量：`npm test`。
+
+## 9. 生产就绪评估（2026-12-12 真实模型轮后）
+
+**已验证可生产**：计时触发、增量拉数与重复窗跳过、任务描述/摘要注入、值班会话与确定性压缩（可回放）、确定性路由与护栏（R6 人工经验抑制实测生效）、事故生命周期（open→analyzing→advised/auto_resolved/reopen/close）、派单执行/上限/重放、失败闭环（decision failed + incident 回 open）、线隔离与权限、通知 HMAC（单测+测试发送）。
+
+**上线前建议（按优先级）**：
+1. **路由噪音**：单窗 23 事故（NELSON 按参数×方向）。加 `min_severity_for_incident`（默认 high）与 NELSON 签名聚类。
+2. **派单预算分级**：`diagnosis.dispatch_timeout_minutes` 现为全局 60；建议 quick-screen 15 / deep-diagnosis 90。
+3. **skipped 决策补跑**：执行上限释放后自动重放（当前需人工 `dispatch-now`）。
+4. **WS 实时推送**：事件总线已产出 `incident_update/dispatch_update/watch_cycle/watch_health/watch_session_entry`；ws-server 尚未广播、前端为拉取刷新。
+5. **MCP 审计块**：OMP 原生 `eval` 路径的 `tool.mcp__idd_*` 调用未归一化为 canonical tool_use（功能正常，审计块缺失）。
+6. **多租户**：`.claude/skills` 对 run 进程只读；`watch_max_active_dispatches` 目前全局，建议按线配额。
+
+**环境事实**：provider 3h/$30 预算会周期性耗尽（实机遇到 422）；耗尽期间的 watch 轮会 fail-close（schedule 对账 + 3 连败 auto-pause），预算恢复后 `enable` 或 `dispatch-now` 即可继续。

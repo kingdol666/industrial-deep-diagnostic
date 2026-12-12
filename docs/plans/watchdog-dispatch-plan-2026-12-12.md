@@ -443,3 +443,31 @@ AC：AC12.1 五剧本全绿；AC12.2 真实模型轮产物齐套且会话两 ent
 
 **环境限制（如实记录）**：PR12 的“真实模型轮”未在本次执行（provider 预算/时间窗口），合成链路已覆盖同一代码路径；
 真实模型只需把 `createRun` 换成真实诊断入口即可复跑（剧本见 `test/watchdog-e2e.test.mjs`）。
+
+## 16. 真实模型轮实机结果（2026-12-12 配额恢复后）
+
+环境：`omp` + `ustc/qwen-flash`，真实公网 gist 源（经代理），调度器 15s tick，派单超时 60min。
+
+| 环节 | 实测 |
+|---|---|
+| 计时触发 | 启用后 ~7s 由 ticker 触发（`Watch fired → run fb7fd3c3`, window 2026-12-02 00:00–03:59, 240 行） |
+| 增量拉数 | 真实产物 `acc_line_a-20261202T000000000_20261202T035900000.csv` + manifest/report_context；文件名含窗口区间 |
+| 每轮前压缩 | 压缩 entry `#1–#12 → digest 12 条`；派单/快筛 prompt 内实测注入 `[值班会话摘要 v1]`（含进行中 incident、派单统计、最近动态） |
+| 任务描述 | prompt 首段 = 渲染后的任务描述（真实产线名/窗口/行数）+ 无 Ask 纪律 + skill 路径 |
+| 快筛产出 | run completed（12.5 min）：`sentinel/alert.json` 50 条（30 high/20 warn）、quick_screen HTML、report.md |
+| 记忆工具 | 模型经 OMP eval 调用 `tool.mcp__idd_memory_memory_search / memory_get / memory_propose`（共 6 次）；2 条提案入库待审（HITL） |
+| 路由决策 | 23 个签名事故；17 条决策：3 dispatched（deep-diagnosis）、8 quick-screen skipped（执行上限）、3 quick-screen suppressed、9 none 抑制；**R6 用人工确认经验抑制 5 条** |
+| 自动派单 | 2 条 deep-diagnosis run 自动创建/启动（incident_context 经 prompt 内联，见 #36）；28 分钟内因 30min 超时失败 → 修复为可配置 60min（#37） |
+| 失败生命周期 | 修复后（#37）：失败 → decision failed + incident open（可重放）；实测人工重放 `dispatch-now` 成功启动 |
+| 同场景重放缺陷 | 修复（#38）：`data/ontology_store/**` 被误当用户输入拒绝 → 同场景再跑必失败；已放行系统本体产物 |
+| 重复窗护栏 | 真实 `run-now` → `skipped / duplicate_window`，不创建 run、不推进预算 |
+| 生命周期 | 既有事故按 3 清窗 auto_resolved 实测发生；新事故 open/analyzing 正确流转 |
+
+**本轮实机抓出并修复的生产级缺陷**：#36（incident_context 无法在运行前落盘 → 改为 prompt 内联）、#37（派单失败生命周期悬挂 + 30min 超时过短）、#38（本体存储路径授权误杀 + start-time 失败无记账）。全部含回归测试与 CI 门禁。
+
+**遗留改进（非阻塞）**：
+1. 路由噪音：单窗 50 告警 → 23 事故（NELSON 按参数×方向×组各成签名）。建议策略项 `min_severity_for_incident`（默认 high）与签名聚类（NELSON 忽略 direction）。
+2. 执行上限触发的 8 条 quick-screen 决策为 `skipped` 终态，需人工 `dispatch-now` 重放；建议上限释放后自动补跑。deep-diagnosis 在 qwen-flash 上 60min 仍未完成（omp_timeout）→ 建议 90–120min 或更快模型。
+3. OMP `eval` 路径的 MCP 调用未归一化为 canonical tool_use（功能正常、审计块缺失）；建议 block adapter 识别 `tool.mcp__idd_*`。
+4. WS 实时推送未接线：事件总线已产出，前端为拉取刷新；建议 ws-server 广播 + 前端订阅。
+5. 派单超时为全局配置；建议按 intent 分级（deep-diagnosis 90m / quick-screen 15m）。
