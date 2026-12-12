@@ -95,6 +95,27 @@ test('catalog names every tool, its arguments and the unavailable-tool rule', ()
   assert.match(text, /not available in this run/i);
 });
 
+// #40 guard (2026-12-12 live round): on OMP the catalog must teach the shell
+// invocation channel explicitly — a model misread "call directly by name" as
+// an in-eval Python function (NameError) and honestly recorded the tools as
+// unavailable. claude (native SDK tools) must keep the plain invocation line.
+test('omp catalog mandates the shell command form; claude keeps the plain form', () => {
+  const registry = createToolRegistry([
+    createOntologyModule({}),
+    createKnowledgeModule({ search: () => ({}), get: () => ({}) }),
+  ]);
+  const omp = registry.catalog({ sceneKey: 'demo', run: { harness: 'omp' } });
+  assert.match(omp, /ONE shell command/);
+  assert.match(omp, /mcp__idd_memory_memory_search -j/);
+  assert.match(omp, /NOT Python\/JS functions/);
+  assert.match(omp, /NameError/);
+  const claude = registry.catalog({ sceneKey: 'demo', run: { harness: 'claude' } });
+  assert.doesNotMatch(claude, /shell command/);
+  assert.match(claude, /Call a tool directly by name/);
+  const plain = registry.catalog({ sceneKey: 'demo' });
+  assert.doesNotMatch(plain, /shell command/);
+});
+
 test('developer modules load from a directory and skip private/broken files', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'idd-tool-modules-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
