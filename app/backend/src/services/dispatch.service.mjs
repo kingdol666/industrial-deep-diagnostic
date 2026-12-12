@@ -391,6 +391,7 @@ export function buildIncidentContext(incidentId) {
     .map((r) => ({ run_id: r.run_id, status: r.status, analysis_intent: r.analysis_intent, error: r.error_message ?? null }));
   return {
     contract_version: 'incident-context/1.0',
+    protocol: 'D',
     incident: incidentView(incident),
     decisions,
     related_runs: relatedRuns,

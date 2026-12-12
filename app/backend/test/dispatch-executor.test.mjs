@@ -30,7 +30,7 @@ const MULTI_HIGH = {
 
 function setup(t) {
   config.integrations = { data_sources: {} };
-  config.diagnosis.watch_max_active_dispatches = 2;
+  config.diagnosis.watch_max_active_dispatches = 10; // test isolation: real dispatch runs may occupy the shared cap
   t.after(() => {
     db.prepare('DELETE FROM dispatch_decisions WHERE line_id = ?').run(LINE);
     db.prepare('DELETE FROM incidents WHERE line_id = ?').run(LINE);
@@ -118,6 +118,8 @@ test('pending decision executes: bound to the line, context snapshot written, in
   assert.equal(created.analysisIntent, 'deep-diagnosis');
   assert.equal(created.ownerUserId.id, user.id);
   assert.ok(created.userQuestion.includes(incidentId));
+  assert.ok(created.userQuestion.includes('incident-context/1.0'), 'authoritative context embedded inline');
+  assert.ok(created.userQuestion.includes('原样'), 'agent instructed to persist it verbatim');
   assert.equal(triggered.length, 1);
 
   const detail = getIncident(user, incidentId);

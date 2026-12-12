@@ -16,7 +16,7 @@ test('skill contract: protocols W/D, no-ask discipline, output contract', () => 
   assert.match(md, /^---\nname: industrial-watch-dispatch\n/m);
   for (const marker of [
     'Protocol W', 'Protocol D', 'No Ask', 'AskUserQuestion',
-    'memory_search', 'memory_propose', 'incident_context.json',
+    'memory_search', 'memory_propose', 'incident_context.json', 'verbatim',
     'watch-conclusion/1.0', 'needs_more_data',
   ]) {
     assert.ok(md.includes(marker), `SKILL.md mentions ${marker}`);

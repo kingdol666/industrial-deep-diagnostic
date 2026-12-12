@@ -56,7 +56,7 @@ function dispatchSceneName(lineId, intent) {
 }
 
 /** The prompt a dispatched run receives: incident facts, not a fresh hunt. */
-export function buildDispatchQuestion({ incident, decision, watchRun }) {
+export function buildDispatchQuestion({ incident, decision, watchRun, context = null }) {
   const lines = [];
   lines.push('【派单复诊任务】请针对下列事故（incident）做定向分析，不要重复与事故无关的全量排查。');
   lines.push(`- 事故：${incident.incident_id}（${incident.title}，严重度 ${incident.severity_peak}）`);
@@ -64,8 +64,19 @@ export function buildDispatchQuestion({ incident, decision, watchRun }) {
   lines.push(`- 派单理由：${decision.reason}`);
   lines.push(`- 路由意图：${decision.intent}（规则轨迹见 incident_context.json）`);
   if (watchRun?.data_path) lines.push(`- 数据窗口：${watchRun.data_path}（与告警同一窗口）`);
-  lines.push('- 必读：运行目录 00_input/context/incident_context.json（签名、历史决策、关联 run）');
   lines.push('- 协议：按 .claude/skills/industrial-watch-dispatch/SKILL.md 协议 D 执行（定向复诊，不重跑无关分析）');
+  if (context) {
+    // The backend cannot know the run directory before the agent creates it,
+    // so the authoritative context travels INLINE. The agent must persist this
+    // exact JSON to 00_input/context/incident_context.json verbatim before
+    // analysis — never re-author or "improve" it.
+    lines.push('- 权威事故上下文（incident-context/1.0）如下；开始分析前请把该 JSON **原样**写入运行目录 00_input/context/incident_context.json（不要改写字段或数值）：');
+    lines.push('```json');
+    lines.push(JSON.stringify(context, null, 2));
+    lines.push('```');
+  } else {
+    lines.push('- 必读：运行目录 00_input/context/incident_context.json（签名、历史决策、关联 run）');
+  }
   lines.push('- 报告需逐条回应：①事故是否复现；②与既往经验一致/矛盾；③可执行处方或“需更多数据”。');
   return `${lines.join('\n')}\n\n${WATCH_NO_ASK_DISCIPLINE}`;
 }
@@ -159,7 +170,8 @@ export async function executeDecision(decisionId, deps = {}) {
   const createRun = deps.createRun || createDiagnosisRun;
   const trigger = deps.trigger || triggerDiagnosis;
   try {
-    const question = buildDispatchQuestion({ incident: incidentView(incident), decision: decisionView(decision), watchRun });
+    const context = buildIncidentContext(decision.incident_id);
+    const question = buildDispatchQuestion({ incident: incidentView(incident), decision: decisionView(decision), watchRun, context });
     const knowledgePolicy = watchRun?.knowledge_policy_json
       ? JSON.parse(watchRun.knowledge_policy_json)
       : { mode: 'on_demand', own_line: true, references: [] };
@@ -177,7 +189,6 @@ export async function executeDecision(decisionId, deps = {}) {
       userId: incidentOwnerId(decision.line_id),
       ownerUserId: incidentOwnerUser(decision.line_id),
     });
-    const context = buildIncidentContext(decision.incident_id);
     writeIncidentContextForRun(created.runId, context);
     S().markDispatched.run(created.runId, nowIso(), decision.decision_id);
     markIncidentAnalyzing(decision.incident_id, created.runId);

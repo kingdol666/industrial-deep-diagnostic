@@ -51,8 +51,11 @@ Everything substantive is executed by existing owners:
 
 ## Protocol D — dispatched re-diagnosis
 
-1. **Read the incident context first**: `00_input/context/incident_context.json`
-   (signature, first/last seen, windows detected, prior decisions, related runs).
+1. **Read the incident context first.** The task question embeds the
+   authoritative `incident-context/1.0` JSON (when present): persist it
+   **verbatim** to `00_input/context/incident_context.json` before analysing —
+   never rewrite fields or numbers. If only the file exists (no inline block),
+   read it as-is.
 2. **Answer explicitly**, in the report, all three:
    1. Is the incident reproduced in this window? (with numbers)
    2. Does this agree with or contradict prior confirmed experience?
