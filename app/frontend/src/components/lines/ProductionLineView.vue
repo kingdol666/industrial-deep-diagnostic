@@ -132,6 +132,7 @@
         </template>
       </section>
       <KnowledgeReferencePicker :revision="catalogRevision" :copy-target-line-id="lineId" @copied="onCopied" />
+      <WatchPanel v-if="lineId" :line-id="lineId" :can-manage="canManage" />
     </div>
   </div>
 </template>
@@ -141,6 +142,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '../../api/index.js';
 import KnowledgeReferencePicker from './KnowledgeReferencePicker.vue';
+import WatchPanel from '../watch/WatchPanel.vue';
 
 const props = defineProps({ userId: [Number, String], initialLineId: String, versions: { type: Array, default: () => [] } });
 const emit = defineEmits(['prepare-run', 'update:versions']);
