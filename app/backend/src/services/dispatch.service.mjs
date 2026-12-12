@@ -43,6 +43,13 @@ function S() {
     decisionsForIncidentSince: db.prepare(`SELECT * FROM dispatch_decisions
       WHERE incident_id = ? AND created_at >= ? AND status IN ('pending','dispatching','dispatched')`),
     decisionByKey: db.prepare('SELECT * FROM dispatch_decisions WHERE idempotency_key = ?'),
+    activeIncidents: db.prepare(`SELECT * FROM incidents WHERE line_id = ?
+      AND status IN ('open','analyzing','advised') ORDER BY last_seen_at DESC`),
+    setStatus: db.prepare('UPDATE incidents SET status=?, updated_at=? WHERE incident_id=?'),
+    setStatusResolved: db.prepare(`UPDATE incidents SET status=?, resolved_by=?, windows_clear=?, updated_at=? WHERE incident_id=?`),
+    bumpClear: db.prepare('UPDATE incidents SET windows_clear=windows_clear+1, updated_at=? WHERE incident_id=?'),
+    decisionsByIncident: db.prepare('SELECT * FROM dispatch_decisions WHERE incident_id = ? ORDER BY created_at ASC'),
+    dispatchRun: db.prepare('SELECT run_id, line_id, status, analysis_intent, report_path, workspace_path, error_message FROM diagnostic_runs WHERE run_id = ?'),
     insertDecision: db.prepare(`INSERT INTO dispatch_decisions
       (decision_id, incident_id, run_id, line_id, intent, harness, status, reason,
        match_trace_json, window_end, idempotency_key, created_at, updated_at)
@@ -109,7 +116,9 @@ function upsertIncident(run, signature, group) {
   const last = S().lastIncident.get(run.line_id, signature);
   if (last && !ACTIVE_INCIDENT.includes(last.status)) {
     S().reopenIncident.run(now, now, last.incident_id);
-    return { incident: S().incidentById.get(last.incident_id), action: 'reopened' };
+    const reopened = S().incidentById.get(last.incident_id);
+    logIncidentEvent(reopened, 'reopened', { reason: '同签名再次检出' });
+    return { incident: reopened, action: 'reopened' };
   }
   const incidentId = `INC-${now.slice(0, 10).replace(/-/g, '')}-${randomUUID().slice(0, 4)}`;
   S().insertIncident.run({
@@ -126,7 +135,9 @@ function upsertIncident(run, signature, group) {
     }),
     now,
   });
-  return { incident: S().incidentById.get(incidentId), action: 'created' };
+  const createdIncident = S().incidentById.get(incidentId);
+  logIncidentEvent(createdIncident, 'open', { reason: '首次检出' });
+  return { incident: createdIncident, action: 'created' };
 }
 
 function recordDecision({ run, incident, intent, harness, status, reason, trace, windowEnd }) {
@@ -277,8 +288,114 @@ export async function evaluateDispatchForRun(runId, options = {}) {
       }
     }
   }
+  // Clean windows: resolve active incidents whose signature was absent this
+  // window (idempotent per run - the run guard above runs once).
+  accountCleanWindow(run, new Set(groups.keys()), policyRow, at);
   logger.info(`Dispatch evaluated: run=${run.run_id} incidents=${report.incidents.length} decisions=${report.decisions.length}`, { context: 'Dispatch' });
   return report;
+}
+
+// ── Incident lifecycle (watchdog plan PR6) ─────────────────────────────────
+// open -> analyzing (a dispatched run started) -> advised (advisory artifacts
+// landed) -> auto_resolved (N consecutive clean windows) / closed (human).
+// Every transition appends an incident entry to the watch session - the state
+// machine is replayable from the log alone.
+
+function logIncidentEvent(incident, status, extra = {}) {
+  try {
+    appendEntry({
+      lineId: incident.line_id,
+      kind: 'incident',
+      title: `${incident.incident_id} -> ${status}`,
+      refs: { incident_id: incident.incident_id, ...(extra.run_id ? { run_id: extra.run_id } : {}) },
+      content: { incident_id: incident.incident_id, status, title: incident.title, ...extra },
+      text: `事故 ${incident.incident_id}（${incident.title}）-> ${status}${extra.reason ? `：${extra.reason}` : ''}`,
+    });
+  } catch (err) {
+    logger.warn(`Watch session incident entry failed for ${incident.incident_id}: ${err.message}`, { context: 'Dispatch' });
+  }
+  publishServerEvent('incident_update', {
+    line_id: incident.line_id, incident_id: incident.incident_id,
+    status, title: incident.title, ...(extra.run_id ? { run_id: extra.run_id } : {}),
+  });
+}
+
+/** A dispatched run started working on this incident. */
+export function markIncidentAnalyzing(incidentId, runId = null) {
+  const incident = S().incidentById.get(String(incidentId || ''));
+  if (!incident) return null;
+  if (!['open', 'analyzing', 'advised'].includes(incident.status)) return null;
+  if (incident.status === 'open') {
+    S().setStatus.run('analyzing', nowIso(), incident.incident_id);
+    logIncidentEvent(incident, 'analyzing', runId ? { run_id: runId } : {});
+    return S().incidentById.get(incident.incident_id);
+  }
+  return incident;
+}
+
+/** The dispatched run produced advisory artifacts - the incident is advised. */
+export function markIncidentAdvised(incidentId, { runId = null, advisoryTitle = null } = {}) {
+  const incident = S().incidentById.get(String(incidentId || ''));
+  if (!incident) return null;
+  if (incident.status === 'advised') return incident; // idempotent
+  if (!['analyzing', 'open'].includes(incident.status)) return null;
+  S().setStatus.run('advised', nowIso(), incident.incident_id);
+  logIncidentEvent(incident, 'advised', {
+    ...(runId ? { run_id: runId } : {}),
+    ...(advisoryTitle ? { advisory: { title: String(advisoryTitle).slice(0, 120) } } : {}),
+  });
+  return S().incidentById.get(incident.incident_id);
+}
+
+/** Human close (line manage). Idempotent for already-closed incidents. */
+export function closeIncident(actor, incidentId, { comment = null } = {}) {
+  if (!actor?.id) fail(401, 'AUTH_REQUIRED', '请先登录');
+  const incident = S().incidentById.get(String(incidentId || ''));
+  if (!incident) fail(404, 'INCIDENT_NOT_FOUND', '事故不存在');
+  requireLineAction(actor, incident.line_id, 'manage');
+  if (incident.status === 'closed') return incidentView(incident);
+  S().setStatusResolved.run('closed', `user:${actor.id}`, incident.windows_clear, nowIso(), incident.incident_id);
+  logIncidentEvent(incident, 'closed', { reason: comment ?? '人工关闭' });
+  return incidentView(S().incidentById.get(incident.incident_id));
+}
+
+/**
+ * Clean-window accounting: every ACTIVE incident whose signature did not appear
+ * in the evaluated window gains one clear window; at `autoResolveWindows` it
+ * resolves automatically (`resolved_by='auto'`).
+ */
+function accountCleanWindow(run, seenSignatures, policyRow, at) {
+  const threshold = Number(policyRow?.auto_resolve_windows) || 3;
+  for (const incident of S().activeIncidents.all(run.line_id)) {
+    if (seenSignatures.has(incident.signature)) continue;
+    const clear = incident.windows_clear + 1;
+    if (clear >= threshold) {
+      S().setStatusResolved.run('auto_resolved', 'auto', clear, nowIso(at), incident.incident_id);
+      logIncidentEvent(incident, 'auto_resolved', {
+        reason: `连续 ${clear} 窗无同签名告警`,
+      });
+    } else {
+      S().bumpClear.run(nowIso(at), incident.incident_id);
+    }
+  }
+}
+
+/** Context bundle handed to a dispatched run (PR7 writes it next to the run). */
+export function buildIncidentContext(incidentId) {
+  const incident = S().incidentById.get(String(incidentId || ''));
+  if (!incident) return null;
+  const decisions = S().decisionsByIncident.all(incident.incident_id).map(decisionView);
+  const relatedRuns = decisions
+    .map((d) => (d.dispatched_run_id ? S().dispatchRun.get(d.dispatched_run_id) : null))
+    .filter(Boolean)
+    .map((r) => ({ run_id: r.run_id, status: r.status, analysis_intent: r.analysis_intent, error: r.error_message ?? null }));
+  return {
+    contract_version: 'incident-context/1.0',
+    incident: incidentView(incident),
+    decisions,
+    related_runs: relatedRuns,
+    generated_at: nowIso(),
+  };
 }
 
 // ── Read APIs (used by incident endpoints in PR6) ──────────────────────────
@@ -298,7 +415,11 @@ export function getIncident(actor, incidentId) {
   if (!row) fail(404, 'INCIDENT_NOT_FOUND', '事故不存在');
   requireLineAction(actor, row.line_id, 'read');
   const decisions = db.prepare('SELECT * FROM dispatch_decisions WHERE incident_id = ? ORDER BY created_at ASC').all(row.incident_id);
-  return { ...incidentView(row), decisions: decisions.map(decisionView) };
+  return {
+    ...incidentView(row),
+    decisions: decisions.map(decisionView),
+    context: buildIncidentContext(row.incident_id),
+  };
 }
 
 export function incidentView(row) {
