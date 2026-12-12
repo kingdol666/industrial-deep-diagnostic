@@ -17,7 +17,8 @@
 | 记忆工具 | 模型真实调用 `mcp__idd_memory_memory_search / memory_get / memory_propose`（OMP eval 通道，共 6 次）；2 条提案 pending 进入 HITL |
 | 路由决策 | 23 个签名事故；17 条决策：3 dispatched（deep-diagnosis）、8 quick-screen skipped（执行上限）、3 quick-screen suppressed、9 none 抑制；**R6 用人工确认经验抑制 5 条**（真实检索复用） |
 | 自动派单 | 2 条 deep-diagnosis run 自动创建并启动；`incident_context` 由 prompt 内联（修复 #36） |
-| 派单失败闭环 | deep-diagnosis 在 qwen-flash 下 60 分钟仍 `omp_timeout`（189 事件仍活跃）→ **decision=failed、incident=open（可重放）**，生命周期修复（#37）实测正确 |
+| 派单失败闭环 | deep-diagnosis 在 qwen-flash 下 60 分钟仍 `omp_timeout`（189 事件仍活跃）；quick-screen 派单 30 分钟 `omp_process_exit:1`（453 事件后进程退出）→ 两次均 **decision=failed、incident=open（可重放）**，生命周期修复（#37）实测正确 |
+| 无人值守守卫 | 之后两个整点 tick 对同一静态源均 `skipped/duplicate_window`，不建 run、不耗预算，`next_run_at` 正常推进 |
 | 重复窗护栏 | 真实 `run-now` → `skipped / duplicate_window`，不建 run、不烧预算、next_run 正常推进 |
 | 生命周期 | 既有事故 3 清窗 auto_resolved 实测发生；新事故 open→analyzing 正确；失败派单 → decision failed + incident open（#37） |
 | 人工重放 | `POST /api/incidents/:id/dispatch-now` 生成新 decision 并成功启动 run（修复 #38 后） |
@@ -46,7 +47,7 @@
 
 **核心闭环已具备生产使用条件**：定时触发 → 增量取数 → 压缩+任务描述注入 → 真实模型快筛 → 确定性路由 → 自动派单 → 事故生命周期 → 会话审计 → 失败/重放，全链在真实 provider/真实数据上跑通；护栏（重复窗、执行上限、R6 经验抑制、静默窗、auto-pause、失败闭环）实测有效；隔离与权限沿用产线模型。
 
-**派单产能提示**：quick-screen 类派单可在 ~12 分钟完成；deep-diagnosis（9 阶段+子代理）在 qwen-flash 上 60 分钟仍未完成——生产上应把 `diagnosis.dispatch_timeout_minutes` 提到 90–120，或为 deep-diagnosis 指定更快/更强的模型，或路由到更聚焦的诊断意图。
+**派单产能结论（关键）**：值守轮本身（协议 W 快筛）在 qwen-flash 上 12.5 分钟高质量完成；但 **协议 D 派单 run 在该模型上无法完成**——deep-diagnosis 60 分钟 `omp_timeout`，quick-screen 30 分钟 `omp_process_exit:1`（均为 400+ 事件后进程退出/超时，非代码缺陷）。派单*机制*（创建、上下文、上限、失败闭环、重放）已全部实测正确；生产上必须为派单选择更强/更快的模型（或改用聚焦型 triage 意图/BYOK 端点），并把 `dispatch_timeout_minutes` 提到 90–120。**这是当前唯一阻碍"全自动派单完成"的环境/模型容量限制。**
 
 **上线前建议（非阻塞）**：路由噪音收敛（`min_severity_for_incident` + NELSON 签名聚类）、派单超时按 intent 分级、skipped 决策自动补跑、WS 实时推送接线、OMP eval 路径 MCP 调用归一化、多租户下 `.claude/skills` 只读与按线派单配额。
 

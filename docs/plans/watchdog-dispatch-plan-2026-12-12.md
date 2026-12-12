@@ -467,7 +467,7 @@ AC：AC12.1 五剧本全绿；AC12.2 真实模型轮产物齐套且会话两 ent
 
 **遗留改进（非阻塞）**：
 1. 路由噪音：单窗 50 告警 → 23 事故（NELSON 按参数×方向×组各成签名）。建议策略项 `min_severity_for_incident`（默认 high）与签名聚类（NELSON 忽略 direction）。
-2. 执行上限触发的 8 条 quick-screen 决策为 `skipped` 终态，需人工 `dispatch-now` 重放；建议上限释放后自动补跑。deep-diagnosis 在 qwen-flash 上 60min 仍未完成（omp_timeout）→ 建议 90–120min 或更快模型。
+2. 执行上限触发的 8 条 quick-screen 决策为 `skipped` 终态，需人工 `dispatch-now` 重放；建议上限释放后自动补跑。deep-diagnosis 在 qwen-flash 上 60min 仍未完成（omp_timeout）、quick-screen 派单 30min `omp_process_exit:1` → 派单需更强/更快模型 + 90–120min 预算（机制本身已实测正确）。
 3. OMP `eval` 路径的 MCP 调用未归一化为 canonical tool_use（功能正常、审计块缺失）；建议 block adapter 识别 `tool.mcp__idd_*`。
 4. WS 实时推送未接线：事件总线已产出，前端为拉取刷新；建议 ws-server 广播 + 前端订阅。
 5. 派单超时为全局配置；建议按 intent 分级（deep-diagnosis 90m / quick-screen 15m）。
