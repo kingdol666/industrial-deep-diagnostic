@@ -133,6 +133,10 @@ diagnosis:
   # Per-line online schedules: worker tick. Due rows are claimed with a DB
   # lease; 0 disables the worker (schedules remain callable via run-now).
   schedule_tick_ms: 15000
+  # Watchdog dispatch executor: max concurrently active DISPATCHED runs
+  # (scene_name dispatch_*). Capped decisions become `skipped` and can be
+  # replayed via POST /api/incidents/:id/dispatch-now. 0 pauses dispatch.
+  watch_max_active_dispatches: 2
 
 # --- Data Paths (relative to project root) ---
 data:
