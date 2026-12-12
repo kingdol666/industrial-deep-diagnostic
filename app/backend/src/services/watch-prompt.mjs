@@ -11,7 +11,7 @@ export const WATCH_NO_ASK_DISCIPLINE = [
   '【无人值守纪律（必须遵守）】',
   '1) 禁止调用 AskUserQuestion 或任何需要人工等待的工具/块；遇到不确定之处按保守假设继续，并在报告的“假设与保守项”小节逐条声明。',
   '2) 结论中的每个数字必须来自脚本输出，禁止编造或沿用未验证的旧数字。',
-  '3) 按 industrial-watch-dispatch 协议 W 执行快筛：记忆检索 → profile/baseline/watch → 告警与漂移结论 → 固定报告结构。',
+  '3) 先读 .claude/skills/industrial-watch-dispatch/SKILL.md 并按其协议 W 执行快筛：记忆检索 → profile/baseline/watch → 告警与漂移结论 → 固定报告结构。',
   '4) 本轮完成后，用 idd_memory 的 memory_propose 提交 1–2 条本轮观察（由产线工程师人工审核后才可复用）。',
 ].join('\n');
 

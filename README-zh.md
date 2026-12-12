@@ -170,7 +170,7 @@
 
 ### 🧠 排除法诊断引擎
 - **9 步全自动管线** —— 从原始数据到中文报告零干预
-- **26 个标准化技能 × 17 个专职智能体** 协同作业
+- **27 个标准化技能 × 17 个专职智能体** 协同作业
 - **六种分析意图** —— 深度诊断、稳定性报告、快速筛检、DOE、经验挖掘、寻优战役；每种都执行自己的 skill 协议，结论/评分来自工件
 - **竞争假设协议** —— 先建假设、再评估判别力、后排除
 - **9 道质量门（CP-1 ~ CP-9）** 逐级强制校验，不通过则阻塞或回滚
@@ -625,7 +625,7 @@ RNG seed、均匀抽样值与命中索引，抽签既可验证又可精确复现
 
 ## 🧩 技能与智能体
 
-### 26 个标准化技能
+### 27 个标准化技能
 
 `.claude/skills/<name>/` 是**唯一技能源**（OMP 经 `claude` provider 以优先级 80 发现，同时服务原生 Claude Code 发现机制），`scripts/` `schemas/` `references/` `resources/` `templates/` 全部内聚于此。
 
@@ -658,6 +658,7 @@ RNG seed、均匀抽样值与命中索引，抽签既可验证又可精确复现
 | `rag-knowledge-builder` | — | 领域知识图谱 | — |
 | `diagnostic-html-visualizer` | — | HTML 设计系统 | — |
 | `industrial-improvement-advisor` | improvement-advisor | 三级 A/B/C 改善建议 + 处方 + 中文 HTML（三重门证据，绝不派参） | — |
+| `industrial-watch-dispatch` | — | 值守薄契约：协议 W（无人值守快筛）+ 协议 D（派单复诊），禁 Ask；路由由后端确定性规则负责 | — |
 | `industrial-hetero-preprocessor` | — | E-1H 异构数据预处理阶段 | — |
 | `darwin-skill` | — | 技能适应度演化评估 | — |
 
@@ -944,7 +945,7 @@ industrial-deep-diagnostic/
 │           ├── i18n/              # 中英双语
 │           └── stores/            # 状态管理
 │
-├── .claude/skills/                # 26 个技能实现（唯一技能源）
+├── .claude/skills/                # 27 个技能实现（唯一技能源）
 │   ├── industrial-analysis-auto/  # 全自动编排器
 │   ├── industrial-data-processor/ # 统计分析
 │   ├── industrial-diagnostician/  # 竞争假设诊断

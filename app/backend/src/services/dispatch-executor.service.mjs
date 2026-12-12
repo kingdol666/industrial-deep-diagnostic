@@ -65,6 +65,7 @@ export function buildDispatchQuestion({ incident, decision, watchRun }) {
   lines.push(`- 路由意图：${decision.intent}（规则轨迹见 incident_context.json）`);
   if (watchRun?.data_path) lines.push(`- 数据窗口：${watchRun.data_path}（与告警同一窗口）`);
   lines.push('- 必读：运行目录 00_input/context/incident_context.json（签名、历史决策、关联 run）');
+  lines.push('- 协议：按 .claude/skills/industrial-watch-dispatch/SKILL.md 协议 D 执行（定向复诊，不重跑无关分析）');
   lines.push('- 报告需逐条回应：①事故是否复现；②与既往经验一致/矛盾；③可执行处方或“需更多数据”。');
   return `${lines.join('\n')}\n\n${WATCH_NO_ASK_DISCIPLINE}`;
 }
