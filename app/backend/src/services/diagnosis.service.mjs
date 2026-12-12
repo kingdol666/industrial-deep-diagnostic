@@ -1850,6 +1850,27 @@ async function executeDiagnosis(runId, run, isRetry = false) {
     // engine so a dead query cannot keep per-engine registries alive.
     closeAllEngines(runId);
     setTimeout(() => closeRun(runId), engConfig.close_run_delay_seconds * 1000);
+    // Start-time / stream-crash failures must close the watchdog bookkeeping
+    // too: schedule row reconcile + dispatch decision/incident lifecycle +
+    // session cycle entry. Best-effort (I6).
+    try {
+      const { reconcileRunOutcome } = await import('./schedule.service.mjs');
+      reconcileRunOutcome(runId, { status: 'failed', error: tagged.text });
+    } catch (e) {
+      logger.warn(`Schedule reconcile failed for ${runId}: ${e.message}`, { context: 'Scheduler', runId });
+    }
+    try {
+      const { handleDispatchRunCompletion } = await import('./dispatch-executor.service.mjs');
+      await handleDispatchRunCompletion(runId);
+    } catch (e) {
+      logger.warn(`Dispatch failure bookkeeping failed for ${runId}: ${e.message}`, { context: 'Dispatch', runId });
+    }
+    try {
+      const { appendCycleFromRun } = await import('./watch-session.service.mjs');
+      appendCycleFromRun(runId);
+    } catch (e) {
+      logger.warn(`Watch session append failed for ${runId}: ${e.message}`, { context: 'Watch', runId });
+    }
     // Terminal state (failed) recorded above — the slot is free, admit the
     // next FIFO run.
     releaseExecutionSlot(runId);

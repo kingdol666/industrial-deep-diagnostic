@@ -128,4 +128,17 @@ test('bound job inputs are checked individually against the job owner data roots
   assert.deepEqual(authorizeBoundInputs({ ...base, data_path: good }), [realpathSync(good)]);
   assert.throws(() => authorizeBoundInputs({ ...base, data_path: bad }), { code: 'LINE_INPUT_UNAVAILABLE' });
   assert.throws(() => authorizeBoundInputs({ ...base, data_path: JSON.stringify([good, bad]) }), { code: 'LINE_INPUT_UNAVAILABLE' });
+
+  // System-managed ontology store artifacts are allowed even though they are
+  // not user data folders (same-scene re-runs/dispatch replays depend on it).
+  const { PROJECT_ROOT: root } = await import('../../../config/loader.mjs');
+  const storeDir = join(root, 'data', 'ontology_store', `.tmp-authz-${process.pid}`);
+  mkdirSync(storeDir, { recursive: true });
+  const storeFile = join(storeDir, 'ontology.json');
+  writeFileSync(storeFile, '{}');
+  try {
+    assert.deepEqual(authorizeBoundInputs({ ...base, data_path: storeFile }), [realpathSync(storeFile)]);
+  } finally {
+    rmSync(storeDir, { recursive: true, force: true });
+  }
 });
