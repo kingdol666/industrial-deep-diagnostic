@@ -170,6 +170,8 @@ export default {
       notify: { title: '通知通道', empty: '未配置通知通道。', add: '添加 Webhook', url: 'Webhook URL', secret: '签名密钥（≥8 字符）',
         events: '订阅事件', test: '测试发送', remove: '删除', delivered: '已投递（{attempts} 次尝试）', failed: '投递失败',
         enabled: '启用' },
+      pageEmpty: '暂无可值守产线，请先在产线台账创建产线。',
+      selectLine: '请选择左侧产线开始配置。',
       errors: { load: '无法加载值守数据，请刷新重试。', save: '保存策略失败，请检查字段后重试。', enable: '启用失败：请先绑定数据源并填写任务描述。',
         action: '操作失败，请稍后重试。', taskBriefRequired: '任务描述不能为空。' },
     },
@@ -177,6 +179,7 @@ export default {
 
   tabs: {
     lines: { label: '产线', kicker: '产线工作台', title: '产线与共享知识', description: '管理产线身份，按版本共享经审查的知识。', caption: '产线台账与知识目录' },
+    watch: { label: '值守', kicker: '值守监控', title: '定时值守与自动派单', description: '为产线配置任务描述与间隔，定时快筛、自动派单、值班会话全程留痕。', caption: '定时任务 · 异常派单 · 值班会话' },
     data: {
       label: 'Data',
       kicker: 'Data Workspace',

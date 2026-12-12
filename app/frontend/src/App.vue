@@ -187,6 +187,10 @@
             :initial-line-id="intendedLineId" @prepare-run="onPrepareLineRun" />
         </div>
 
+        <div v-else-if="currentTab === 'watch'" class="app-view-frame">
+          <WatchPage />
+        </div>
+
         <div v-else-if="currentTab === 'memory'" class="app-view-frame">
           <LineMemoryPanel @open-report="onOpenReport" @open-run="onOpenRun" />
         </div>
@@ -258,6 +262,7 @@ const OntologyView = defineAsyncComponent(() => import('./components/ontology/On
 // 异步 chunk 规则 —— 设置页的 i18n 体积不小，没必要进首屏。
 const ResultsLibrary = defineAsyncComponent(() => import('./components/results/ResultsLibrary.vue'));
 const ProductionLineView = defineAsyncComponent(() => import('./components/lines/ProductionLineView.vue'));
+const WatchPage = defineAsyncComponent(() => import('./components/watch/WatchPage.vue'));
 const LineMemoryPanel = defineAsyncComponent(() => import('./components/memory/LineMemoryPanel.vue'));
 const SettingsView = defineAsyncComponent(() => import('./components/settings/SettingsView.vue'));
 
@@ -413,6 +418,7 @@ const tabs = computed(() => [
   { key: 'reports', label: t('tabs.reports.label'), icon: '▣', kicker: t('tabs.reports.kicker'), title: t('tabs.reports.title'), description: t('tabs.reports.description'), caption: t('tabs.reports.caption') },
   { key: 'results', label: t('tabs.results.label'), icon: '▤', kicker: t('tabs.results.kicker'), title: t('tabs.results.title'), description: t('tabs.results.description'), caption: t('tabs.results.caption') },
   { key: 'lines', label: t('tabs.lines.label'), icon: '▦', kicker: t('tabs.lines.kicker'), title: t('tabs.lines.title'), description: t('tabs.lines.description'), caption: t('tabs.lines.caption') },
+  { key: 'watch', label: t('tabs.watch.label'), icon: '⏱', kicker: t('tabs.watch.kicker'), title: t('tabs.watch.title'), description: t('tabs.watch.description'), caption: t('tabs.watch.caption') },
   { key: 'memory', label: t('tabs.memory.label'), icon: '◈', kicker: t('tabs.memory.kicker'), title: t('tabs.memory.title'), description: t('tabs.memory.description'), caption: t('tabs.memory.caption') },
   { key: 'ontology', label: t('tabs.ontology.label'), icon: '⬡', kicker: t('tabs.ontology.kicker'), title: t('tabs.ontology.title'), description: t('tabs.ontology.description'), caption: t('tabs.ontology.caption') },
   { key: 'history', label: t('tabs.history.label'), icon: '◌', kicker: t('tabs.history.kicker'), title: t('tabs.history.title'), description: t('tabs.history.description'), caption: t('tabs.history.caption') },

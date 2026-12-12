@@ -170,6 +170,8 @@ export default {
       notify: { title: 'Notification channels', empty: 'No channels configured.', add: 'Add webhook', url: 'Webhook URL', secret: 'Signing secret (≥8 chars)',
         events: 'Events', test: 'Test send', remove: 'Remove', delivered: 'Delivered ({attempts} attempts)', failed: 'Delivery failed',
         enabled: 'Enabled' },
+      pageEmpty: 'No lines to watch yet — create one in the line register first.',
+      selectLine: 'Select a line on the left to configure.',
       errors: { load: 'Failed to load watchdog data — refresh to retry.', save: 'Failed to save the policy — check the fields.',
         enable: 'Arm failed: bind a data source and fill the task brief first.', action: 'Action failed, try again.', taskBriefRequired: 'Task brief is required.' },
     },
@@ -177,6 +179,7 @@ export default {
 
   tabs: {
     lines: { label: 'Lines', kicker: 'Line Workspace', title: 'Production Lines & Knowledge', description: 'Manage line identities and share reviewed knowledge by version.', caption: 'Line register and knowledge catalog' },
+    watch: { label: 'Watch', kicker: 'Watchdog', title: 'Scheduled Watch & Auto-Dispatch', description: 'Configure a task brief and cadence per line; watch rounds, dispatch and the session log stay auditable.', caption: 'Scheduled tasks · dispatch · watch session' },
     data: {
       label: 'Data',
       kicker: 'Data Workspace',

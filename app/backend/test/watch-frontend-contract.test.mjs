@@ -44,6 +44,17 @@ test('api client exposes every watch workbench endpoint', () => {
   }
 });
 
+test('dedicated watch tab page exists and is mounted in App.vue', () => {
+  const app = readFileSync(join(FRONTEND, 'App.vue'), 'utf-8');
+  assert.ok(app.includes("key: 'watch'"), 'watch tab entry exists');
+  assert.ok(app.includes("currentTab === 'watch'"), 'watch view block exists');
+  assert.ok(app.includes("components/watch/WatchPage.vue"), 'WatchPage is lazily imported');
+  const page = read('components/watch/WatchPage.vue');
+  assert.ok(page.includes('WatchPanel'));
+  assert.ok(page.includes('listProductionLines'));
+  assert.ok(page.includes('canManage'));
+});
+
 test('line workspace mounts the watch panel; the panel composes all four cards', () => {
   const lineView = read('components/lines/ProductionLineView.vue');
   assert.ok(lineView.includes("import WatchPanel from '../watch/WatchPanel.vue'"));
