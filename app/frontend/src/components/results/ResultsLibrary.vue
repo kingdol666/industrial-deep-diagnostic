@@ -155,6 +155,13 @@
       </div>
 
       <ResultSummaryCard ref="summaryCard" :result-id="selectedId" @updated="onDetailUpdated" />
+      <div v-if="relatedIncident" class="incident-link" data-testid="result-incident">
+        <b>{{ $t('watch.incident') }}</b>
+        <code>{{ relatedIncident.incident_id }}</code>
+        <span class="incident-status">{{ relatedIncident.status }}</span>
+        <small>{{ relatedIncident.title }}</small>
+        <small v-if="relatedIncident.windows_detected">{{ $t('lines.watch.incidents.windows', { n: relatedIncident.windows_detected }) }}</small>
+      </div>
       <HumanReviewPanel v-if="detailMeta && detailMeta.harness !== 'mock'" :key="selectedId" :run-id="selectedId" @updated="load" />
 
       <div v-if="detailMeta" class="results-meta-block">
@@ -233,6 +240,7 @@ const page = ref(1);
 const loading = ref(false);
 const categories = ref([]);
 const selectedId = ref(null);
+const relatedIncident = ref(null);
 const detailMeta = ref(null);
 const summaryCard = ref(null);
 
@@ -389,6 +397,17 @@ function formatDateShort(s) {
   return String(s).slice(0, 16);
 }
 
+watch(selectedId, async (id) => {
+  relatedIncident.value = null;
+  if (!id) return;
+  try {
+    const result = await api.getIncidentForRun(id);
+    relatedIncident.value = result.incident ?? null;
+  } catch {
+    relatedIncident.value = null;
+  }
+});
+
 onMounted(() => {
   load();
   loadCategories();
@@ -396,6 +415,13 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.incident-link {
+  display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;
+  margin: 0.6rem 0; padding: 0.45rem 0.6rem; border-radius: 8px;
+  border: 1px solid #fed7aa; background: #fff7ed; font-size: 0.78rem;
+}
+.incident-status { color: #9a3412; font-weight: 600; }
+
 .results-library { display: flex; flex-direction: column; gap: 14px; }
 .results-filter-bar { padding: 12px 16px; }
 .results-filter-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }

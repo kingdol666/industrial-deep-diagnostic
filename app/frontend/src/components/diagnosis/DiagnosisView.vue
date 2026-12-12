@@ -1,5 +1,6 @@
 <template>
   <div :class="['diagnosis-view', { 'diagnosis-view-run': viewingRun }]">
+    <WatchOverviewStrip v-if="!viewingRun" @go-lines="emit('go-lines')" />
     <!-- Back button (when viewing a specific run) -->
     <div class="dv-nav" v-if="viewingRun">
       <button class="btn btn-sm" @click="goBack">{{ $t('diagnosis.backToTaskList') }}</button>
@@ -349,6 +350,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
+import WatchOverviewStrip from '../watch/WatchOverviewStrip.vue';
 import { api } from '../../api/index.js';
 import { useDiagnosisRealtimeStore } from '../../stores/diagnosisRealtimeStore.js';
 import { getEffectiveRunStatus, getRunStatusLabel } from '../../utils/diagnosisRun.js';

@@ -37,6 +37,13 @@
         <option value="">{{ $t('history.allCategories') }}</option>
         <option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ cat.name }}</option>
       </select>
+      <input
+        v-model="filters.incident_id"
+        class="filter-search"
+        data-testid="history-incident-filter"
+        :placeholder="$t('watch.incidentFilter')"
+        @keyup.enter="loadHistory"
+      />
       <label class="recycle-toggle">
         <input type="checkbox" v-model="filters.include_deleted" @change="loadHistory" />
         {{ $t('history.recycleBin') }}
@@ -133,6 +140,16 @@
               <span v-else class="title-view" :title="run.deleted_at ? runTitle(run) : $t('history.renameHint')">
                 <span v-if="run.deleted_at" class="deleted-badge">{{ $t('history.recycleBin') }}</span>
                 <span class="title-text">{{ runTitle(run) }}</span>
+                <button
+                  v-if="run.dispatch"
+                  type="button"
+                  class="dispatch-badge"
+                  data-testid="dispatch-badge"
+                  :title="$t('watch.dispatchedFor', { incident: run.dispatch.incident_id })"
+                  @click.stop="filters.incident_id = run.dispatch.incident_id; loadHistory()"
+                >
+                  DSP · {{ run.dispatch.incident_id }}
+                </button>
               </span>
             </td>
             <td class="cell-category" @click.stop>
@@ -358,6 +375,7 @@ const filters = reactive({
   q: '',
   status: '',
   category_id: '',
+  incident_id: '',
   include_deleted: false,
 });
 
@@ -389,6 +407,7 @@ async function loadHistory() {
       category_id: filters.category_id || undefined,
       status: filters.status || undefined,
       q: filters.q.trim() || undefined,
+      incident_id: filters.incident_id.trim() || undefined,
     });
     runs.value = result.runs.map(normalizeRunSummary);
     totalCount.value = result.total;
@@ -689,6 +708,11 @@ const paginatedLogs = computed(() => {
 </script>
 
 <style scoped>
+.dispatch-badge {
+  margin-left: 0.4rem; font-size: 0.68rem; padding: 0.05rem 0.4rem; border-radius: 999px;
+  border: 1px solid #c7d2fe; background: #eef2ff; color: #4338ca; cursor: pointer;
+}
+
 .history-list {
   display: flex;
   flex-direction: column;

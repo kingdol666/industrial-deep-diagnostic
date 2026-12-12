@@ -148,6 +148,8 @@ export const api = {
   compactWatchSession: (lineId) => jsonRequest(`/lines/${encodeURIComponent(lineId)}/watch/session/compact`, 'POST', {}),
   listWatchIncidents: (lineId, params = {}) => request(`/lines/${encodeURIComponent(lineId)}/watch/incidents${buildQuery(params)}`),
   getIncident: (incidentId) => request(`/incidents/${encodeURIComponent(incidentId)}`),
+  getIncidentForRun: (runId) => request(`/incidents/by-run/${encodeURIComponent(runId)}`),
+  getWatchSummary: () => request('/watch/summary'),
   closeIncident: (incidentId, comment) => jsonRequest(`/incidents/${encodeURIComponent(incidentId)}/close`, 'POST', { comment }),
   dispatchIncidentNow: (incidentId) => jsonRequest(`/incidents/${encodeURIComponent(incidentId)}/dispatch-now`, 'POST', {}),
   listNotifyChannels: (lineId) => request(`/lines/${encodeURIComponent(lineId)}/watch/notify`),

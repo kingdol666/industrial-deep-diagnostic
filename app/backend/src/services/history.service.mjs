@@ -50,6 +50,7 @@ export function listRunsForUser(user, {
   categoryId = null,
   status = null,
   q = null,
+  incidentId = null,
   limit = DEFAULT_LIMIT,
   offset = 0,
 } = {}) {
@@ -57,6 +58,21 @@ export function listRunsForUser(user, {
   const userId = isAdmin ? null : String(user.id);
   const lim = Math.min(MAX_LIMIT, Math.max(1, Number(limit) || DEFAULT_LIMIT));
   const off = Math.max(0, Number(offset) || 0);
+  // Watchdog integration (PR11): runs dispatched for one incident.
+  if (incidentId) {
+    const rows = db.prepare(`SELECT r.* FROM diagnostic_runs r
+      JOIN dispatch_decisions d ON d.dispatched_run_id = r.run_id
+      WHERE d.incident_id = @incidentId AND r.deleted_at IS NULL
+        AND (@userId IS NULL OR r.user_id = @userId OR r.owner_user_id = @userId)
+      ORDER BY r.id DESC LIMIT @limit OFFSET @offset`)
+      .all({ userId, incidentId: String(incidentId), limit: lim, offset: off });
+    const total = db.prepare(`SELECT COUNT(*) AS n FROM diagnostic_runs r
+      JOIN dispatch_decisions d ON d.dispatched_run_id = r.run_id
+      WHERE d.incident_id = @incidentId AND r.deleted_at IS NULL
+        AND (@userId IS NULL OR r.user_id = @userId OR r.owner_user_id = @userId)`)
+      .get({ userId, incidentId: String(incidentId) }).n;
+    return { runs: decorateDispatched(rows.map((row) => enrichRunOutcome(row))), total, limit: lim, offset: off };
+  }
   const params = {
     userId,
     includeDeleted: includeDeleted ? 1 : 0,
@@ -71,7 +87,7 @@ export function listRunsForUser(user, {
   // Live engine status is only meaningful for rows that still have a live run.
   const live = new Map(listRuns().map(r => [r.run_id, r.engineStatus]));
   return {
-    runs: rows.map((row) => {
+    runs: decorateDispatched(rows.map((row) => {
       // Artifact-derived outcome for specialist runs whose DB columns are
       // empty (historical rows / crash-orphaned runs); never overwrites.
       const run = enrichRunOutcome(row);
@@ -79,11 +95,28 @@ export function listRunsForUser(user, {
         ...run,
         liveStatus: live.get(run.run_id) || run.status,
       };
-    }),
+    })),
     total,
     limit: lim,
     offset: off,
   };
+}
+
+/** Attach the dispatch decision (decision_id/incident_id/intent) per run. */
+function decorateDispatched(runs) {
+  if (!runs.length) return runs;
+  const ids = runs.map((r) => r.run_id).filter(Boolean);
+  if (!ids.length) return runs;
+  const placeholders = ids.map(() => '?').join(',');
+  const decisions = db.prepare(`SELECT dispatched_run_id, decision_id, incident_id, intent
+    FROM dispatch_decisions WHERE dispatched_run_id IN (${placeholders})`).all(...ids);
+  const byRun = new Map(decisions.map((d) => [d.dispatched_run_id, d]));
+  return runs.map((run) => {
+    const decision = byRun.get(run.run_id);
+    return decision
+      ? { ...run, dispatch: { decision_id: decision.decision_id, incident_id: decision.incident_id, intent: decision.intent } }
+      : run;
+  });
 }
 
 export function getRunWithLogs(runId, viewer = INTERNAL) {

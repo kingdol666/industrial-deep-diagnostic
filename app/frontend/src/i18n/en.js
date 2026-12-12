@@ -92,6 +92,12 @@ export default {
     defaultEngine: 'Default',
   },
 
+  watch: {
+    incidentFilter: 'Filter by incident id (INC-…)',
+    dispatchedFor: 'Dispatched for {incident}',
+    incident: 'Related incident',
+    strip: { title: 'Watch overview', armed: 'Watching', paused: 'Paused', off: 'Off', active: '{n} active incidents' },
+  },
   lines: {
     register: 'Line register', lineList: 'Production lines', name: 'Line name', createLine: 'Create line',
     emptyLines: 'No accessible production lines yet.', loadLinesError: 'Could not load production lines. Refresh to retry.',

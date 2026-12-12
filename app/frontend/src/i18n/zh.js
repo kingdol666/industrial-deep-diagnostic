@@ -92,6 +92,12 @@ export default {
     defaultEngine: '默认引擎',
   },
 
+  watch: {
+    incidentFilter: '按事故 ID 过滤（INC-…）',
+    dispatchedFor: '派单作业（{incident}）',
+    incident: '关联事故',
+    strip: { title: '值守概览', armed: '值守中', paused: '已暂停', off: '未启用', active: '进行中事故 {n}' },
+  },
   lines: {
     register: '产线台账', lineList: '产线列表', name: '产线名称', createLine: '创建产线',
     emptyLines: '暂无可访问的产线。', loadLinesError: '无法加载产线列表，请刷新重试。',
