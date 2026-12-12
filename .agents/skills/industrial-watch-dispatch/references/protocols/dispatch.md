@@ -6,7 +6,9 @@ re-run a full-scope hunt.
 
 ## Phase 0 — incident context (before anything else)
 
-- [ ] Read `00_input/context/incident_context.json`:
+- [ ] The task question embeds the authoritative `incident-context/1.0` JSON.
+      **Persist it verbatim** to `00_input/context/incident_context.json` first
+      (the backend cannot know the run dir before you create it), then read it:
       - `incident`: id, signature, status, first/last seen, windows detected
       - `decisions`: prior routing decisions + reasons (why this dispatch exists)
       - `related_runs`: earlier dispatched runs and their terminal states

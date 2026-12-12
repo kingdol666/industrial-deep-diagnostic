@@ -37,7 +37,7 @@ function setup(t) {
       },
     },
   };
-  config.diagnosis.watch_max_active_dispatches = 2;
+  config.diagnosis.watch_max_active_dispatches = 10; // test isolation: real dispatch runs may occupy the shared cap
   t.after(() => {
     const ids = db.prepare('SELECT schedule_id FROM data_schedules WHERE line_id = ?').all(LINE).map((r) => r.schedule_id);
     for (const id of ids) db.prepare('DELETE FROM data_schedule_runs WHERE schedule_id = ?').run(id);
