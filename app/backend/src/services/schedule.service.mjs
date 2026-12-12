@@ -15,6 +15,7 @@ import { ANALYSIS_INTENTS } from '../engine/claude-client.mjs';
 import { createDiagnosisRun, triggerDiagnosis } from './diagnosis.service.mjs';
 import { buildWatchQuestion } from './watch-prompt.mjs';
 import { publishServerEvent } from '../transport/event-bus.mjs';
+import { compactBeforeCycle, snapshotDigestForRun } from './watch-session.service.mjs';
 
 const SOURCE_ID = /^[a-z0-9][a-z0-9_-]{1,40}$/;
 const PARAM_KEY = /^[A-Za-z0-9_.-]{1,40}$/;
@@ -32,6 +33,12 @@ const byId = db.prepare('SELECT * FROM data_schedules WHERE schedule_id = ?');
 const byLine = db.prepare('SELECT * FROM data_schedules WHERE line_id = ? ORDER BY created_at DESC');
 const dueRows = db.prepare(`SELECT * FROM data_schedules
   WHERE enabled = 1 AND (next_run_at IS NULL OR next_run_at <= ?)
+    AND (lease_until IS NULL OR lease_until < ?)
+  ORDER BY next_run_at ASC LIMIT 5`);
+// Scoped claim (test seam + future per-line worker sharding): only rows of one
+// line are leased, so a test ticking fast never consumes another line's work.
+const dueRowsForLine = db.prepare(`SELECT * FROM data_schedules
+  WHERE line_id = ? AND enabled = 1 AND (next_run_at IS NULL OR next_run_at <= ?)
     AND (lease_until IS NULL OR lease_until < ?)
   ORDER BY next_run_at ASC LIMIT 5`);
 const insertRun = db.prepare(`INSERT INTO data_schedule_runs (schedule_id, run_id, status, started_at, finished_at, error)
@@ -238,9 +245,9 @@ export function listScheduleRuns(actor, scheduleId) {
   return listRunsStmt.all(row.schedule_id);
 }
 
-function claimDue(now) {
+function claimDue(now, lineId = null) {
   return db.transaction(() => {
-    const due = dueRows.all(now, now);
+    const due = lineId ? dueRowsForLine.all(lineId, now, now) : dueRows.all(now, now);
     const lease = new Date(Date.parse(now) + LEASE_SECONDS * 1000).toISOString();
     for (const row of due) {
       db.prepare('UPDATE data_schedules SET lease_until=?, updated_at=? WHERE schedule_id=?')
@@ -271,6 +278,14 @@ async function executeWatchSchedule(row, deps) {
     throw Object.assign(new Error('值守策略未启用'), { code: 'WATCH_POLICY_DISABLED', status: 409 });
   }
   const startedAt = nowIso();
+  // Step 0 (plan PR4): compress the 值班会话 BEFORE this cycle and inject the
+  // digest into the run question. Compaction failures never block the cycle.
+  let digest = null;
+  try {
+    digest = compactBeforeCycle(row.line_id);
+  } catch (err) {
+    logger.warn(`Watch session compaction failed for line ${row.line_id}: ${err.message}`, { context: 'Watch' });
+  }
   const pulled = await deps.pull({
     user: owner,
     sourceId: row.source_id,
@@ -306,6 +321,7 @@ async function executeWatchSchedule(row, deps) {
     lineName: line.name,
     window: { ...window, rows: pulled.validation?.rows ?? null },
     date: startedAt.slice(0, 10),
+    sessionDigest: digest?.text,
   });
   const created = deps.createRun({
     dataPath: pulled.data_path,
@@ -321,6 +337,8 @@ async function executeWatchSchedule(row, deps) {
     userId: owner.id,
     ownerUserId: owner,
   });
+  // Audit trail: snapshot the digest this run was launched with.
+  try { snapshotDigestForRun(created.runId, digest?.digest ?? null); } catch { /* best effort */ }
   deps.trigger(created.runId, owner);
   insertRun.run({
     schedule_id: row.schedule_id, run_id: created.runId, status: 'started',
@@ -432,7 +450,7 @@ export async function tickSchedules(now = nowIso(), overrides = {}) {
   lastTickError = null;
   const results = [];
   try {
-    for (const row of claimDue(now)) {
+    for (const row of claimDue(now, overrides.lineId ?? null)) {
       try {
         results.push(await executeSchedule(row, deps));
       } catch (err) {

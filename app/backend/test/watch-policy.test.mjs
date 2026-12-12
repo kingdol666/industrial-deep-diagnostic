@@ -34,7 +34,8 @@ function setup(t) {
     db.prepare('DELETE FROM watch_policies WHERE line_id IN (?,?)').run(LINE, OTHER_LINE);
     db.prepare('DELETE FROM production_line_members WHERE line_id IN (?,?)').run(LINE, OTHER_LINE);
     db.prepare('DELETE FROM production_lines WHERE line_id IN (?,?)').run(LINE, OTHER_LINE);
-    db.prepare('DELETE FROM users WHERE id IN (?,?)').run(user.id, stranger.id);
+    // Best-effort: other suites on the shared dev DB may still reference them.
+    try { db.prepare('DELETE FROM users WHERE id IN (?,?)').run(user.id, stranger.id); } catch { /* shared dev DB */ }
     config.integrations = previousIntegrations;
   });
   // Lines need owners that exist (FK). Insert minimal users + lines.

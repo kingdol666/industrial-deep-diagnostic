@@ -63,7 +63,7 @@ describe('migrations — fresh database', () => {
       assert.equal(res.toVersion, LATEST_SCHEMA_VERSION);
       assert.deepEqual(res.applied, MIGRATIONS.map((m) => m.version));
       assert.equal(res.legacyStamped, false);
-      assert.equal(LATEST_SCHEMA_VERSION, 15);
+      assert.equal(LATEST_SCHEMA_VERSION, 16);
 
       for (const t of [
         'diagnostic_runs', 'diagnosis_logs', 'diagnosis_event_stream', 'data_folders',

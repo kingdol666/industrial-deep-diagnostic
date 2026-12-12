@@ -727,6 +727,35 @@ export const MIGRATIONS = [
       `);
     },
   },
+  {
+    // Watch session (watchdog plan PR4): one append-only operations log per
+    // production line. Entries are machine-written (cycle/dispatch/incident/
+    // system/compaction); `content_json` carries the full structured record,
+    // `content_text` its human rendering, `digest_snapshot` the compaction
+    // digest that was in force when the entry was written (replay support).
+    version: 16,
+    name: 'watch-session-entries',
+    detect: (db) => tableExists(db, 'watch_session_entries'),
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS watch_session_entries (
+          id INTEGER PRIMARY KEY,
+          line_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('cycle','dispatch','incident','system','compaction')),
+          refs_json TEXT NOT NULL DEFAULT '{}',
+          title TEXT NOT NULL,
+          content_json TEXT NOT NULL,
+          content_text TEXT NOT NULL,
+          digest_snapshot TEXT,
+          created_at TEXT NOT NULL,
+          UNIQUE(line_id, seq)
+        );
+        CREATE INDEX IF NOT EXISTS idx_watch_session_line_seq
+          ON watch_session_entries(line_id, seq DESC);
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);

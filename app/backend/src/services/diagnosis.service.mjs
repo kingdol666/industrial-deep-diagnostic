@@ -1676,6 +1676,14 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               try { recordRunLocalObservations(runId); } catch (e) {
                 logger.warn(`Local observation projection failed for ${runId}: ${e.code || e.name}`, { context: 'Knowledge', runId });
               }
+              // Watchdog 值班会话 (PR4): append the cycle record for watch-scene
+              // runs. Best-effort by design — never disturbs the terminal state.
+              try {
+                const { appendCycleFromRun } = await import('./watch-session.service.mjs');
+                appendCycleFromRun(runId);
+              } catch (e) {
+                logger.warn(`Watch session append failed for ${runId}: ${e.message}`, { context: 'Watch', runId });
+              }
             }
           } else {
             questionSessions.delete(runId);
