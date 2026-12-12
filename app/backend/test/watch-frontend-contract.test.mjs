@@ -4,7 +4,7 @@
 // smoke; this test keeps the wiring from silently drifting.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { PROJECT_ROOT } from '../../../config/loader.mjs';
@@ -79,4 +79,47 @@ test('line workspace mounts the watch panel; the panel composes all four cards',
   for (const marker of ['createNotifyChannel', 'testNotifyChannel', 'incident_update', 'dispatch_update']) {
     assert.ok(notify.includes(marker), `NotifyChannelCard wires ${marker}`);
   }
+});
+
+test('no i18n message contains literal double braces (vue-i18n nested-placeholder compile error)', async () => {
+  const load = async (file) => (await import(new URL('file:///' + join(FRONTEND, 'i18n', file).split(String.fromCharCode(92)).join('/')).href)).default;
+  const walk = (obj, path, out) => {
+    for (const [k, v] of Object.entries(obj)) {
+      const key = `${path}.${k}`;
+      if (typeof v === 'string') { if (v.includes('{{')) out.push(`${key}: ${v.slice(0, 60)}`); }
+      else if (v && typeof v === 'object') walk(v, key, out);
+    }
+    return out;
+  };
+  for (const file of ['zh.js', 'en.js']) {
+    const locale = await load(file);
+    const offenders = walk(locale, file, []);
+    assert.deepEqual(offenders, [], 'literal {{ }} breaks the message compiler');
+  }
+});
+
+test('every Vue composition API used in a component is imported from vue', () => {
+  const root = join(FRONTEND, 'components');
+  const files = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name);
+      if (statSync(full).isDirectory()) walk(full);
+      else if (name.endsWith('.vue')) files.push(full);
+    }
+  };
+  walk(root);
+  const offenders = [];
+  for (const file of files) {
+    const src = readFileSync(file, 'utf-8');
+    const script = src.slice(src.indexOf('<script setup>'));
+    const vueImport = script.match(/import\s*\{([^}]*)\}\s*from 'vue'/);
+    if (!vueImport) continue;
+    const imported = new Set(vueImport[1].split(',').map((s) => s.trim()));
+    for (const api of ['watch', 'computed', 'ref', 'reactive', 'onMounted', 'onUnmounted', 'nextTick']) {
+      const re = new RegExp('(^|[^a-zA-Z0-9_.])' + api + '\\s*\\(');
+      if (re.test(script) && !imported.has(api)) offenders.push(`${file.split('components')[1]}: ${api}`);
+    }
+  }
+  assert.deepEqual(offenders, [], 'missing vue imports crash the whole view at runtime');
 });

@@ -28,6 +28,10 @@
               }) }}
             </summary>
             <pre>{{ entry.text }}</pre>
+            <details v-if="entry.digest_snapshot" class="snap">
+              <summary>digest_snapshot</summary>
+              <pre>{{ JSON.stringify(entry.digest_snapshot.stats ?? entry.digest_snapshot, null, 2) }}</pre>
+            </details>
           </details>
         </li>
         <li v-else class="entry" :class="entry.kind">

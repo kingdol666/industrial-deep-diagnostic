@@ -132,7 +132,7 @@
         </template>
       </section>
       <KnowledgeReferencePicker :revision="catalogRevision" :copy-target-line-id="lineId" @copied="onCopied" />
-      <WatchPanel v-if="lineId" :line-id="lineId" :can-manage="canManage" />
+      <WatchPanel v-if="lineId" :line-id="lineId" :line-name="selectedLine?.name || ''" :can-manage="canManage" />
     </div>
   </div>
 </template>

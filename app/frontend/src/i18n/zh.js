@@ -151,7 +151,7 @@ export default {
     review: { confirmed: '已确认', automatic: '自动', curated: '已审核发布' },
     watch: {
       kicker: '03 / 值守监控', title: '值守监控与派单', hint: '配置任务描述后定时执行快筛；告警按确定性规则自动派单到对应分析。',
-      policy: '值守策略', taskBrief: '任务描述（每轮发送给分析智能体）', taskBriefHint: '支持模板变量：{{line_name}} {{window_from}} {{window_to}} {{window_rows}} {{session_digest}} {{date}}',
+      policy: '值守策略', taskBrief: '任务描述（每轮发送给分析智能体）', taskBriefHint: '支持模板变量：line_name / window_from / window_to / window_rows / session_digest / date（点击下方变量按钮插入）',
       insertVar: '插入变量', preview: '渲染预览', previewEmpty: '（尚未填写任务描述）',
       cadence: '执行间隔（分钟）', windowRows: '窗口行数', autoResolve: '连续 N 窗无告警自动消警',
       digestBudget: '摘要预算（字符）', tailEntries: '摘要保留最近条目数',

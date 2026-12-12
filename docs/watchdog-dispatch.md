@@ -63,6 +63,10 @@ resolved 后再检出 → `reopen`（同 incident 身份，reopen_count+1）。
 - 压缩（确定性、零 LLM）：同输入必同 digest；统计骨架永不裁剪；裁剪顺序 tail→tail文本→直方图→处方。
 - 回放：每条 compaction entry 记录输入 seq 区间 + digest；任意时点可用 `computeDigest` 重建“模型当时看到的上下文”。
 
+## 5A. 前端入口
+
+左侧导航 **「值守」**（`WatchPage.vue`）：产线选择器（含成员权限）→ 完整工作台（策略/任务描述编辑与预览、Watchdog 健康条、事故看板+派单链+match_trace、值班会话线程+压缩分隔+digest 快照、通知通道）。产线工作台内亦内嵌同一 `WatchPanel`。
+
 ## 6. API 摘要
 
 Console（登录会话）：`GET/PUT /api/lines/:id/watch/policy`、`POST .../enable|disable|run-now`、
