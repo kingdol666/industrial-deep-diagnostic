@@ -124,6 +124,35 @@ test('knowledge tools keep their bound scope and redact internal errors', async 
   assert.equal(invalid.isError, true);
 });
 
+// #40b guard (2026-12-12 live round): a typed memory-proposal rejection must
+// reach the model with its code AND message — the module fallbackError
+// (KNOWLEDGE_UNAVAILABLE, no message) masked a workspace-prefixed
+// evidence_refs rejection, so the agent could not self-correct across retries.
+// Untyped internal errors stay redacted to the bare fallback.
+test('memory_propose surfaces typed rejection with message; internal errors stay redacted', async (t) => {
+  const registry = createToolRegistry([createKnowledgeModule({
+    search: () => ({ items: [] }),
+    get: () => ({}),
+    propose: () => {
+      const err = new Error('证据文件不存在或越界: workspace/diagnostic-runs/x/sentinel/alert.json');
+      err.code = 'MEMORY_EVIDENCE_INVALID';
+      err.status = 400;
+      throw err;
+    },
+  })]);
+  const client = await connect(t, registry.servers({})[0]);
+
+  const rejected = await client.callTool({
+    name: 'memory_propose',
+    arguments: { subject: '签名', detail: '具体的可复用结论，长度超过十个字符。', evidence_refs: ['sentinel/alert.json'] },
+  });
+  assert.equal(rejected.isError, true);
+  const body = readJson(rejected);
+  assert.equal(body.code, 'MEMORY_EVIDENCE_INVALID');
+  assert.match(body.message, /证据文件不存在或越界/);
+  assert.doesNotMatch(body.message, /KNOWLEDGE_UNAVAILABLE/);
+});
+
 test('schema validation rejects bad input before any handler runs', async (t) => {
   const seen = [];
   const registry = createToolRegistry([demoModule(seen)]);

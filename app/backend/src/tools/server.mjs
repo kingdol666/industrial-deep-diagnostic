@@ -12,6 +12,13 @@ const SAFE_ERROR_CODES = new Set([
   'KNOWLEDGE_SOURCE_UNAVAILABLE', 'KNOWLEDGE_QUERY_INVALID', 'RUN_NOT_FOUND',
   'LINE_NOT_FOUND', 'LINE_FORBIDDEN', 'ONTOLOGY_NOT_FOUND', 'ONTOLOGY_FILE_MISSING',
   'ONTOLOGY_UNAVAILABLE', 'TOOL_INPUT_INVALID', 'TOOL_NOT_AVAILABLE',
+  // Memory-proposal typed errors (2026-12-12 live round #40b): all raised by
+  // memory-proposal.service `fail()` with model-safe user-facing messages. The
+  // module fallbackError masked a workspace-prefixed evidence_refs rejection as
+  // a bare KNOWLEDGE_UNAVAILABLE, so the agent could not self-correct across
+  // three retries. These codes carry the actionable message instead.
+  'MEMORY_LINE_REQUIRED', 'MEMORY_PROPOSAL_INVALID', 'MEMORY_EVIDENCE_INVALID',
+  'MEMORY_RUN_DIR_UNAVAILABLE', 'MEMORY_PROPOSAL_LIMIT', 'MEMORY_PROPOSAL_DUPLICATE',
 ]);
 
 const reply = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });

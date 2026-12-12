@@ -51,7 +51,7 @@ export function createKnowledgeModule({ search, get, propose }) {
         subject: z.string().trim().min(2).max(160).describe('Short subject, e.g. the signal / mechanism / intervention'),
         detail: z.string().trim().min(10).max(1600).describe('Concrete reusable statement: condition, action, observed effect, applicability'),
         evidence_refs: z.array(z.string().trim().min(1).max(200)).min(1).max(5)
-          .describe('Run-relative artifact paths that support it (e.g. 04_diagnostics/diagnosis.json, sentinel/alert.json)'),
+          .describe('Paths RELATIVE TO THE RUN DIRECTORY that support it (e.g. sentinel/alert.json, 04_diagnostics/diagnosis.json). Never absolute and never workspace/-prefixed — those are rejected as out-of-run.'),
       },
       inputHint: 'subject: string, detail: string, evidence_refs: string[], kind?: observation|experience',
       handler: (input) => propose(input),
@@ -63,7 +63,7 @@ export function createKnowledgeModule({ search, get, propose }) {
     title: '产线记忆 (on-demand)',
     description: 'Authorized history for THIS production line plus the explicitly shared partition: human-confirmed takeaways, automatic observations from completed runs, published experiences granted/public, and a human-gated proposal path. Advisory L5 priors only — never current-run evidence. Proposals are pending until a human confirms them.',
     fallbackError: 'KNOWLEDGE_UNAVAILABLE',
-    prompt: () => 'Write discipline: call `memory_propose` only after this run has produced artifact evidence, at most 5 proposals per run, each with a distinct subject and at least one run-relative evidence path. A human must approve before the proposal becomes retrievable; never treat a pending proposal as stored knowledge. Shared-partition results (published_asset) carry the source line — verify applicability against THIS line before citing.',
+    prompt: () => 'Write discipline: call `memory_propose` only after this run has produced artifact evidence, at most 5 proposals per run, each with a distinct subject and at least one evidence path RELATIVE TO THIS RUN\'S DIRECTORY (e.g. `sentinel/alert.json`) — workspace/-prefixed or absolute paths are rejected. If a propose call fails, read the returned error code and fix the arguments before retrying. A human must approve before the proposal becomes retrievable; never treat a pending proposal as stored knowledge. Shared-partition results (published_asset) carry the source line — verify applicability against THIS line before citing.',
     tools,
   });
 }
