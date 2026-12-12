@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://idd.local/schemas/watch_conclusion.schema.json",
+  "title": "Watch/Dispatch conclusion",
+  "description": "Machine-readable conclusion for an unattended watch round (protocol W) or a dispatched re-diagnosis (protocol D). Written by the agent into the run workspace (e.g. 04_diagnostics/watch_conclusion.json). Numbers must trace to script outputs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract_version", "protocol", "run_id", "conclusion", "confidence", "alerts_summary", "prior_experience", "assumptions"],
+  "properties": {
+    "contract_version": { "const": "watch-conclusion/1.0" },
+    "protocol": { "enum": ["W", "D"] },
+    "run_id": { "type": "string", "minLength": 4, "maxLength": 64 },
+    "conclusion": { "type": "string", "minLength": 8, "maxLength": 600 },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "alerts_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["high", "warn"],
+      "properties": {
+        "high": { "type": "integer", "minimum": 0 },
+        "warn": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "prior_experience": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "verdict"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+          "verdict": { "enum": ["confirmed", "contradicted", "na"] }
+        }
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "maxItems": 20,
+      "items": { "type": "string", "minLength": 1, "maxLength": 400 }
+    },
+    "needs_more_data": {
+      "anyOf": [
+        { "type": "null" },
+        { "type": "array", "maxItems": 10, "items": { "type": "string", "minLength": 1, "maxLength": 300 } }
+      ]
+    },
+    "incident": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["incident_id", "reproduced"],
+      "properties": {
+        "incident_id": { "type": "string", "pattern": "^INC-" },
+        "reproduced": { "type": "boolean" }
+      }
+    },
+    "prescription": {
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "verification", "rollback"],
+          "properties": {
+            "action": { "type": "string", "minLength": 4, "maxLength": 400 },
+            "verification": { "type": "string", "minLength": 4, "maxLength": 400 },
+            "rollback": { "type": "string", "minLength": 4, "maxLength": 400 }
+          }
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "protocol": { "const": "D" } }, "required": ["protocol"] },
+      "then": { "required": ["incident"] }
+    }
+  ]
+}
