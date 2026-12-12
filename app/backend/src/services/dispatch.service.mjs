@@ -409,6 +409,17 @@ export function listIncidents(actor, lineId, { status = null } = {}) {
   return rows.map(incidentView);
 }
 
+/** Incident a given run was dispatched for (null when it was not dispatched). */
+export function incidentForRun(actor, runId) {
+  if (!actor?.id) fail(401, 'AUTH_REQUIRED', '请先登录');
+  const decision = db.prepare('SELECT incident_id FROM dispatch_decisions WHERE dispatched_run_id = ? LIMIT 1').get(String(runId || ''));
+  if (!decision) return null;
+  const row = S().incidentById.get(decision.incident_id);
+  if (!row) return null;
+  requireLineAction(actor, row.line_id, 'read');
+  return incidentView(row);
+}
+
 export function getIncident(actor, incidentId) {
   if (!actor?.id) fail(401, 'AUTH_REQUIRED', '请先登录');
   const row = S().incidentById.get(String(incidentId || ''));

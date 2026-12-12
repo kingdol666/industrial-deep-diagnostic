@@ -15,7 +15,7 @@
 import { randomUUID } from 'node:crypto';
 import { db } from '../db/database.mjs';
 import logger from '../utils/logger.mjs';
-import { requireLineAction } from './production-line.service.mjs';
+import { requireLineAction, listLines } from './production-line.service.mjs';
 import { listDataSources } from './data-source.service.mjs';
 import { ANALYSIS_INTENTS } from '../engine/claude-client.mjs';
 import { runScheduleNow } from './schedule.service.mjs';
@@ -359,6 +359,34 @@ export const disableWatch = db.transaction((actor, lineId) => {
     .run(nowIso(), actor.id, lineId);
   return { policy: view(S().get.get(lineId)), schedule: schedule ? { schedule_id: schedule.schedule_id, enabled: false } : null };
 }).immediate;
+
+/**
+ * All lines the actor can see + watchdog status (diagnose overview strip).
+ * One query per line is fine at fleet sizes; incidents are aggregated in SQL.
+ */
+export function watchSummary(actor) {
+  if (!actor?.id) fail(401, 'AUTH_REQUIRED', '请先登录');
+  const lines = listLines(actor);
+  return {
+    items: lines.map((line) => {
+      const policy = view(S().get.get(line.line_id));
+      const schedule = S().watchSchedule.get(line.line_id);
+      const counts = db.prepare(`SELECT
+          SUM(CASE WHEN status IN ('open','analyzing') THEN 1 ELSE 0 END) AS active,
+          SUM(CASE WHEN status = 'advised' THEN 1 ELSE 0 END) AS advised
+        FROM incidents WHERE line_id = ?`).get(line.line_id);
+      return {
+        line_id: line.line_id,
+        name: line.name,
+        enabled: Boolean(policy?.enabled),
+        armed: Boolean(schedule && schedule.enabled === 1),
+        auto_paused: Boolean(schedule && schedule.last_status === 'auto_paused'),
+        next_run_at: schedule?.next_run_at ?? null,
+        incidents: { active: Number(counts?.active) || 0, advised: Number(counts?.advised) || 0 },
+      };
+    }),
+  };
+}
 
 export function watchOverview(actor, lineId) {
   if (!actor?.id) fail(401, 'AUTH_REQUIRED', '请先登录');

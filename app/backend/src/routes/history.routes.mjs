@@ -46,6 +46,7 @@ router.get('/runs', wrap((req, res) => {
     categoryId: req.query.category_id || null,
     status: req.query.status || null,
     q: req.query.q || null,
+    incidentId: req.query.incident_id ?? req.query.incidentId ?? null,
     limit: req.query.limit,
     offset: req.query.offset,
   });
