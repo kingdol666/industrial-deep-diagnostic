@@ -113,3 +113,17 @@ test('frontend wiring: history badge/filter, diagnose strip, results incident se
   assert.ok(results.includes('getIncidentForRun'));
   assert.ok(results.includes('result-incident'));
 });
+
+test('watch routes import every handler identifier they call (import-drift guard)', () => {
+  const src = readFileSync(join(PROJECT_ROOT, 'app', 'backend', 'src', 'routes', 'watch.routes.mjs'), 'utf-8');
+  const idx = src.indexOf('const router = Router()');
+  assert.ok(idx > 0);
+  const imports = src.slice(0, idx);
+  const body = src.slice(idx);
+  const ignore = new Set(['router', 'wrap', 'req', 'res', 'JSON', 'String', 'Number', 'Math', 'encodeURIComponent']);
+  const called = new Set([...body.matchAll(/([a-z][a-zA-Z0-9]*)\(/g)].map((m) => m[1]));
+  for (const name of called) {
+    if (ignore.has(name)) continue;
+    assert.ok(imports.includes(name), `${name} is imported by watch.routes`);
+  }
+});

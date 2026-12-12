@@ -1734,6 +1734,14 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               } catch (e) {
                 logger.warn(`Schedule reconcile failed for ${runId}: ${e.message}`, { context: 'Scheduler', runId });
               }
+              // Failed watch runs are logged too — an unattended failure must be
+              // visible in the 值班会话, not only in the run table.
+              try {
+                const { appendCycleFromRun } = await import('./watch-session.service.mjs');
+                appendCycleFromRun(runId);
+              } catch (e) {
+                logger.warn(`Watch session append failed for ${runId}: ${e.message}`, { context: 'Watch', runId });
+              }
             }
           }
         } catch (err) {
@@ -1746,6 +1754,12 @@ async function executeDiagnosis(runId, run, isRetry = false) {
             reconcileRunOutcome(runId, { status: 'failed', error: errorMessage });
           } catch (e) {
             logger.warn(`Schedule reconcile failed for ${runId}: ${e.message}`, { context: 'Scheduler', runId });
+          }
+          try {
+            const { appendCycleFromRun } = await import('./watch-session.service.mjs');
+            appendCycleFromRun(runId);
+          } catch (e) {
+            logger.warn(`Watch session append failed for ${runId}: ${e.message}`, { context: 'Watch', runId });
           }
           emit(runId, {
             type: 'status',
