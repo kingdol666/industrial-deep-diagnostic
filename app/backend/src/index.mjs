@@ -20,6 +20,7 @@ import knowledgeRoutes from './routes/knowledge.routes.mjs';
 import productionLineRoutes from './routes/production-line.routes.mjs';
 import scheduleRoutes from './routes/schedule.routes.mjs';
 import watchRoutes from './routes/watch.routes.mjs';
+import { startNotifier, stopNotifier } from './services/notify.service.mjs';
 import knowledgePromoteRoutes from './routes/knowledge-promote.routes.mjs';
 import reviewQueueRoutes from './routes/review-queue.routes.mjs';
 import { startScheduler, stopScheduler, schedulerHealth } from './services/schedule.service.mjs';
@@ -475,6 +476,7 @@ let shutdownInProgress = false;
 // (c) WAL flush: 注册为停机钩子，保证在退出前把 -wal 内容并回主库。
 registerShutdownHook(() => {
   stopScheduler();
+  stopNotifier();
   db.pragma('wal_checkpoint(TRUNCATE)');
   logger.info('SQLite WAL checkpointed', { context: 'Shutdown' });
 });
@@ -619,6 +621,7 @@ initialize().then(() => {
 
     // Per-line online schedules (durable lease; no schedules → no work).
     startScheduler();
+  startNotifier();
   });
 }).catch(err => {
   logger.error(`Failed to start: ${err.message}`, { context: 'Init' });

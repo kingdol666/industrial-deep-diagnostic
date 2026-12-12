@@ -26,6 +26,12 @@ const confirmedReviews = db.prepare(`SELECT h.run_id, h.revision, h.status, h.ta
 const draftAssets = db.prepare(`SELECT a.asset_id, v.version, v.title, a.kind, v.created_at
   FROM knowledge_assets a JOIN knowledge_asset_versions v USING (asset_id)
   WHERE a.line_id = ? AND v.state = 'draft' ORDER BY v.created_at ASC LIMIT 200`);
+// Watchdog incidents (PR9): open/analyzing/advised incidents surface in the
+// same HITL queue — one place the line engineer looks each shift.
+const activeIncidents = db.prepare(`SELECT incident_id, title, status, severity_peak, windows_detected,
+    first_seen_at, last_seen_at FROM incidents
+  WHERE line_id = ? AND status IN ('open','analyzing','advised')
+  ORDER BY last_seen_at DESC LIMIT 200`);
 
 function dueReviews(lineId) {
   const cutoff = Date.now() - REVIEW_DUE_DAYS * DAY_MS;
@@ -70,7 +76,18 @@ export function reviewQueue(actor, lineId) {
     created_at: row.created_at,
     hint: '草稿待发布或复制给其他产线',
   }));
-  const items = [...proposals, ...drafts, ...dueReviews(lineId)];
+  const incidents = activeIncidents.all(lineId).map((row) => ({
+    kind: 'incident',
+    incident_id: row.incident_id,
+    title: row.title,
+    status: row.status,
+    severity_peak: row.severity_peak,
+    windows_detected: row.windows_detected,
+    first_seen_at: row.first_seen_at,
+    last_seen_at: row.last_seen_at,
+    hint: '值守事故处理中，复核派单结论或关闭',
+  }));
+  const items = [...proposals, ...drafts, ...dueReviews(lineId), ...incidents];
   return {
     line_id: lineId,
     review_due_days: REVIEW_DUE_DAYS,
@@ -78,6 +95,7 @@ export function reviewQueue(actor, lineId) {
       memory_proposals: proposals.length,
       knowledge_drafts: drafts.length,
       review_due: items.filter((item) => item.kind === 'review_due').length,
+      incidents: incidents.length,
     },
     items,
   };
