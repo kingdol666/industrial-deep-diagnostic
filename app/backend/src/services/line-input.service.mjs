@@ -27,6 +27,12 @@ export function authorizeBoundInputs(run) {
       for (const child of readdirSync(path)) verify(join(path, child), root);
     } else if (!stat.isFile()) throw denied();
   };
+  // System-managed artifacts (the ontology store) are not user inputs: the
+  // backend writes them under data/ontology_store and reuses them across runs.
+  // Treating them as user-supplied data made every same-scene re-run / dispatch
+  // replay fail with LINE_INPUT_UNAVAILABLE once a store version existed
+  // (2026-12-12 real-round finding).
+  const ontologyStoreRoot = join(PROJECT_ROOT, 'data', 'ontology_store');
   const check = (file) => {
     if (typeof file !== 'string' || !file) throw denied();
     for (const candidate of isAbsolute(file) ? [file] : [join(PROJECT_ROOT, file), join(DATA_DIR, file)]) {
@@ -35,6 +41,7 @@ export function authorizeBoundInputs(run) {
         if (err.code === 'ENOENT' || err.code === 'ENOTDIR') continue;
         throw denied();
       }
+      if (isInside(ontologyStoreRoot, canonical)) return canonical;
       const root = roots.find((dir) => isInside(dir, canonical));
       if (!root) throw denied();
       try { verify(candidate, root); } catch { throw denied(); }
