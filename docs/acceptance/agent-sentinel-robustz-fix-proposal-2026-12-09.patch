@@ -1,0 +1,63 @@
+diff --git a/.claude/skills/industrial-sentinel/scripts/sentinel.py b/.claude/skills/industrial-sentinel/scripts/sentinel.py
+index 97dadd7..989646d 100644
+--- a/.claude/skills/industrial-sentinel/scripts/sentinel.py
++++ b/.claude/skills/industrial-sentinel/scripts/sentinel.py
+@@ -624,7 +624,7 @@ def check_multivariate(group, arrays, cols, store, steady, th, generated_at):
+                     rule_name=robust.rule_mahalanobis(),
+                     severity=SEV["high"], urgency=urgency_for(SEV["high"]),
+                     group=group,
+-                    observed={"value": _finite(max_d2), "statistic": _finite(e["statistic"]),
++                    observed={"value": _finite(e["statistic"]), "statistic": _finite(e["statistic"]),
+                               "index": abs_idx, "run_length": int(e["run_length"])},
+                     threshold={"d2_limit": _finite(e["d2_limit"])},
+                     evidence={"d2": _finite(e["statistic"]),
+diff --git a/.claude/skills/industrial-sentinel/scripts/sentinelcore/robust.py b/.claude/skills/industrial-sentinel/scripts/sentinelcore/robust.py
+index 5e9fcc8..a52c8df 100644
+--- a/.claude/skills/industrial-sentinel/scripts/sentinelcore/robust.py
++++ b/.claude/skills/industrial-sentinel/scripts/sentinelcore/robust.py
+@@ -49,16 +49,21 @@ def chi2_quantile(q, k):
+ 
+ 
+ def robust_z(x, median, mad, sigma_overall=None):
+-    """0.6745 * (x - median) / MAD with graceful scale fallback."""
++    """0.6745 * (x - median) / MAD with graceful scale fallback.
++
++    MAD/0.6745 is the Gauss-consistent sigma; the documented robust z is
++    0.6745*(x-median)/MAD, i.e. (x-median)/sigma_MAD. When MAD is 0 the
++    fallback uses sigma_overall directly as the standard deviation (no
++    0.6745 factor — a std already is a std).
++    """
+     v = np.asarray(x, dtype=float)
+-    scale = None
+-    if mad is not None and np.isfinite(mad) and mad > 0:
+-        scale = float(mad) / 0.6745
+-    elif sigma_overall is not None and np.isfinite(sigma_overall) and sigma_overall > 0:
+-        scale = float(sigma_overall)
+-    if scale is None or median is None or not np.isfinite(median):
++    if median is None or not np.isfinite(median):
+         return np.full(v.shape, np.nan)
+-    return 0.6745 * (v - float(median)) / scale
++    if mad is not None and np.isfinite(mad) and mad > 0:
++        return 0.6745 * (v - float(median)) / float(mad)
++    if sigma_overall is not None and np.isfinite(sigma_overall) and sigma_overall > 0:
++        return (v - float(median)) / float(sigma_overall)
++    return np.full(v.shape, np.nan)
+ 
+ 
+ def robust_outliers(z, limit=3.5):
+@@ -154,10 +159,12 @@ def prepare_mahalanobis(cols, corr_flat, cholesky_lower, variances=None,
+         degradations.append("L3_too_few_columns_mahalanobis_skipped")
+         return None, [cols[i] for i in kept], degradations
+ 
+-    chol_full = np.asarray(cholesky_lower, dtype=float).reshape(len(cols), len(cols))
+-    L = chol_full[np.ix_(kept, kept)]
++    # L1 drops columns, so the stored factor of the FULL matrix is no longer a
++    # factor of the kept submatrix: slicing it yields the Schur-complement
++    # factor (diagonal != 1) and silently inflates every distance. Rebuild the
++    # Cholesky from the reduced correlation submatrix instead.
+     try:
+-        np.linalg.cholesky(L @ L.T)
++        L = np.linalg.cholesky(corr[np.ix_(kept, kept)])
+     except np.linalg.LinAlgError:
+         degradations.append("L3_cholesky_rebuild_failed_mahalanobis_skipped")
+         return None, [cols[i] for i in kept], degradations
