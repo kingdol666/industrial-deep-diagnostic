@@ -39,7 +39,7 @@ function setup(t) {
     db.prepare('DELETE FROM watch_policies WHERE line_id = ?').run(LINE);
     db.prepare('DELETE FROM production_line_members WHERE line_id = ?').run(LINE);
     db.prepare('DELETE FROM production_lines WHERE line_id = ?').run(LINE);
-    db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+    db.prepare('DELETE FROM users WHERE id IN (?, 900099)').run(user.id);
     rmSync(join(PROJECT_ROOT, WS_DIR), { recursive: true, force: true });
     config.integrations = previousIntegrations;
   });
@@ -49,6 +49,8 @@ function setup(t) {
     .run(LINE, 'session line', user.id);
   db.prepare("INSERT OR IGNORE INTO production_line_members(line_id, user_id, role) VALUES (?,?, 'manage')")
     .run(LINE, user.id);
+  db.prepare("INSERT OR IGNORE INTO users(id, username, password_hash, role) VALUES (900099,?,?, 'user')")
+    .run(`ws_stranger_${process.pid}`, 'x');
 }
 
 function cycleEntry(seq, i) {
@@ -155,7 +157,7 @@ test('watch run gets the digest in its question and a digest snapshot in the wor
     },
     trigger: () => {},
   };
-  await tickSchedules(new Date(Date.now() + 60_000).toISOString(), deps);
+  await tickSchedules(new Date(Date.now() + 60_000).toISOString(), { lineId: LINE, ...deps });
 
   assert.equal(calls.create.length, 1);
   const question = calls.create[0].userQuestion;

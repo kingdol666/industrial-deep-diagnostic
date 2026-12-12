@@ -35,6 +35,12 @@ const dueRows = db.prepare(`SELECT * FROM data_schedules
   WHERE enabled = 1 AND (next_run_at IS NULL OR next_run_at <= ?)
     AND (lease_until IS NULL OR lease_until < ?)
   ORDER BY next_run_at ASC LIMIT 5`);
+// Scoped claim (test seam + future per-line worker sharding): only rows of one
+// line are leased, so a test ticking fast never consumes another line's work.
+const dueRowsForLine = db.prepare(`SELECT * FROM data_schedules
+  WHERE line_id = ? AND enabled = 1 AND (next_run_at IS NULL OR next_run_at <= ?)
+    AND (lease_until IS NULL OR lease_until < ?)
+  ORDER BY next_run_at ASC LIMIT 5`);
 const insertRun = db.prepare(`INSERT INTO data_schedule_runs (schedule_id, run_id, status, started_at, finished_at, error)
   VALUES (@schedule_id, @run_id, @status, @started_at, @finished_at, @error)`);
 const listRunsStmt = db.prepare('SELECT * FROM data_schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT 50');
@@ -239,9 +245,9 @@ export function listScheduleRuns(actor, scheduleId) {
   return listRunsStmt.all(row.schedule_id);
 }
 
-function claimDue(now) {
+function claimDue(now, lineId = null) {
   return db.transaction(() => {
-    const due = dueRows.all(now, now);
+    const due = lineId ? dueRowsForLine.all(lineId, now, now) : dueRows.all(now, now);
     const lease = new Date(Date.parse(now) + LEASE_SECONDS * 1000).toISOString();
     for (const row of due) {
       db.prepare('UPDATE data_schedules SET lease_until=?, updated_at=? WHERE schedule_id=?')
@@ -444,7 +450,7 @@ export async function tickSchedules(now = nowIso(), overrides = {}) {
   lastTickError = null;
   const results = [];
   try {
-    for (const row of claimDue(now)) {
+    for (const row of claimDue(now, overrides.lineId ?? null)) {
       try {
         results.push(await executeSchedule(row, deps));
       } catch (err) {
