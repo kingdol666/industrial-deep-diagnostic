@@ -25,7 +25,7 @@
       </ul>
     </aside>
     <div class="watch-body">
-      <WatchPanel v-if="lineId" :key="lineId" :line-id="lineId" :can-manage="canManage" />
+      <WatchPanel v-if="lineId" :key="lineId" :line-id="lineId" :line-name="selectedLine?.name || ''" :can-manage="canManage" />
       <p v-else class="hint">{{ $t('lines.watch.selectLine') }}</p>
     </div>
   </div>

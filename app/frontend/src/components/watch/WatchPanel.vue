@@ -110,6 +110,7 @@ import NotifyChannelCard from './NotifyChannelCard.vue';
 
 const props = defineProps({
   lineId: { type: String, required: true },
+  lineName: { type: String, default: '' },
   canManage: { type: Boolean, default: false },
 });
 const { t } = useI18n();
@@ -142,7 +143,7 @@ const health = computed(() => {
 });
 
 const renderedPreview = computed(() => {
-  const name = '{{line_name}}';
+  const name = props.lineName || '{{line_name}}';
   const brief = draft.value.task_brief || '';
   const sample = {
     line_name: name, window_from: '2026-12-12T08:00:00+08:00', window_to: '2026-12-12T12:00:00+08:00',

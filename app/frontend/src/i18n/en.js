@@ -151,7 +151,7 @@ export default {
     review: { confirmed: 'Confirmed', automatic: 'Automatic', curated: 'Curated' },
     watch: {
       kicker: '03 / Watchdog', title: 'Watchdog & Dispatch', hint: 'Schedule a task brief; alerts are routed to the right analysis automatically.',
-      policy: 'Watch policy', taskBrief: 'Task brief (sent to the agent every round)', taskBriefHint: 'Template variables: {{line_name}} {{window_from}} {{window_to}} {{window_rows}} {{session_digest}} {{date}}',
+      policy: 'Watch policy', taskBrief: 'Task brief (sent to the agent every round)', taskBriefHint: 'Template variables: line_name / window_from / window_to / window_rows / session_digest / date (click a chip below to insert)',
       insertVar: 'Insert variable', preview: 'Rendered preview', previewEmpty: '(task brief is empty)',
       cadence: 'Cadence (minutes)', windowRows: 'Window rows', autoResolve: 'Auto-resolve after N clean windows',
       digestBudget: 'Digest budget (chars)', tailEntries: 'Digest tail entries',
