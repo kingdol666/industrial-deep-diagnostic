@@ -10,6 +10,7 @@ import { Router } from 'express';
 import {
   getWatchPolicy, upsertWatchPolicy, enableWatch, disableWatch, watchOverview, watchRunNow,
 } from '../services/watch-policy.service.mjs';
+import { listWatchSession, getWatchSessionDigest, compactWatchSession } from '../services/watch-session.service.mjs';
 import logger from '../utils/logger.mjs';
 
 const router = Router();
@@ -36,5 +37,12 @@ router.post('/lines/:lineId/watch/enable', wrap((req) => enableWatch(req.user, r
 router.post('/lines/:lineId/watch/disable', wrap((req) => disableWatch(req.user, req.params.lineId)));
 router.post('/lines/:lineId/watch/run-now', wrap((req) => watchRunNow(req.user, req.params.lineId)));
 router.get('/lines/:lineId/watch/overview', wrap((req) => watchOverview(req.user, req.params.lineId)));
+
+// 值班会话 (PR4): append-only operations log + budgeted digest.
+router.get('/lines/:lineId/watch/session', wrap((req) => listWatchSession(req.user, req.params.lineId, {
+  page: req.query.page, pageSize: req.query.page_size ?? req.query.pageSize, kind: req.query.kind,
+})));
+router.get('/lines/:lineId/watch/session/digest', wrap((req) => getWatchSessionDigest(req.user, req.params.lineId)));
+router.post('/lines/:lineId/watch/session/compact', wrap((req) => compactWatchSession(req.user, req.params.lineId)));
 
 export default router;

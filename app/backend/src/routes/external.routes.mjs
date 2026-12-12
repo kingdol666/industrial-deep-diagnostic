@@ -35,6 +35,7 @@ import {
 } from '../services/external.service.mjs';
 import { resolveOwnerId } from '../services/tenancy.mjs';
 import { getWatchPolicy, upsertWatchPolicy, watchOverview, watchRunNow } from '../services/watch-policy.service.mjs';
+import { listWatchSession } from '../services/watch-session.service.mjs';
 import { ANALYSIS_INTENTS } from '../engine/claude-client.mjs';
 import { supportedIntentsFor } from '../services/intent-capability.service.mjs';
 import { engineSupportsSessionChat } from '../services/session-integrity.service.mjs';
@@ -143,6 +144,17 @@ router.get('/v1/watch/overview', async (req, res) => {
   }
 });
 
+router.get('/v1/watch/session', async (req, res) => {
+  try {
+    const lineId = req.query.lineId ?? req.query.line_id;
+    res.json({ success: true, data: listWatchSession(req.user, lineId, {
+      page: req.query.page, pageSize: req.query.page_size ?? req.query.pageSize, kind: req.query.kind,
+    }) });
+  } catch (err) {
+    sendError(res, err, 'EXTERNAL_WATCH_SESSION_ERROR');
+  }
+});
+
 router.post('/v1/watch/run-now', async (req, res) => {
   try {
     const body = req.body || {};
@@ -191,6 +203,7 @@ router.get('/v1/capabilities', async (req, res) => {
             'PUT /api/external/v1/watch/policies',
             'GET /api/external/v1/watch/policies?lineId=',
             'GET /api/external/v1/watch/overview?lineId=',
+            'GET /api/external/v1/watch/session?lineId=&page=',
             'POST /api/external/v1/watch/run-now',
           ],
           events: ['incident_update', 'dispatch_update', 'watch_cycle', 'watch_health'],
