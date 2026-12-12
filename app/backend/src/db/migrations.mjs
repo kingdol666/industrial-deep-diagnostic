@@ -805,6 +805,30 @@ export const MIGRATIONS = [
       `);
     },
   },
+  {
+    // Notification channels (watchdog plan PR9): outbound webhooks for
+    // incident/dispatch/watch events. HMAC-signed; per-line or global.
+    version: 18,
+    name: 'notify-channels',
+    detect: (db) => tableExists(db, 'notify_channels'),
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS notify_channels (
+          id TEXT PRIMARY KEY,
+          line_id TEXT,
+          kind TEXT NOT NULL DEFAULT 'webhook',
+          url TEXT NOT NULL,
+          secret TEXT NOT NULL,
+          events_json TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          created_by INTEGER,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_notify_channels_line ON notify_channels(line_id);
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);

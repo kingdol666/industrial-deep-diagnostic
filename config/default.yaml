@@ -138,6 +138,12 @@ diagnosis:
   # replayed via POST /api/incidents/:id/dispatch-now. 0 pauses dispatch.
   watch_max_active_dispatches: 2
 
+# --- Notifications (watchdog PR9) ---
+# Outbound webhook delivery for incident_update/dispatch_update/watch_cycle/
+# watch_health. 0 disables the process notifier (channels remain testable).
+notifications:
+  enabled: 1
+
 # --- Data Paths (relative to project root) ---
 data:
   dir: "data"
