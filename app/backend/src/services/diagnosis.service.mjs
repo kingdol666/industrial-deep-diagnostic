@@ -1697,7 +1697,7 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               try {
                 const { executePendingForRun, handleDispatchRunCompletion } = await import('./dispatch-executor.service.mjs');
                 await executePendingForRun(runId);
-                handleDispatchRunCompletion(runId);
+                await handleDispatchRunCompletion(runId);
               } catch (e) {
                 logger.warn(`Dispatch execution failed for ${runId}: ${e.message}`, { context: 'Dispatch', runId });
               }
@@ -1734,6 +1734,14 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               } catch (e) {
                 logger.warn(`Schedule reconcile failed for ${runId}: ${e.message}`, { context: 'Scheduler', runId });
               }
+              // A FAILED dispatched run must not leave its decision 'dispatched'
+              // or its incident 'analyzing' — close the dispatch lifecycle.
+              try {
+                const { handleDispatchRunCompletion } = await import('./dispatch-executor.service.mjs');
+                await handleDispatchRunCompletion(runId);
+              } catch (e) {
+                logger.warn(`Dispatch failure bookkeeping failed for ${runId}: ${e.message}`, { context: 'Dispatch', runId });
+              }
               // Failed watch runs are logged too — an unattended failure must be
               // visible in the 值班会话, not only in the run table.
               try {
@@ -1754,6 +1762,12 @@ async function executeDiagnosis(runId, run, isRetry = false) {
             reconcileRunOutcome(runId, { status: 'failed', error: errorMessage });
           } catch (e) {
             logger.warn(`Schedule reconcile failed for ${runId}: ${e.message}`, { context: 'Scheduler', runId });
+          }
+          try {
+            const { handleDispatchRunCompletion } = await import('./dispatch-executor.service.mjs');
+            await handleDispatchRunCompletion(runId);
+          } catch (e) {
+            logger.warn(`Dispatch failure bookkeeping failed for ${runId}: ${e.message}`, { context: 'Dispatch', runId });
           }
           try {
             const { appendCycleFromRun } = await import('./watch-session.service.mjs');

@@ -380,6 +380,16 @@ function accountCleanWindow(run, seenSignatures, policyRow, at) {
   }
 }
 
+/** A dispatched run failed before producing anything — return to open. */
+export function markIncidentOpenForReplay(incidentId, { runId = null, reason = '派单失败' } = {}) {
+  const incident = S().incidentById.get(String(incidentId || ''));
+  if (!incident) return null;
+  if (incident.status !== 'analyzing') return incident;
+  S().setStatus.run('open', nowIso(), incident.incident_id);
+  logIncidentEvent(incident, 'open', { reason: `dispatch_failed: ${reason}`, ...(runId ? { run_id: runId } : {}) });
+  return S().incidentById.get(incident.incident_id);
+}
+
 /** Context bundle handed to a dispatched run (PR7 writes it next to the run). */
 export function buildIncidentContext(incidentId) {
   const incident = S().incidentById.get(String(incidentId || ''));

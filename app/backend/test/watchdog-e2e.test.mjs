@@ -172,7 +172,7 @@ test('T2 abnormal window → incident → dispatch → advised; T3 recurrence es
   const ws = join(WS_DIR, 'dispatched-1');
   writeFileSync(join(PROJECT_ROOT, ws, 'report.md'), '# 报告\n建议复核供气压力\n');
   db.prepare("UPDATE diagnostic_runs SET status='completed', workspace_path=? WHERE run_id='DSP-1'").run(ws);
-  handleDispatchRunCompletion('DSP-1');
+  await handleDispatchRunCompletion('DSP-1');
   detail = getIncident(user, incidentId);
   assert.equal(detail.status, 'advised');
 
