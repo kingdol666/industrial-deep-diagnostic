@@ -378,6 +378,29 @@ function maybeAutoPauseWatch(row) {
   return true;
 }
 
+/**
+ * Reconcile a schedule's run row with the run's TERMINAL state (watchdog
+ * hotfix 2026-12-12): the scheduler marks 'started' at dispatch time, but the
+ * child run finishes later. Without this, `last_status` stays 'started'
+ * forever and provider failures can never trip the consecutive-failure
+ * auto-pause. Called best-effort from the diagnosis completion chokepoint.
+ */
+export function reconcileRunOutcome(runId, { status, error = null } = {}) {
+  const row = db.prepare('SELECT * FROM data_schedule_runs WHERE run_id = ? ORDER BY id DESC LIMIT 1').get(String(runId || ''));
+  if (!row) return null;
+  const sched = byId.get(row.schedule_id);
+  if (!sched) return null;
+  const now = nowIso();
+  const ok = status === 'completed';
+  const message = ok ? null : String(error || status || 'failed').slice(0, 500);
+  db.prepare('UPDATE data_schedule_runs SET status=?, finished_at=?, error=? WHERE id=?')
+    .run(ok ? 'completed' : 'failed', now, message, row.id);
+  db.prepare(`UPDATE data_schedules SET last_status=?, last_error=?, updated_at=? WHERE schedule_id=?`)
+    .run(ok ? 'completed' : 'failed', message, now, row.schedule_id);
+  const autoPaused = ok ? false : maybeAutoPauseWatch(sched);
+  return { schedule_id: row.schedule_id, status: ok ? 'completed' : 'failed', auto_paused: autoPaused };
+}
+
 async function executeSchedule(row, deps) {
   if (row.kind === 'watch') return executeWatchSchedule(row, deps);
   const owner = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(row.owner_user_id);
