@@ -157,6 +157,73 @@ function ensureFolder(folderName, folderPath, user) {
   return ensure.immediate();
 }
 
+// ── Incremental watermarks (watchdog plan PR1) ──────────────────────────────
+// Per (source, line): max timestamp of the last SUCCESSFULLY staged window.
+// Incremental pulls ask the source for rows newer than `last_ts` (the `from`
+// query param — a caller-supplied `from` always wins) and advance the
+// watermark ONLY after the window validates and lands on disk. Statements are
+// lazy (the v14 table may not exist on a schema that predates the migration
+// having run in THIS process — same pattern as knowledge-promote's v13 fix).
+
+let watermarkStmts = null;
+function watermarkStatements() {
+  if (watermarkStmts) return watermarkStmts;
+  watermarkStmts = {
+    get: db.prepare('SELECT * FROM source_watermarks WHERE source_id = ? AND line_id = ?'),
+    upsert: db.prepare(`INSERT INTO source_watermarks(source_id, line_id, last_ts, last_sha256, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(source_id, line_id) DO UPDATE SET
+        last_ts = excluded.last_ts, last_sha256 = excluded.last_sha256, updated_at = excluded.updated_at`),
+  };
+  return watermarkStmts;
+}
+
+/** Current watermark row for (source, line), or null. Public for schedulers. */
+export function getWatermark(sourceId, lineId) {
+  return watermarkStatements().get.get(sourceId, lineId) ?? null;
+}
+
+/** Test seam: the default DB-backed store (inject a fake in unit tests). */
+export function dbWatermarkStore() {
+  return {
+    get: (sourceId, lineId) => getWatermark(sourceId, lineId),
+    advance: (sourceId, lineId, { lastTs, sha256, at }) => {
+      watermarkStatements().upsert.run(sourceId, lineId, lastTs, sha256, at);
+      return { source_id: sourceId, line_id: lineId, last_ts: lastTs, last_sha256: sha256, updated_at: at };
+    },
+  };
+}
+
+/**
+ * Count staged rows whose timestamp is strictly after `afterIso`. Used to
+ * report honest incremental metrics even when the source ignores `from`.
+ * The normalized window is well-formed CSV with an ISO timestamp column, so a
+ * tolerant split is enough (no embedded commas in ISO timestamps).
+ */
+function countRowsAfter(csvText, timestampColumn, afterIso) {
+  const after = Date.parse(afterIso);
+  if (!Number.isFinite(after)) return 0;
+  const lines = csvText.split(/\r?\n/);
+  if (lines.length < 2) return 0;
+  const header = lines[0].split(',').map((h) => h.replace(/^"|"$/g, '').trim());
+  const idx = header.indexOf(timestampColumn);
+  if (idx < 0) return 0;
+  let count = 0;
+  for (let i = 1; i < lines.length; i += 1) {
+    if (!lines[i]) continue;
+    const cell = (lines[i].split(',')[idx] || '').replace(/^"|"$/g, '').trim();
+    const ms = Date.parse(cell);
+    if (Number.isFinite(ms) && ms > after) count += 1;
+  }
+  return count;
+}
+
+/** Compact window interval for an auto filename, e.g. 20261212T030000Z. */
+function windowSlug(iso) {
+  const compact = String(iso || '').replace(/[^0-9TZ]/g, '').slice(0, 18);
+  return compact || 'na';
+}
+
 async function readCapped(res, maxBytes) {
   if (!res.body) throw fail(502, 'DATA_SOURCE_FETCH_FAILED', '响应没有正文');
   const reader = res.body.getReader();
@@ -184,12 +251,36 @@ async function readCapped(res, maxBytes) {
  */
 export async function pullDataSource({
   user, sourceId, params, filename,
+  incremental = false, lineId = null, watermarkStore = null,
   urlGuard = assertPublicHttpUrl, fetchImpl = fetch,
 }) {
   const source = resolveSource(sourceId);
   if (source.format !== 'csv') throw fail(500, 'DATA_SOURCE_CONFIG_INVALID', 'only format=csv is supported');
   const query = validateParams(params);
-  const name = safeFilename(source, filename);
+  const autoName = filename === undefined || filename === null || filename === '';
+  let name = safeFilename(source, filename);
+
+  // Incremental mode: resolve the line key, read the watermark, and let the
+  // previous window end become the `from` cursor unless the caller set one.
+  let incrementalMeta = null;
+  let wmStore = null;
+  if (incremental) {
+    const keyLine = lineId || source.defaultLineId || null;
+    if (!keyLine) throw fail(400, 'DATA_SOURCE_LINE_REQUIRED', '增量拉取需要 lineId（或源配置 default_line_id）');
+    wmStore = watermarkStore || dbWatermarkStore();
+    const previous = await wmStore.get(source.id, keyLine);
+    const explicitFrom = Object.hasOwn(query, 'from');
+    if (previous?.last_ts && !explicitFrom) query.from = previous.last_ts;
+    incrementalMeta = {
+      line_id: keyLine,
+      first_run: !previous?.last_ts,
+      previous_last_ts: previous?.last_ts ?? null,
+      requested_from: Object.hasOwn(query, 'from') ? query.from : null,
+      duplicate: false,
+      new_rows: null,
+      advanced: false,
+    };
+  }
 
   const target = new URL(source.url);
   let body;
@@ -273,6 +364,26 @@ export async function pullDataSource({
     throw err;
   }
 
+  // Incremental bookkeeping is computed from the VALIDATED window (never from
+  // the request): honest duplicate detection even when the source ignores the
+  // `from` cursor. A duplicate still stages (callers get a consistent path)
+  // but never advances the watermark.
+  if (incrementalMeta) {
+    const end = normalized.manifest.end;
+    if (incrementalMeta.previous_last_ts) {
+      const endMs = Date.parse(end);
+      const prevMs = Date.parse(incrementalMeta.previous_last_ts);
+      incrementalMeta.duplicate = Number.isFinite(endMs) && Number.isFinite(prevMs) && endMs <= prevMs;
+      incrementalMeta.new_rows = incrementalMeta.duplicate
+        ? 0
+        : countRowsAfter(normalized.csv, normalized.manifest.timestamp_column, incrementalMeta.previous_last_ts);
+    }
+    incrementalMeta.window = { from: normalized.manifest.start, to: end };
+    if (autoName) {
+      name = `${source.id}-${windowSlug(normalized.manifest.start)}_${windowSlug(end)}.csv`;
+    }
+  }
+
   const folderName = folderNameFor(source.id, user);
   const folderPath = join(dataDir(), folderName);
   ensureFolder(folderName, folderPath, user);
@@ -293,7 +404,22 @@ export async function pullDataSource({
 
   const sha256 = createHash('sha256').update(normalized.csv).digest('hex');
   const dataPath = projectPath(finalPath);
-  logger.info(`Data source pulled: ${source.id} → ${dataPath} (${normalized.manifest.bytes} bytes, ${normalized.manifest.rows} rows, sha256=${sha256.slice(0, 12)}…)`, { context: 'DataSource' });
+
+  // Advance only now — the window validated and landed on disk. An unchanged
+  // (duplicate) window keeps the previous cursor untouched.
+  if (incrementalMeta && !incrementalMeta.duplicate) {
+    const advanced = await wmStore.advance(source.id, incrementalMeta.line_id, {
+      lastTs: normalized.manifest.end,
+      sha256,
+      at: new Date().toISOString(),
+    });
+    incrementalMeta.advanced = Boolean(advanced);
+    incrementalMeta.last_ts = advanced?.last_ts ?? normalized.manifest.end;
+  } else if (incrementalMeta) {
+    incrementalMeta.last_ts = incrementalMeta.previous_last_ts;
+  }
+
+  logger.info(`Data source pulled: ${source.id} → ${dataPath} (${normalized.manifest.bytes} bytes, ${normalized.manifest.rows} rows, sha256=${sha256.slice(0, 12)}…)${incrementalMeta ? ` [incremental ${incrementalMeta.window.from}..${incrementalMeta.window.to}${incrementalMeta.duplicate ? ', duplicate' : ''}]` : ''}`, { context: 'DataSource' });
 
   return {
     source_id: source.id,
@@ -308,6 +434,7 @@ export async function pullDataSource({
     content_type: contentType || null,
     fetched_at: normalized.context.source.fetched_at,
     validation: normalized.validation,
+    ...(incrementalMeta ? { incremental: incrementalMeta } : {}),
     ...(source.defaultLineId ? { default_line_id: source.defaultLineId } : {}),
     ...(source.defaultIntent ? { default_intent: source.defaultIntent } : {}),
   };
