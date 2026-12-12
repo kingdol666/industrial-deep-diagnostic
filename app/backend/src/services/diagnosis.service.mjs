@@ -1586,7 +1586,8 @@ async function executeDiagnosis(runId, run, isRetry = false) {
         }
         // Handle completion
         try {
-          const runDir = await findLatestRunDir(workspaceScene, preExistingDirs, Boolean(run.line_id));
+          const runDir = await findLatestRunDir(workspaceScene, preExistingDirs, Boolean(run.line_id),
+            REQUIRED_ARTIFACTS[run.analysis_intent] ?? null);
           let workspacePath = null, reportPath = null, score = null, verdict = null;
           let outcomeSource = null;
           if (runDir) {
@@ -1626,6 +1627,14 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               stmts.failRun.run({ runId, error });
               emit(runId, { type: 'status', data: { status: 'failed', runId, error } });
               emit(runId, { type: 'complete', data: { status: 'failed', runId, error } });
+              // False-success forks are terminal failures like any other: the
+              // schedule row must reconcile (else last_status sticks at
+              // started and auto-pause never accumulates) and the unattended
+              // watch session must record the failed cycle (#39b).
+              const { reconcileRunOutcome } = await import('./schedule.service.mjs');
+              reconcileRunOutcome(runId, { status: 'failed', error });
+              const { appendCycleFromRun } = await import('./watch-session.service.mjs');
+              appendCycleFromRun(runId);
             } else if (!reportPath && !run.report_path) {
               const error = 'Agent ended without producing report.md (pipeline incomplete at end_turn) — marked failed to prevent false success';
               updateStatus(runId, 'failed');
@@ -1638,6 +1647,10 @@ async function executeDiagnosis(runId, run, isRetry = false) {
                 type: 'complete',
                 data: { status: 'failed', runId, error },
               });
+              const { reconcileRunOutcome } = await import('./schedule.service.mjs');
+              reconcileRunOutcome(runId, { status: 'failed', error });
+              const { appendCycleFromRun } = await import('./watch-session.service.mjs');
+              appendCycleFromRun(runId);
             } else {
               updateStatus(runId, 'completed');
               stmts.completeRun.run({
@@ -1920,7 +1933,7 @@ export function snapshotWorkspaceDirs() {
   return new Set(readdirSync(WORKSPACE_DIR));
 }
 
-async function findLatestRunDir(sceneName, knownDirs = new Set(), exact = false) {
+export async function findLatestRunDir(sceneName, knownDirs = new Set(), exact = false, requiredArtifacts = null) {
   if (!existsSync(WORKSPACE_DIR)) return null;
   const entries = await readdir(WORKSPACE_DIR);
   const escapedName = sceneName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1935,6 +1948,13 @@ async function findLatestRunDir(sceneName, knownDirs = new Set(), exact = false)
     patterns.push(new RegExp(`_${slugName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
   }
   const dirMatches = (entry) => patterns.some((p) => p.test(entry));
+  // A wrong-named candidate is only adoptable when it carries this intent's
+  // required products (watch/quick-screen: sentinel/alert.json + report html).
+  // Keeps the fallback from adopting an empty or unrelated scratch directory.
+  const carriesRequiredArtifacts = (fullPath) => {
+    if (!Array.isArray(requiredArtifacts) || requiredArtifacts.length === 0) return false;
+    return requiredArtifacts.every((rel) => existsSync(join(fullPath, rel)));
+  };
 
   // Collect all matching dirs, excluding known ones (from snapshot)
   // and directories already claimed by other runs in the DB
@@ -1964,13 +1984,30 @@ async function findLatestRunDir(sceneName, knownDirs = new Set(), exact = false)
       }
     } catch {}
   }
-  if (latest || exact) return latest;
+  if (latest) return latest;
+  // Live-found defect (#39, 2026-12-12): a line run (exact) whose agent created
+  // the workspace under a wrong name (e.g. `run_<epoch>` instead of the given
+  // `iddline_<runId>` scene) used to be unadoptable — the run failed at the
+  // required-artifact gate even though the agent had written every product.
+  // Exact runs now share the unambiguous-new-dir rule with one tightening:
+  // the single candidate must carry this intent's required artifacts, so the
+  // fallback cannot adopt an empty or unrelated scratch directory. Ambiguous
+  // (>=2) candidates are still refused — never adopt on a guess.
+  if (unmatchedNew.length === 1 && (!exact || carriesRequiredArtifacts(unmatchedNew[0].path))) {
+    if (exact) {
+      logger.warn(
+        `Run dir adopted by artifact fallback: scene "${sceneName}" had no suffixed match; `
+        + `adopting the single artifact-bearing new dir "${unmatchedNew[0].entry}"`,
+        { context: 'Diagnosis' },
+      );
+    }
+    return unmatchedNew[0].path;
+  }
   // Scene-name fallback: the agent may name the run dir after its own scene key
   // instead of the DB scene_name (e.g. "_eval_cnc_spindle_wear" vs "_data").
   // Only accept it when it is UNAMBIGUOUS — exactly one unclaimed directory was
   // created during this run window. Two concurrent runs used to adopt each
   // other's newest directory here, wiring run A's result to run B's artifacts.
-  if (unmatchedNew.length === 1) return unmatchedNew[0].path;
   if (unmatchedNew.length > 1) {
     logger.warn(
       `Ambiguous run directory: ${unmatchedNew.length} unclaimed dirs created during this run `

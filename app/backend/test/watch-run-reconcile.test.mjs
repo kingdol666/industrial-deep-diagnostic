@@ -110,3 +110,26 @@ test('a completed run resets the failure streak', (t) => {
 test('runs with no schedule row are a no-op', () => {
   assert.equal(reconcileRunOutcome('NO-SUCH-RUN', { status: 'failed' }), null);
 });
+
+// ── #39b guard (2026-12-12 live round): the two false-success forks in the
+// completion handler (missing required artifacts / missing report.md) emit a
+// failure but used to skip reconcileRunOutcome + watch-session bookkeeping —
+// `last_status` stuck at 'started' and the failed unattended cycle was
+// invisible in the 值班会话. Source-level guard: both forks must be hooked.
+test('false-success forks reconcile the schedule row and log the watch cycle (#39b)', async (t) => {
+  setup(t);
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/services/diagnosis.service.mjs', import.meta.url), 'utf8');
+  const gateIdx = src.indexOf('const missingRequired = missingRequiredArtifacts(');
+  assert.ok(gateIdx > 0, 'artifact gate found');
+  // Both false-success fork bodies live between the gate and the next `status`
+  // event handler; each must reconcile and append the cycle.
+  const region = src.slice(gateIdx, src.indexOf('reconcileRunOutcome', gateIdx) + 4000);
+  const forks = region.split('Run ended without required artifacts').length - 1
+    + region.split('Agent ended without producing report.md').length - 1;
+  assert.equal(forks, 2, 'both false-success forks present');
+  const reconciles = (region.match(/reconcileRunOutcome\(runId, \{ status: 'failed'/g) || []).length;
+  const appends = (region.match(/appendCycleFromRun\(runId\)/g) || []).length;
+  assert.ok(reconciles >= 2, `both forks call reconcileRunOutcome (found ${reconciles})`);
+  assert.ok(appends >= 2, `both forks call appendCycleFromRun (found ${appends})`);
+});
