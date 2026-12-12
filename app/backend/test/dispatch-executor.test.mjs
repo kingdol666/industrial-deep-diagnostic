@@ -117,6 +117,7 @@ test('pending decision executes: bound to the line, context snapshot written, in
   assert.equal(created.lineId, LINE);
   assert.equal(created.analysisIntent, 'deep-diagnosis');
   assert.equal(created.ownerUserId.id, user.id);
+  assert.equal(created.timeoutMinutes, 60, 'dispatch timeout comes from config (deep-diagnosis needs >30m)');
   assert.ok(created.userQuestion.includes(incidentId));
   assert.ok(created.userQuestion.includes('incident-context/1.0'), 'authoritative context embedded inline');
   assert.ok(created.userQuestion.includes('原样'), 'agent instructed to persist it verbatim');
@@ -182,15 +183,18 @@ test('completion hook: completed → advised, failed → decision failed', async
   const ws = join(PROJECT_ROOT, WS_DIR, 'dispatched-1');
   writeFileSync(join(ws, 'report.md'), '# 报告\n提高冷却水流量并复核供气压力\n');
   db.prepare("UPDATE diagnostic_runs SET status='completed', workspace_path=? WHERE run_id='DSPRUN-1'").run(ws);
-  const advised = handleDispatchRunCompletion('DSPRUN-1');
+  const advised = await handleDispatchRunCompletion('DSPRUN-1');
   assert.equal(advised.incident, 'advised');
   assert.equal(getIncident(user, incidentId).status, 'advised');
 
-  // A failed dispatched run flips its decision to failed.
+  // A failed dispatched run flips its decision to failed and returns the
+  // incident from analyzing back to open (replayable).
+  db.prepare("UPDATE incidents SET status='analyzing' WHERE incident_id = ?").run(incidentId);
   db.prepare(`INSERT INTO diagnostic_runs(run_id,name,scene_name,data_path,status,line_id,owner_user_id,analysis_intent)
     VALUES ('DSPRUN-F','f','dispatch_x','data/x.csv','failed',?,?, 'deep-diagnosis')`).run(LINE, user.id);
   db.prepare("UPDATE dispatch_decisions SET status='dispatched', dispatched_run_id='DSPRUN-F' WHERE decision_id=(SELECT decision_id FROM dispatch_decisions WHERE incident_id=? ORDER BY created_at DESC LIMIT 1)")
     .run(incidentId);
-  const failed = handleDispatchRunCompletion('DSPRUN-F');
+  const failed = await handleDispatchRunCompletion('DSPRUN-F');
   assert.equal(failed.status, 'failed');
+  assert.equal(getIncident(user, incidentId).status, 'open', 'failed dispatch returns the incident to open (replayable), never a lying analyzing state');
 });

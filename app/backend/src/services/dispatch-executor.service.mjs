@@ -130,6 +130,12 @@ function recordDecisionEvent(decision, status, extra = {}) {
   }
 }
 
+/** Dispatch run budget: deep-diagnosis routinely exceeds the old 30 min cap. */
+function dispatchTimeoutMinutes() {
+  const n = Number(config.diagnosis?.dispatch_timeout_minutes);
+  return Number.isFinite(n) && n > 0 ? n : 60;
+}
+
 function maxActiveDispatches() {
   const n = Number(config.diagnosis?.watch_max_active_dispatches);
   return Number.isFinite(n) && n >= 0 ? n : 2;
@@ -184,7 +190,7 @@ export async function executeDecision(decisionId, deps = {}) {
       knowledgePolicy,
       userQuestion: question,
       reportLanguage: watchRun?.report_language || 'zh',
-      timeoutMinutes: 30,
+      timeoutMinutes: dispatchTimeoutMinutes(),
       executeImmediately: true,
       userId: incidentOwnerId(decision.line_id),
       ownerUserId: incidentOwnerUser(decision.line_id),
@@ -229,7 +235,7 @@ export async function executePendingForRun(runId, deps = {}) {
  * chokepoint). Completed → incident advised; failed → decision failed (replay
  * available via dispatch-now).
  */
-export function handleDispatchRunCompletion(runId) {
+export async function handleDispatchRunCompletion(runId) {
   const run = S().runByScene.get(String(runId || ''));
   if (!run || !String(run.analysis_intent || '').length) return null;
   const decision = S().dispatchedByRun.get(run.run_id);
@@ -252,6 +258,17 @@ export function handleDispatchRunCompletion(runId) {
   if (['failed', 'interrupted', 'stopped'].includes(run.status)) {
     S().markFailed.run(`派单运行终态 ${run.status}: ${String(run.error_message || '').slice(0, 300)}`, nowIso(), decision.decision_id);
     recordDecisionEvent(decision, 'failed', { reason: `派单运行终态 ${run.status}` });
+    // The incident must not keep pretending a run is analysing: return it to
+    // 'open' so the board shows "needs replay", and log the transition.
+    const incident = S().incident.get(decision.incident_id);
+    if (incident && incident.status === 'analyzing') {
+      try {
+        const { markIncidentOpenForReplay } = await import('./dispatch.service.mjs');
+        markIncidentOpenForReplay(decision.incident_id, { runId: run.run_id, reason: `派单运行终态 ${run.status}` });
+      } catch (e) {
+        logger.warn(`Incident reopen-for-replay failed for ${decision.incident_id}: ${e.message}`, { context: 'Dispatch' });
+      }
+    }
     return { decision_id: decision.decision_id, status: 'failed' };
   }
   return null;

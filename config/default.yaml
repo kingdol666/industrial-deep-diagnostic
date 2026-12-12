@@ -137,6 +137,10 @@ diagnosis:
   # (scene_name dispatch_*). Capped decisions become `skipped` and can be
   # replayed via POST /api/incidents/:id/dispatch-now. 0 pauses dispatch.
   watch_max_active_dispatches: 2
+  # Dispatched run budget (minutes). Deep-diagnosis under slow providers
+  # routinely needs 40-60 min; 30 min produced omp_timeout in the 2026-12-12
+  # real round.
+  dispatch_timeout_minutes: 60
 
 # --- Notifications (watchdog PR9) ---
 # Outbound webhook delivery for incident_update/dispatch_update/watch_cycle/
