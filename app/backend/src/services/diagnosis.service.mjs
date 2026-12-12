@@ -1684,6 +1684,14 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               } catch (e) {
                 logger.warn(`Watch session append failed for ${runId}: ${e.message}`, { context: 'Watch', runId });
               }
+              // Dispatch evaluation (PR5): incidents + routing decisions. Same
+              // best-effort discipline — never disturbs the terminal state.
+              try {
+                const { evaluateDispatchForRun } = await import('./dispatch.service.mjs');
+                await evaluateDispatchForRun(runId);
+              } catch (e) {
+                logger.warn(`Dispatch evaluation failed for ${runId}: ${e.message}`, { context: 'Dispatch', runId });
+              }
             }
           } else {
             questionSessions.delete(runId);

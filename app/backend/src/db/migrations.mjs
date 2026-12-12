@@ -756,6 +756,55 @@ export const MIGRATIONS = [
       `);
     },
   },
+  {
+    // Dispatch decisions + incidents (watchdog plan PR5). An incident is the
+    // durable identity of one alert signature on one line; decisions are the
+    // auditable routing outcomes (including every suppressed reason).
+    version: 17,
+    name: 'watch-incidents-decisions',
+    detect: (db) => tableExists(db, 'incidents') && tableExists(db, 'dispatch_decisions'),
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS incidents (
+          incident_id TEXT PRIMARY KEY,
+          line_id TEXT NOT NULL,
+          signature TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('open','analyzing','advised','resolved','auto_resolved','closed')),
+          first_seen_at TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL,
+          windows_detected INTEGER NOT NULL DEFAULT 1,
+          windows_clear INTEGER NOT NULL DEFAULT 0,
+          severity_peak TEXT NOT NULL,
+          title TEXT NOT NULL,
+          payload_json TEXT,
+          resolved_by TEXT,
+          reopen_count INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_incidents_line_status ON incidents(line_id, status);
+        CREATE INDEX IF NOT EXISTS idx_incidents_signature ON incidents(signature);
+        CREATE TABLE IF NOT EXISTS dispatch_decisions (
+          decision_id TEXT PRIMARY KEY,
+          incident_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          line_id TEXT NOT NULL,
+          intent TEXT NOT NULL,
+          harness TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('pending','dispatching','dispatched','skipped','failed','suppressed')),
+          reason TEXT NOT NULL,
+          match_trace_json TEXT NOT NULL,
+          window_end TEXT NOT NULL,
+          idempotency_key TEXT NOT NULL UNIQUE,
+          dispatched_run_id TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_decisions_incident ON dispatch_decisions(incident_id);
+        CREATE INDEX IF NOT EXISTS idx_decisions_line_status ON dispatch_decisions(line_id, status);
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);

@@ -96,7 +96,7 @@ test('a due watch schedule fires: incremental pull, rendered brief + no-ask ques
 
   const events = [];
   const off = subscribeServerEvents((e) => events.push(e));
-  const result = await tickSchedules(future(), deps);
+  const result = await tickSchedules(future(), { lineId: LINE, ...deps });
   off();
   const mine = result.results.find((r) => r.schedule_id === schedule.schedule_id);
   assert.ok(mine, 'watch schedule fired');
@@ -145,7 +145,7 @@ test('a duplicate window is skipped: no analysis run, neutral schedule status', 
   };
   const { deps, calls } = fakeDeps({ pulled: duplicated });
 
-  const result = await tickSchedules(future(), deps);
+  const result = await tickSchedules(future(), { lineId: LINE, ...deps });
   const mine = result.results.find((r) => r.schedule_id === schedule.schedule_id);
   assert.equal(mine.status, 'skipped');
   assert.equal(mine.reason, 'duplicate_window');
@@ -163,11 +163,11 @@ test('three consecutive failures auto-pause the schedule and clear policy.enable
   const { schedule } = enableWatch(user, LINE);
   const failing = fakeDeps({ fail: new Error('source down') });
 
-  await tickSchedules(future(60_000), failing.deps);
-  await tickSchedules(future(2_000_000), failing.deps);
+  await tickSchedules(future(60_000), { lineId: LINE, ...failing.deps });
+  await tickSchedules(future(2_000_000), { lineId: LINE, ...failing.deps });
   const events = [];
   const off = subscribeServerEvents((e) => events.push(e));
-  const third = await tickSchedules(future(4_000_000), failing.deps);
+  const third = await tickSchedules(future(4_000_000), { lineId: LINE, ...failing.deps });
   off();
   const mine = third.results.find((r) => r.schedule_id === schedule.schedule_id);
   assert.equal(mine.status, 'failed');

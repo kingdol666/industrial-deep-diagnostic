@@ -11,6 +11,7 @@ import {
   getWatchPolicy, upsertWatchPolicy, enableWatch, disableWatch, watchOverview, watchRunNow,
 } from '../services/watch-policy.service.mjs';
 import { listWatchSession, getWatchSessionDigest, compactWatchSession } from '../services/watch-session.service.mjs';
+import { listIncidents, getIncident } from '../services/dispatch.service.mjs';
 import logger from '../utils/logger.mjs';
 
 const router = Router();
@@ -44,5 +45,11 @@ router.get('/lines/:lineId/watch/session', wrap((req) => listWatchSession(req.us
 })));
 router.get('/lines/:lineId/watch/session/digest', wrap((req) => getWatchSessionDigest(req.user, req.params.lineId)));
 router.post('/lines/:lineId/watch/session/compact', wrap((req) => compactWatchSession(req.user, req.params.lineId)));
+
+// Incidents (PR5): durable alert signatures + their routing decisions.
+router.get('/lines/:lineId/watch/incidents', wrap((req) => ({ items: listIncidents(req.user, req.params.lineId, {
+  status: req.query.status ?? null,
+}) })));
+router.get('/incidents/:id', wrap((req) => getIncident(req.user, req.params.id)));
 
 export default router;

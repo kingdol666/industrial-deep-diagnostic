@@ -137,16 +137,19 @@ function quietHours(value) {
 }
 
 function escalation(value) {
-  const obj = plainObject(value, 'escalation', { maxKeys: 3 });
-  if (!obj) return null;
+  // Watchdog ships escalation ON by default (2nd high window → advisory);
+  // explicit `escalate_to: null` disables it, omitted keeps the default.
+  const obj = plainObject(value === undefined || value === null ? {} : value, 'escalation', { maxKeys: 3 });
   if (Object.keys(obj).some((k) => !['same_signature_window_h', 'max_dispatches', 'escalate_to'].includes(k))) {
     fail(400, 'WATCH_POLICY_INVALID', 'escalation 只允许 same_signature_window_h/max_dispatches/escalate_to');
   }
   const windowH = intRange(obj.same_signature_window_h, 'escalation.same_signature_window_h', 1, 168, 24);
   const maxDispatches = intRange(obj.max_dispatches, 'escalation.max_dispatches', 1, 10, 1);
-  const escalateTo = obj.escalate_to === undefined || obj.escalate_to === null
-    ? 'improvement-advisory'
-    : (INTENTS.has(obj.escalate_to) ? obj.escalate_to : fail(400, 'WATCH_POLICY_INVALID', 'escalation.escalate_to 不在支持的分析意图内'));
+  let escalateTo;
+  if (!Object.hasOwn(obj, 'escalate_to')) escalateTo = 'improvement-advisory';
+  else if (obj.escalate_to === null) escalateTo = null;
+  else if (INTENTS.has(obj.escalate_to)) escalateTo = obj.escalate_to;
+  else fail(400, 'WATCH_POLICY_INVALID', 'escalation.escalate_to 不在支持的分析意图内');
   return { same_signature_window_h: windowH, max_dispatches: maxDispatches, escalate_to: escalateTo };
 }
 
