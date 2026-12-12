@@ -19,6 +19,7 @@ import knowledgePublicationRoutes from './routes/knowledge-publication.routes.mj
 import knowledgeRoutes from './routes/knowledge.routes.mjs';
 import productionLineRoutes from './routes/production-line.routes.mjs';
 import scheduleRoutes from './routes/schedule.routes.mjs';
+import watchRoutes from './routes/watch.routes.mjs';
 import knowledgePromoteRoutes from './routes/knowledge-promote.routes.mjs';
 import reviewQueueRoutes from './routes/review-queue.routes.mjs';
 import { startScheduler, stopScheduler, schedulerHealth } from './services/schedule.service.mjs';
@@ -419,6 +420,7 @@ app.use('/api/ontology', ontologyRoutes);
 app.use('/api/line-memory', lineMemoryRoutes);
 app.use('/api/memory-proposals', memoryProposalRoutes);
 app.use('/api', knowledgePublicationRoutes);
+app.use('/api', watchRoutes);
 app.use('/api/lines', productionLineRoutes);
 app.use('/api', knowledgePromoteRoutes);
 app.use('/api', reviewQueueRoutes);

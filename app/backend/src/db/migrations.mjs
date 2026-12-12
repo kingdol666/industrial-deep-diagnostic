@@ -691,6 +691,42 @@ export const MIGRATIONS = [
       `);
     },
   },
+  {
+    // Watch policies (watchdog plan PR2): one per production line — cadence,
+    // user-authored task brief, overrides/quiet hours/escalation, session
+    // digest budgets. `data_schedules.kind` distinguishes watchdog schedules
+    // from the existing pull_analyze rows (default keeps old rows valid).
+    // Numbering note: plan draft called this v14; PR1 claimed v14, so +1.
+    version: 15,
+    name: 'watch-policies',
+    detect: (db) => tableExists(db, 'watch_policies'),
+    up: (db) => {
+      db.exec(`
+        ALTER TABLE data_schedules ADD COLUMN kind TEXT NOT NULL DEFAULT 'pull_analyze';
+        CREATE TABLE IF NOT EXISTS watch_policies (
+          line_id TEXT PRIMARY KEY,
+          source_id TEXT,
+          harness TEXT,
+          enabled INTEGER NOT NULL DEFAULT 0,
+          cadence_minutes INTEGER NOT NULL DEFAULT 15,
+          window_rows INTEGER NOT NULL DEFAULT 240,
+          task_brief TEXT NOT NULL,
+          threshold_overrides_json TEXT,
+          route_overrides_json TEXT,
+          quiet_hours_json TEXT,
+          escalation_json TEXT,
+          auto_resolve_windows INTEGER NOT NULL DEFAULT 3,
+          session_digest_max_chars INTEGER NOT NULL DEFAULT 1600,
+          session_tail_entries INTEGER NOT NULL DEFAULT 8,
+          notify_channel_id TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_by INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_data_schedules_kind ON data_schedules(kind);
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);

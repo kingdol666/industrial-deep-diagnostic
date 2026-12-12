@@ -1,0 +1,40 @@
+// Per-line watch policies (watchdog plan PR2).
+//
+//   GET  /lines/:lineId/watch/policy      read (line read; null when unset)
+//   PUT  /lines/:lineId/watch/policy      upsert (line manage) — full or partial
+//   POST /lines/:lineId/watch/enable      materialise/refresh the watch schedule
+//   POST /lines/:lineId/watch/disable     disarm (policy row is kept)
+//   POST /lines/:lineId/watch/run-now     immediate cycle (501 until PR3)
+//   GET  /lines/:lineId/watch/overview    policy + schedule + health snapshot
+import { Router } from 'express';
+import {
+  getWatchPolicy, upsertWatchPolicy, enableWatch, disableWatch, watchOverview, watchRunNow,
+} from '../services/watch-policy.service.mjs';
+import logger from '../utils/logger.mjs';
+
+const router = Router();
+
+function wrap(handler) {
+  return async (req, res) => {
+    try {
+      res.json({ success: true, data: await handler(req) });
+    } catch (err) {
+      const status = err.status || 500;
+      if (status >= 500) logger.error(err.stack || err.message, { context: 'Watch' });
+      res.status(status).json({
+        success: false,
+        code: err.code || 'WATCH_ERROR',
+        error: status >= 500 ? '值守服务异常，请查看后端日志' : err.message,
+      });
+    }
+  };
+}
+
+router.get('/lines/:lineId/watch/policy', wrap((req) => ({ policy: getWatchPolicy(req.user, req.params.lineId) })));
+router.put('/lines/:lineId/watch/policy', wrap((req) => ({ policy: upsertWatchPolicy(req.user, req.params.lineId, req.body || {}) })));
+router.post('/lines/:lineId/watch/enable', wrap((req) => enableWatch(req.user, req.params.lineId)));
+router.post('/lines/:lineId/watch/disable', wrap((req) => disableWatch(req.user, req.params.lineId)));
+router.post('/lines/:lineId/watch/run-now', wrap(() => watchRunNow()));
+router.get('/lines/:lineId/watch/overview', wrap((req) => watchOverview(req.user, req.params.lineId)));
+
+export default router;

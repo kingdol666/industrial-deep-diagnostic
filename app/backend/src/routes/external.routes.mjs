@@ -34,6 +34,7 @@ import {
   createTask, refreshTask, getTaskEntry, listTaskEntries, getTaskByRun,
 } from '../services/external.service.mjs';
 import { resolveOwnerId } from '../services/tenancy.mjs';
+import { getWatchPolicy, upsertWatchPolicy, watchOverview, watchRunNow } from '../services/watch-policy.service.mjs';
 import { ANALYSIS_INTENTS } from '../engine/claude-client.mjs';
 import { supportedIntentsFor } from '../services/intent-capability.service.mjs';
 import { engineSupportsSessionChat } from '../services/session-integrity.service.mjs';
@@ -109,6 +110,51 @@ router.post('/v1/data/pull', dataPullRateLimit, async (req, res) => {
   }
 });
 
+// ── Watch policies (watchdog plan PR2; executor lands in PR3) ───────────────
+// Contract frozen now: external callers can configure/read policies and ask
+// for an immediate cycle. Enabling materialises the kind='watch' schedule the
+// scheduler already ticks — no second scheduler.
+router.put('/v1/watch/policies', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const lineId = body.lineId ?? body.line_id;
+    const { lineId: _ignored, ...policy } = body;
+    res.json({ success: true, data: { policy: upsertWatchPolicy(req.user, lineId, policy) } });
+  } catch (err) {
+    sendError(res, err, 'EXTERNAL_WATCH_POLICY_ERROR');
+  }
+});
+
+router.get('/v1/watch/policies', async (req, res) => {
+  try {
+    const lineId = req.query.lineId ?? req.query.line_id;
+    res.json({ success: true, data: { policy: getWatchPolicy(req.user, lineId) } });
+  } catch (err) {
+    sendError(res, err, 'EXTERNAL_WATCH_POLICY_ERROR');
+  }
+});
+
+router.get('/v1/watch/overview', async (req, res) => {
+  try {
+    const lineId = req.query.lineId ?? req.query.line_id;
+    res.json({ success: true, data: watchOverview(req.user, lineId) });
+  } catch (err) {
+    sendError(res, err, 'EXTERNAL_WATCH_OVERVIEW_ERROR');
+  }
+});
+
+router.post('/v1/watch/run-now', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const lineId = body.lineId ?? body.line_id;
+    // Validate the line first so an unknown/foreign line answers 404, not 501.
+    watchOverview(req.user, lineId);
+    res.status(202).json({ success: true, data: watchRunNow() });
+  } catch (err) {
+    sendError(res, err, 'EXTERNAL_WATCH_RUN_ERROR');
+  }
+});
+
 router.get('/v1/capabilities', async (req, res) => {
   try {
     const intents = listIntents();
@@ -135,6 +181,19 @@ router.get('/v1/capabilities', async (req, res) => {
           'GET /api/external/v1/results/:resultId',
           'PATCH /api/external/v1/results/:resultId',
         ],
+        watch: {
+          policy_fields: ['lineId', 'source_id', 'harness', 'cadence_minutes', 'window_rows',
+            'task_brief', 'threshold_overrides', 'route_overrides', 'quiet_hours', 'escalation',
+            'auto_resolve_windows', 'session_digest_max_chars', 'session_tail_entries', 'notify_channel_id'],
+          template_vars: ['line_name', 'window_from', 'window_to', 'window_rows', 'session_digest', 'date'],
+          endpoints: [
+            'PUT /api/external/v1/watch/policies',
+            'GET /api/external/v1/watch/policies?lineId=',
+            'GET /api/external/v1/watch/overview?lineId=',
+            'POST /api/external/v1/watch/run-now',
+          ],
+          events: ['incident_update', 'dispatch_update', 'watch_cycle', 'watch_health'],
+        },
         harnesses,
       },
     });
