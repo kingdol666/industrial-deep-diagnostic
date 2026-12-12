@@ -8,7 +8,7 @@
 //   GET  /lines/:lineId/watch/overview    policy + schedule + health snapshot
 import { Router } from 'express';
 import {
-  getWatchPolicy, upsertWatchPolicy, enableWatch, disableWatch, watchOverview, watchRunNow,
+  getWatchPolicy, upsertWatchPolicy, enableWatch, disableWatch, watchOverview, watchRunNow, watchSummary,
 } from '../services/watch-policy.service.mjs';
 import { listWatchSession, getWatchSessionDigest, compactWatchSession } from '../services/watch-session.service.mjs';
 import { listIncidents, getIncident, incidentForRun, closeIncident } from '../services/dispatch.service.mjs';
