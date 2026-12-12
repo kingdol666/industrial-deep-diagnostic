@@ -39,7 +39,9 @@ function setup(t) {
     db.prepare('DELETE FROM watch_policies WHERE line_id = ?').run(LINE);
     db.prepare('DELETE FROM production_line_members WHERE line_id = ?').run(LINE);
     db.prepare('DELETE FROM production_lines WHERE line_id = ?').run(LINE);
-    db.prepare('DELETE FROM users WHERE id IN (?, 900099)').run(user.id);
+    // Users may still be referenced by other suites' rows on a shared dev DB —
+    // deleting them is best-effort, never a test failure.
+    try { db.prepare('DELETE FROM users WHERE id IN (?, 900099)').run(user.id); } catch { /* shared dev DB */ }
     rmSync(join(PROJECT_ROOT, WS_DIR), { recursive: true, force: true });
     config.integrations = previousIntegrations;
   });

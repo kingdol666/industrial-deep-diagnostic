@@ -63,7 +63,7 @@ function setup(t) {
     db.prepare('DELETE FROM watch_policies WHERE line_id = ?').run(LINE);
     db.prepare('DELETE FROM production_line_members WHERE line_id = ?').run(LINE);
     db.prepare('DELETE FROM production_lines WHERE line_id = ?').run(LINE);
-    db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+    try { db.prepare('DELETE FROM users WHERE id = ?').run(user.id); } catch { /* shared dev DB */ }
     config.integrations = previousIntegrations;
   });
   db.prepare("INSERT OR IGNORE INTO users(id, username, password_hash, role) VALUES (?,?,?, 'user')")
