@@ -34,7 +34,7 @@ router.get('/lines/:lineId/watch/policy', wrap((req) => ({ policy: getWatchPolic
 router.put('/lines/:lineId/watch/policy', wrap((req) => ({ policy: upsertWatchPolicy(req.user, req.params.lineId, req.body || {}) })));
 router.post('/lines/:lineId/watch/enable', wrap((req) => enableWatch(req.user, req.params.lineId)));
 router.post('/lines/:lineId/watch/disable', wrap((req) => disableWatch(req.user, req.params.lineId)));
-router.post('/lines/:lineId/watch/run-now', wrap(() => watchRunNow()));
+router.post('/lines/:lineId/watch/run-now', wrap((req) => watchRunNow(req.user, req.params.lineId)));
 router.get('/lines/:lineId/watch/overview', wrap((req) => watchOverview(req.user, req.params.lineId)));
 
 export default router;

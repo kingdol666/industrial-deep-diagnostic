@@ -18,6 +18,7 @@ import logger from '../utils/logger.mjs';
 import { requireLineAction } from './production-line.service.mjs';
 import { listDataSources } from './data-source.service.mjs';
 import { ANALYSIS_INTENTS } from '../engine/claude-client.mjs';
+import { runScheduleNow } from './schedule.service.mjs';
 
 const HARNESSES = new Set(['claude', 'omp', 'codex', 'opencode', 'goose', 'mock']);
 const INTENTS = new Set(Object.keys(ANALYSIS_INTENTS));
@@ -380,7 +381,15 @@ export function watchOverview(actor, lineId) {
   };
 }
 
-/** Contract freeze: the watch executor lands in PR3. */
-export function watchRunNow() {
-  fail(501, 'WATCH_NOT_READY', 'watch 执行器将在 PR3 接入后开放立即执行');
+/**
+ * Immediate watch cycle (PR3 opens the frozen PR2 contract): runs the line's
+ * kind='watch' schedule through the same dispatcher the ticker uses.
+ * `overrides` is the test seam (fake pull/createRun/trigger).
+ */
+export async function watchRunNow(actor, lineId, overrides = {}) {
+  if (!actor?.id) fail(401, 'AUTH_REQUIRED', '请先登录');
+  requireLineAction(actor, lineId, 'manage');
+  const schedule = S().watchSchedule.get(lineId);
+  if (!schedule) fail(400, 'WATCH_NOT_ARMED', '值守调度尚未创建，请先启用策略');
+  return runScheduleNow(actor, schedule.schedule_id, overrides);
 }

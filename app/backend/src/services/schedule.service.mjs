@@ -13,6 +13,8 @@ import { requireLineAction, listLines } from './production-line.service.mjs';
 import { listDataSources, pullDataSource } from './data-source.service.mjs';
 import { ANALYSIS_INTENTS } from '../engine/claude-client.mjs';
 import { createDiagnosisRun, triggerDiagnosis } from './diagnosis.service.mjs';
+import { buildWatchQuestion } from './watch-prompt.mjs';
+import { publishServerEvent } from '../transport/event-bus.mjs';
 
 const SOURCE_ID = /^[a-z0-9][a-z0-9_-]{1,40}$/;
 const PARAM_KEY = /^[A-Za-z0-9_.-]{1,40}$/;
@@ -248,7 +250,118 @@ function claimDue(now) {
   }).immediate();
 }
 
+// ── Watchdog execution (watchdog plan PR3) ─────────────────────────────────
+// A kind='watch' schedule pulls INCREMENTALLY for its line, renders the
+// policy's task brief plus the unattended discipline into the run question,
+// and skips the analysis when the source returns an already-seen window
+// (duplicate) — an unattended loop must not burn budget on identical data.
+
+const watchPolicyByLine = db.prepare('SELECT * FROM watch_policies WHERE line_id = ?');
+
+function watchSceneName(lineId) {
+  return `watch_${String(lineId).replace(/[^a-z0-9]/gi, '')}`;
+}
+
+async function executeWatchSchedule(row, deps) {
+  const owner = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(row.owner_user_id);
+  const line = lineRow(row.line_id);
+  if (!owner || !line) throw Object.assign(new Error('调度归属用户或产线不存在'), { code: 'SCHEDULE_OWNER_MISSING' });
+  const policyRow = watchPolicyByLine.get(row.line_id);
+  if (!policyRow || policyRow.enabled !== 1) {
+    throw Object.assign(new Error('值守策略未启用'), { code: 'WATCH_POLICY_DISABLED', status: 409 });
+  }
+  const startedAt = nowIso();
+  const pulled = await deps.pull({
+    user: owner,
+    sourceId: row.source_id,
+    params: JSON.parse(row.params_json || '{}'),
+    incremental: true,
+    lineId: row.line_id,
+  });
+  const window = pulled.incremental?.window ?? {
+    from: pulled.validation?.start ?? null,
+    to: pulled.validation?.end ?? null,
+  };
+  const next = new Date(Date.parse(startedAt) + row.cadence_seconds * 1000).toISOString();
+
+  if (pulled.incremental?.duplicate) {
+    // Same window seen before: record the skip and wait for the next cadence.
+    insertRun.run({
+      schedule_id: row.schedule_id, run_id: null, status: 'skipped',
+      started_at: startedAt, finished_at: startedAt, error: 'duplicate_window',
+    });
+    db.prepare(`UPDATE data_schedules SET lease_until=NULL, next_run_at=?, last_status='skipped',
+      last_error='duplicate_window', updated_at=? WHERE schedule_id=?`)
+      .run(next, startedAt, row.schedule_id);
+    logger.info(`Watch skipped (duplicate window): ${row.schedule_id} ${window.from}..${window.to}`, { context: 'Watch' });
+    publishServerEvent('watch_cycle', {
+      line_id: row.line_id, schedule_id: row.schedule_id, run_id: null,
+      status: 'skipped', reason: 'duplicate_window', window,
+    });
+    return { schedule_id: row.schedule_id, status: 'skipped', reason: 'duplicate_window', window, next_run_at: next };
+  }
+
+  const question = buildWatchQuestion({
+    taskBrief: policyRow.task_brief,
+    lineName: line.name,
+    window: { ...window, rows: pulled.validation?.rows ?? null },
+    date: startedAt.slice(0, 10),
+  });
+  const created = deps.createRun({
+    dataPath: pulled.data_path,
+    sceneName: watchSceneName(row.line_id),
+    analysisIntent: 'online-diagnosis',
+    harness: row.harness,
+    lineId: row.line_id,
+    knowledgePolicy: JSON.parse(row.knowledge_policy_json || '{}'),
+    userQuestion: question,
+    reportLanguage: row.report_language,
+    timeoutMinutes: row.timeout_minutes || undefined,
+    executeImmediately: true,
+    userId: owner.id,
+    ownerUserId: owner,
+  });
+  deps.trigger(created.runId, owner);
+  insertRun.run({
+    schedule_id: row.schedule_id, run_id: created.runId, status: 'started',
+    started_at: startedAt, finished_at: null, error: null,
+  });
+  db.prepare(`UPDATE data_schedules SET lease_until=NULL, next_run_at=?, last_run_id=?,
+    last_status='started', last_error=NULL, updated_at=? WHERE schedule_id=?`)
+    .run(next, created.runId, startedAt, row.schedule_id);
+  logger.info(`Watch fired: ${row.schedule_id} → run ${created.runId} (${window.from}..${window.to})`, { context: 'Watch' });
+  publishServerEvent('watch_cycle', {
+    line_id: row.line_id, schedule_id: row.schedule_id, run_id: created.runId,
+    status: 'started', window,
+  });
+  return { schedule_id: row.schedule_id, run_id: created.runId, status: 'started', window, next_run_at: next };
+}
+
+/** Consecutive watch failures (skipped windows are neutral) → auto-pause. */
+function maybeAutoPauseWatch(row) {
+  if (row.kind !== 'watch') return false;
+  const rows = db.prepare(`SELECT status FROM data_schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT 5`).all(row.schedule_id);
+  let consecutive = 0;
+  for (const r of rows) {
+    if (r.status === 'failed') consecutive += 1;
+    else if (r.status === 'skipped') continue;
+    else break;
+  }
+  if (consecutive < 3) return false;
+  const now = nowIso();
+  db.prepare(`UPDATE data_schedules SET enabled=0, lease_until=NULL, last_status='auto_paused', updated_at=? WHERE schedule_id=?`)
+    .run(now, row.schedule_id);
+  db.prepare('UPDATE watch_policies SET enabled=0, updated_at=? WHERE line_id=?').run(now, row.line_id);
+  logger.warn(`Watch auto-paused after ${consecutive} consecutive failures: ${row.schedule_id} (line=${row.line_id})`, { context: 'Watch' });
+  publishServerEvent('watch_health', {
+    line_id: row.line_id, schedule_id: row.schedule_id, status: 'auto_paused',
+    consecutive_failures: consecutive,
+  });
+  return true;
+}
+
 async function executeSchedule(row, deps) {
+  if (row.kind === 'watch') return executeWatchSchedule(row, deps);
   const owner = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(row.owner_user_id);
   const line = lineRow(row.line_id);
   if (!owner || !line) throw Object.assign(new Error('调度归属用户或产线不存在'), { code: 'SCHEDULE_OWNER_MISSING' });
@@ -297,7 +410,9 @@ async function recordFailure(row, err, deps) {
   db.prepare(`UPDATE data_schedules SET lease_until=NULL, next_run_at=?, last_status='failed',
     last_error=?, updated_at=? WHERE schedule_id=?`).run(next, message, now, row.schedule_id);
   logger.warn(`Schedule failed: ${row.schedule_id} — ${message}`, { context: 'Scheduler' });
-  return { schedule_id: row.schedule_id, status: 'failed', error: message, next_run_at: next };
+  // Unattended loops must fail closed: 3 consecutive failures disarm.
+  const autoPaused = maybeAutoPauseWatch(row);
+  return { schedule_id: row.schedule_id, status: 'failed', error: message, next_run_at: next, ...(autoPaused ? { auto_paused: true } : {}) };
 }
 
 let lastTickAt = null;
@@ -333,12 +448,14 @@ export async function tickSchedules(now = nowIso(), overrides = {}) {
   }
 }
 
-export async function runScheduleNow(actor, scheduleId) {
+export async function runScheduleNow(actor, scheduleId, overrides = {}) {
   const row = byId.get(String(scheduleId || ''));
   if (!row) fail(404, 'SCHEDULE_NOT_FOUND', '调度不存在');
   requireSave(actor, row.line_id);
   return executeSchedule(row, {
-    pull: pullDataSource, createRun: createDiagnosisRun, trigger: triggerDiagnosis,
+    pull: overrides.pull || pullDataSource,
+    createRun: overrides.createRun || createDiagnosisRun,
+    trigger: overrides.trigger || triggerDiagnosis,
   });
 }
 
@@ -349,7 +466,14 @@ export function schedulerHealth() {
   const enabled = db.prepare('SELECT COUNT(*) AS n FROM data_schedules WHERE enabled=1').get()?.n ?? 0;
   const failed = db.prepare(`SELECT COUNT(*) AS n FROM data_schedule_runs
     WHERE status='failed' AND started_at >= datetime('now','-1 day')`).get()?.n ?? 0;
-  return { status: lastTickError ? 'warn' : 'ok', enabled, due, failed_24h: failed, last_tick_at: lastTickAt, last_error: lastTickError };
+  // Watch dimension: armed vs auto-paused (PR3 fail-closed visibility).
+  const watchArmed = db.prepare("SELECT COUNT(*) AS n FROM data_schedules WHERE kind='watch' AND enabled=1").get()?.n ?? 0;
+  const watchPaused = db.prepare("SELECT COUNT(*) AS n FROM data_schedules WHERE kind='watch' AND last_status='auto_paused'").get()?.n ?? 0;
+  return {
+    status: lastTickError ? 'warn' : 'ok', enabled, due, failed_24h: failed,
+    last_tick_at: lastTickAt, last_error: lastTickError,
+    watch: { armed: watchArmed, auto_paused: watchPaused },
+  };
 }
 
 export function startScheduler() {

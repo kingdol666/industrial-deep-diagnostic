@@ -147,9 +147,10 @@ router.post('/v1/watch/run-now', async (req, res) => {
   try {
     const body = req.body || {};
     const lineId = body.lineId ?? body.line_id;
-    // Validate the line first so an unknown/foreign line answers 404, not 501.
-    watchOverview(req.user, lineId);
-    res.status(202).json({ success: true, data: watchRunNow() });
+    // Runs the line's kind='watch' schedule through the same dispatcher the
+    // ticker uses (PR3): incremental pull + task-brief question + no-ask rule.
+    const data = await watchRunNow(req.user, lineId);
+    res.status(202).json({ success: true, data });
   } catch (err) {
     sendError(res, err, 'EXTERNAL_WATCH_RUN_ERROR');
   }

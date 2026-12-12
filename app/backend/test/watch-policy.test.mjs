@@ -140,7 +140,7 @@ test('enable without any bound source answers WATCH_SOURCE_UNBOUND', (t) => {
   assert.throws(() => enableWatch(user, LINE), (err) => err.status === 400 && err.code === 'WATCH_SOURCE_UNBOUND');
 });
 
-test('overview is a single read for the frontend; run-now answers the frozen 501', (t) => {
+test('overview is a single read for the frontend; run-now requires auth and an armed schedule (PR3 opens it)', async (t) => {
   setup(t);
   upsertWatchPolicy(user, LINE, { task_brief: 'brief' });
   enableWatch(user, LINE);
@@ -150,7 +150,13 @@ test('overview is a single read for the frontend; run-now answers the frozen 501
   assert.ok(overview.schedule && overview.schedule.enabled === true);
   assert.equal(overview.health.armed, true);
   assert.equal(overview.health.auto_paused, false);
-  assert.throws(() => watchRunNow(), (err) => err.status === 501 && err.code === 'WATCH_NOT_READY');
+  await assert.rejects(() => watchRunNow(), (err) => err.status === 401 && err.code === 'AUTH_REQUIRED');
+});
+
+test('run-now without an armed schedule answers WATCH_NOT_ARMED', async (t) => {
+  setup(t);
+  upsertWatchPolicy(user, LINE, { task_brief: 'brief' }); // saved but not enabled
+  await assert.rejects(() => watchRunNow(user, LINE), (err) => err.status === 400 && err.code === 'WATCH_NOT_ARMED');
 });
 
 test('a non-member cannot read or write the policy', (t) => {
