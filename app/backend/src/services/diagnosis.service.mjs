@@ -1701,6 +1701,13 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               } catch (e) {
                 logger.warn(`Dispatch execution failed for ${runId}: ${e.message}`, { context: 'Dispatch', runId });
               }
+              // Watchdog hotfix: reconcile the schedule row with this terminal.
+              try {
+                const { reconcileRunOutcome } = await import('./schedule.service.mjs');
+                reconcileRunOutcome(runId, { status: 'completed' });
+              } catch (e) {
+                logger.warn(`Schedule reconcile failed for ${runId}: ${e.message}`, { context: 'Scheduler', runId });
+              }
             }
           } else {
             questionSessions.delete(runId);
@@ -1721,6 +1728,12 @@ async function executeDiagnosis(runId, run, isRetry = false) {
                 type: 'complete',
                 data: { status: 'failed', runId, error },
               });
+              try {
+                const { reconcileRunOutcome } = await import('./schedule.service.mjs');
+                reconcileRunOutcome(runId, { status: 'failed', error });
+              } catch (e) {
+                logger.warn(`Schedule reconcile failed for ${runId}: ${e.message}`, { context: 'Scheduler', runId });
+              }
             }
           }
         } catch (err) {
@@ -1728,6 +1741,12 @@ async function executeDiagnosis(runId, run, isRetry = false) {
           questionSessions.delete(runId);
           updateStatus(runId, 'failed');
           stmts.failRun.run({ runId, error: errorMessage });
+          try {
+            const { reconcileRunOutcome } = await import('./schedule.service.mjs');
+            reconcileRunOutcome(runId, { status: 'failed', error: errorMessage });
+          } catch (e) {
+            logger.warn(`Schedule reconcile failed for ${runId}: ${e.message}`, { context: 'Scheduler', runId });
+          }
           emit(runId, {
             type: 'status',
             data: { status: 'failed', runId, error: errorMessage },
