@@ -215,6 +215,41 @@ curl -X POST "$BASE/analyze" -H "Authorization: Bearer $TOKEN" -H "Content-Type:
 `data_path` 就是普通 `data/` 路径，`/analyze` 的 `dataPath` 直接消费；`lineId` 让本体按场景复用、让完成后的发现回流该产线，下一次 run 可用 `idd_memory` 工具检索。
 
 
+## 3B. 值守监控（Watchdog）— 定时快筛与自动派单
+
+无人值守闭环的外部入口。策略/调度/事故/会话全部按产线隔离；权限与 Console 同语义（read/manage）。
+
+| 方法/路径 | 说明 |
+|---|---|
+| `PUT /api/external/v1/watch/policies` | 保存值守策略。body 示例见下；缺 `task_brief`→400；返回 `{policy}`（含 `validation_hints[]` 未知模板变量提示） |
+| `GET /api/external/v1/watch/policies?lineId=` | 读策略（未配置返回 `{policy:null}`） |
+| `GET /api/external/v1/watch/overview?lineId=` | 策略 + schedule（next_run_at/last_status/last_error）+ health（armed/auto_paused） |
+| `GET /api/external/v1/watch/session?lineId=&page=&page_size=&kind=` | 值班会话条目（新→旧）；`kind` ∈ cycle/dispatch/incident/system/compaction |
+| `POST /api/external/v1/watch/run-now` | body `{lineId}` → 202 `{schedule_id, run_id, status, window, next_run_at}`（与 ticker 同一执行器） |
+
+策略 body 关键字段（camelCase 别名同样接受：`taskBrief`/`cadenceMinutes`/…）：
+
+```json
+{
+  "lineId": "<uuid>",
+  "task_brief": "产线 {{line_name}} 窗口 {{window_from}}..{{window_to}} 快筛；既往经验：{{session_digest}}",
+  "cadence_minutes": 15,
+  "window_rows": 240,
+  "auto_resolve_windows": 3,
+  "session_digest_max_chars": 1600,
+  "session_tail_entries": 8,
+  "quiet_hours": { "start": "23:00", "end": "06:00" },
+  "escalation": { "same_signature_window_h": 24, "max_dispatches": 1, "escalate_to": "improvement-advisory" },
+  "route_overrides": [{ "match": { "rule_name": "MAHALANOBIS_OUTLIER" }, "intent": "deep-diagnosis", "priority": 80 }]
+}
+```
+
+模板变量白名单：`{{line_name}}` `{{window_from}}` `{{window_to}}` `{{window_rows}}` `{{session_digest}}` `{{date}}`；
+未知变量原样保留并在 `validation_hints` 提示。
+
+`GET /capabilities` 的 `watch` 段声明字段/端点/事件（`incident_update`/`dispatch_update`/`watch_cycle`/`watch_health`）。
+启用（arm）走 Console 的 `POST /api/lines/:id/watch/enable`（同一策略，外部视角可先 PUT 策略再由管理员启用）。
+
 ## 4. GET /tasks/:taskId — 实时进度轮询
 
 **Request**：路径参数 `taskId`（`POST /analyze` 返回的 `task_id`；传 run_id 也会被自动识别）。

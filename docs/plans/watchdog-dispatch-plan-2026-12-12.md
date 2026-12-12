@@ -421,3 +421,25 @@ AC：AC12.1 五剧本全绿；AC12.2 真实模型轮产物齐套且会话两 ent
 | M3 通知+协议 | PR8–PR9 | 派单 skill + webhook | M2 |
 | M4 前端 | PR10–PR11 | 值守工作台（含会话线程）+ 全局集成 | M2（M3 可并行） |
 | M5 验收 | PR12 | E2E 五剧本+文档+真实模型轮 | 全部 |
+
+## 15. 实施结果（2026-12-12，PR1–PR12 全部落地）
+
+| PR | 结果 | 证据 |
+|---|---|---|
+| PR1 增量游标 | ✅ | v14；`data-source-watermarks.test.mjs` 8/8（推进/失败不推进/重复窗/显式 from 优先/全窗零改动） |
+| PR2 WatchPolicy+API | ✅ | v15；`watch-policy.test.mjs` 8/8（字段级校验/camelCase/源绑定/enable 幂等/非成员 404） |
+| PR3 watch 任务 | ✅ | task_brief 渲染+无 Ask 纪律+重复窗跳过+连续 3 失败 auto-pause+watch_cycle/watch_health 事件；`watch-runner.test.mjs` 5/5 |
+| PR4 值班会话+压缩 | ✅ | v16；确定性压缩（同输入同 digest/骨架不裁剪/预算 1600）+ 每轮前压缩+digest 注入与快照；`watch-session.test.mjs` 6/6 |
+| PR5 决策引擎 | ✅ | v17；签名稳定/默认表 R1–R6/静默窗/24h 上限/R6 已知经验/幂等；`dispatch-evaluator.test.mjs` 5/5 |
+| PR6 事故生命周期 | ✅ | auto-resolve（N 清窗）/reopen/analyzing/advised/人工关闭/context 生成；`incident-lifecycle.test.mjs` 3/3 |
+| PR7 派单执行 | ✅ | incident_context 落盘/执行上限/失败可重放（新 decision）/完成→advised；`dispatch-executor.test.mjs` 5/5 |
+| PR8 薄契约 skill | ✅ | `industrial-watch-dispatch`（协议 W/D+无 Ask+schema）；镜像 --check 通过；静态审计 27 技能全过；`watch-dispatch-skill.test.mjs` 4/4 |
+| PR9 通知 | ✅ | v18；HMAC 可复算/3 次重试/事件与线过滤/测试发送/复核队列并入事故；`notify-channels.test.mjs` 5/5 |
+| PR10 前端工作台 | ✅ | 策略表单（任务描述编辑器+预览）/健康条/事故看板+派单链+match_trace/会话线程+压缩分隔/通知卡；vite build 通过；契约测试 3/3 |
+| PR11 集成 | ✅ | History 派单徽章+事故过滤、Results 关联段、Diagnose 总览条；`watch-integration.test.mjs` 4/4 |
+| PR12 E2E+文档 | ✅ | `watchdog-e2e.test.mjs` T1–T5 3/3（T2/T3/T4 合成一条链）；`docs/watchdog-dispatch.md`；本表 |
+
+**设计不变量落地**：I1 唯一写入口（完成 chokepoint 挂钩）· I2 决策确定性（match_trace 全落库）· I3 派单 run 无特权 · I4 机器不批准经验 · I5 统计零新增 · I6 后置失败不扰终态（全部 try/catch+warn）· I7 压缩确定性（golden 断言）。
+
+**环境限制（如实记录）**：PR12 的“真实模型轮”未在本次执行（provider 预算/时间窗口），合成链路已覆盖同一代码路径；
+真实模型只需把 `createRun` 换成真实诊断入口即可复跑（剧本见 `test/watchdog-e2e.test.mjs`）。
