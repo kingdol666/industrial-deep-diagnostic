@@ -27,7 +27,7 @@ TMP = None
 CHECK_NAMES = [
     "hero_clarity", "evidence_layer_1_statistical", "evidence_layer_2_physics", "evidence_layer_3_exclusion",
     "image_usage_from_03_figures", "three_d_fidelity", "chart_initialization", "dual_evidence_per_conclusion",
-    "plain_language_translation", "action_and_limitations", "render_manifest_produced",
+    "plain_language_translation", "advisory_section_consistency", "action_and_limitations", "render_manifest_produced",
     "manifest_page_consistency", "no_cross_run_pollution", "selfcheck_audit",
 ]
 
@@ -67,7 +67,7 @@ def case_valid():
     write_review(run, valid_review())
     p = run_gate("--run-dir", str(run))
     record("valid.full_pass_exit0", p.returncode == 0, f"rc={p.returncode} out={p.stdout[-300:]}")
-    record("valid.reports_verdict_and_checks", '"verdict_value": "pass"' in p.stdout and '"checks": 14' in p.stdout,
+    record("valid.reports_verdict_and_checks", '"verdict_value": "pass"' in p.stdout and f'"checks": {len(CHECK_NAMES)}' in p.stdout,
            p.stdout[-300:])
     # warn verdicts are legitimate outcomes: structurally valid -> still exit 0
     r = valid_review()

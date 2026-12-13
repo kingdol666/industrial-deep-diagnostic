@@ -16,7 +16,7 @@ const VERDICTS = ['pass', 'warn', 'fail'];
 const CHECK_NAMES = [
   'hero_clarity', 'evidence_layer_1_statistical', 'evidence_layer_2_physics', 'evidence_layer_3_exclusion',
   'image_usage_from_03_figures', 'three_d_fidelity', 'chart_initialization', 'dual_evidence_per_conclusion',
-  'plain_language_translation', 'action_and_limitations', 'render_manifest_produced',
+  'plain_language_translation', 'advisory_section_consistency', 'action_and_limitations', 'render_manifest_produced',
   'manifest_page_consistency', 'no_cross_run_pollution', 'selfcheck_audit',
 ];
 const args = process.argv.slice(2);
