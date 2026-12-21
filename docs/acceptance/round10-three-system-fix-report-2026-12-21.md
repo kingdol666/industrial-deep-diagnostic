@@ -108,3 +108,16 @@ R9 清单中确认的代码级缺陷已全部按最小改动修复并在线验�
 - IDD：`dd2bd16` @ `main`，已推送 `origin`；`package.json 1.0.1`。
 - AgentWorkShop：`9183b14c` @ `main`（同时保留分支 `fix/r10-three-system-20261221`），已推送；tag `v0.34.2` 已推送。
 - 发布产物见下文 §7.1（构建完成后回填）。
+
+### 7.1 发布产物（隔离构建目录 `D:\tmp\aw-r10-release`）
+
+| 文件 | 大小 | SHA-256 |
+|---|---:|---|
+| `agentworkshop-0.34.2.tgz`（npm/CLI 包） | 60,058,464 B | `0706226b761a0e1f11f99c0c0860bd2d7515da0ac2064f10b1e48909be9df62f` |
+| `AgentWorkShop-Setup-0.34.2-win-x64.exe`（Windows NSIS 安装器） | 438,731,466 B | `b8c86600df89b400a707f06266c96d1203839086e015a0d87b21415910fa7652` |
+| `SHA256SUMS.txt` | — | 上述两文件校验和 |
+| `release-notes.md` | — | 0.34.2 发布说明 |
+
+- 构建流程：`aw-portable-0303`（干净 worktree @ `9183b14c`，复用 node_modules）`pnpm build` → `npm pack --ignore-scripts` → `npm install -g --ignore-scripts --prefix D:\tmp\aw-r10-release\prefix <tgz>` → `desktop/build.mjs --backend <prefix>\node_modules\agentworkshop --out D:\tmp\aw-r10-release\desktop`（electron 45.4.1，NSIS x64）。日志：`logs/aws-build.log`、`logs/aws-desktop-build.log`。
+- 产物核验：`win-unpacked\resources\backend\package.json` 与 `.output\server\package.json` 版本均为 `0.34.2`；打包内 `server\plugins-builtin\diag-bridge\host\snapshot.mjs` 含 `/api/files/data/folder` 与 `reportContextOf` 修复。
+- 安装器未安装/未覆盖用户已安装桌面（未签名本地候选）；升级需用户显式确认。
