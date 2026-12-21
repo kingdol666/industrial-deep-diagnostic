@@ -153,3 +153,16 @@ R13 未发现新的生产代码缺陷，未改动 R12 修复代码；本轮只�
 - 证据 JSON：`evidence/r13-standalone.json`、`r13-rag.json`、`r13-linkage.json`、`r13-tools-after.json`、`r13-rsi-live-check.json`、`r13-p22.json`、`chat-ontochat.json`、`r13-rsi-e2e-report.json`、`r13-rsi-e2e-report.md`、`r13-desktop-update.json`、`r13-desktop-upgrade.json`。
 - 日志：`logs/rag-pytest-ghr.log`、`rag-pytest-harness*.log`、`r13-rag.log`、`idd-backend-rest.log`、`idd-tenancy-auth-isolated-port.log`、`idd-nonbackend-tests.log`、`aws-targeted-tests.log`、`r13-rsi-e2e.log`、`r13-standalone.log`、`r13-linkage.log`、`r13-after-tools.log`、`r13-rsi-live-check.log`、`r13-p22.log`、`r13-chat.log`、`r13-desktop-update-check.log`。
 - 升级备份：`D:\tmp\aw-r13-desktop-backup\`（旧 `app.asar`、`AgentWorkShop.exe`、升级前桌面状态与注册表）。
+
+## 8. 推送后最终冒烟
+
+IDD 报告首版提交 `834f0d1` 推送 `main` 后，执行 `r13-postpush-smoke.mjs` 再做一轮真实联动冒烟：
+
+- AWS `/api/health`：200，`version=0.34.3`、`workshop=ready`；
+- IDD `/api/health`：200，`status=ok`；
+- RAG `/api/health/stats`：200 **healthy**（806ms，vector 2655/2655、graph 5214/17705）；
+- AWS `line_context`：200，返回 `dn-*` 节点；
+- AWS `diag_run` 创建 `r13_postpush_smoke` 快筛任务 `621c49d1`（200），随后 `diag_stop` 返回 `status=stopped run_id=621c49d1`；
+- 整体判定 `ok=true`（证据：`evidence/r13-postpush-smoke.json`、`logs/r13-postpush-smoke.log`）。
+
+说明：该冒烟首次执行时恰逢 RAG 统计接口 5s 超时（第 5 节观察项 1），随后重跑首探针即 806ms healthy；脚本已按最多 4 次探针取 healthy 结果，未修改 RAG 产品代码。
