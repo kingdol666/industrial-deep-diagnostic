@@ -51,7 +51,7 @@
       "type": "object",
       "properties": {
         "spc": { "type": "object", "properties": { "n_triggered": { "type": "integer" }, "rules_hit": { "type": "object" } } },
-        "window_projection": { "type": "object", "properties": { "n_triggered": { "type": "integer" } } },
+        "window_projection": { "type": "object", "properties": { "n_triggered": { "type": "integer" }, "rows_out_of_window": { "type": "integer" }, "rows_total": { "type": "integer" }, "factors_checked": { "type": "integer" }, "factors_out_of_window": { "type": "array" } } },
         "regime": { "type": "object", "properties": { "labels": { "type": "object" }, "n_change_points_new": { "type": "integer" } } },
         "multivariate": { "type": "object", "properties": { "n_outliers": { "type": "integer" }, "max_d2": { "type": ["number", "null"] } } },
         "rows_skipped": { "type": "integer" },
@@ -118,7 +118,11 @@
               "d2": { "type": ["number", "null"] },
               "contributing_params": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "z_robust": { "type": "number" } } } },
               "ratio": { "type": ["number", "null"] },
-              "cp_position": { "type": ["integer", "null"] }
+              "cp_position": { "type": ["integer", "null"] },
+              "rows_out_of_window": { "type": ["integer", "null"] },
+              "rows_total": { "type": ["integer", "null"] },
+              "pct_out": { "type": ["number", "null"] },
+              "max_exceed": { "type": ["number", "null"] }
             }
           },
           "suggested_check": { "type": ["string", "null"] },
@@ -153,7 +157,7 @@
       }
     },
     "regime_summary": { "type": ["object", "null"] },
-    "projection_summary": { "type": ["array", "null"], "items": { "type": "object", "properties": { "factor": { "type": "string" }, "current": { "type": "number" }, "window": { "type": "array", "items": { "type": "number" } }, "slope_per_hour": { "type": "number" }, "hours_to_edge": { "type": ["number", "null"] }, "level": { "type": "string" } } } },
+    "projection_summary": { "type": ["array", "null"], "items": { "type": "object", "properties": { "factor": { "type": "string" }, "current": { "type": "number" }, "window": { "type": "array", "items": { "type": "number" } }, "slope_per_hour": { "type": "number" }, "hours_to_edge": { "type": ["number", "null"] }, "level": { "type": "string" }, "rows_out_of_window": { "type": "integer" }, "rows_total": { "type": "integer" }, "pct_out": { "type": "number" }, "max_exceed": { "type": "number" } } } },
     "suppression": { "type": "object", "properties": { "applied": { "type": "array", "items": { "type": "object" } }, "config": { "type": "object" } } },
     "provenance": {
       "type": "object",

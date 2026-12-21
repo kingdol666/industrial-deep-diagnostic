@@ -4,7 +4,8 @@
 
 import { v4 as uuid } from 'uuid';
 import { readdir, stat, realpath, lstat } from 'fs/promises';
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
+import { spawnSync } from 'child_process';
 import { join, basename, relative, isAbsolute, resolve } from 'path';
 import {
   startDiagnosis as claudeStartDiagnosis, startSessionChat as claudeStartSessionChat,
@@ -117,10 +118,10 @@ export function closeAllEngines(runId) {
 }
 import {
   createRun, setChild, getChild, updateStatus, getStatus, emit, closeRun,
-  hasRun, subscribe, setMeta, getMeta, resetRun, listRunIds,
+  hasRun, subscribe, setMeta, getMeta, resetRun, listRunIds, setStallAbortHandler,
 } from '../engine/diagnosis-engine.mjs';
 import { createRunQueue } from './runQueue.mjs';
-import { stmts } from '../db/database.mjs';
+import { db, stmts } from '../db/database.mjs';
 import { canView, resolveOwnerId, INTERNAL } from './tenancy.mjs';
 import {
   assertSessionHarnessMatch, sessionMap, clampChatTurns, CHAT_TURN_PASSTHROUGH,
@@ -134,7 +135,7 @@ import { parseResultJson } from '../engine/blocks/canonical.mjs';
 import { recordRunLocalObservations } from './knowledge-writeback.service.mjs';
 import { authorizeBoundInputs } from './line-input.service.mjs';
 import {
-  normalizeKnowledgeBinding,
+  normalizeKnowledgeBinding, requireLineAction,
 } from './production-line.service.mjs';
 import { classifyProviderError, tagProviderError } from './provider-error.service.mjs';
 import {
@@ -142,6 +143,7 @@ import {
   pipeline as pipeConfig, engine as engConfig,
 } from '../../../../config/loader.mjs';
 import logger from '../utils/logger.mjs';
+import { isInside } from '../utils/pathGuard.mjs';
 import { resolveEnhancementPolicy } from '../utils/enhance-intent.mjs';
 import { findMatch as ontologyFindMatch, reuse as ontologyReuse, appendPipelineEvent as ontologyAppendEvent, PROJECT_ROOT as ONTOLOGY_PROJECT_ROOT } from '../../../../.claude/shared/scripts/ontology_store.mjs';
 
@@ -151,6 +153,33 @@ const executingRuns = new Set();
 // B4: one live session-chat turn per run (two concurrent resumes would race and
 // kill each other); separate from executingRuns, which guards full executions.
 const activeChatTurns = new Set();
+// Deferred in-memory cleanup timers for settled runs. A chat/continue turn
+// started inside the close window must cancel the pending timer: otherwise
+// closeRun removes the run entry mid-turn and the assistant reply + stats
+// events are silently dropped (observed live: a 72s chat reply on a run that
+// completed 25s earlier had its text logged but no message/stats events).
+const closeTimers = new Map();
+function cancelCloseRun(runId) {
+  const timer = closeTimers.get(runId);
+  if (timer) {
+    clearTimeout(timer);
+    closeTimers.delete(runId);
+  }
+}
+function scheduleCloseRun(runId) {
+  cancelCloseRun(runId);
+  // A live chat/continue turn owns the engine entry. This can be called from
+  // the still-awaiting completion handler AFTER the terminal event was emitted
+  // and a client already started a chat turn — scheduling here would kill that
+  // turn. The turn re-arms cleanup in its own finally block.
+  if (activeChatTurns.has(runId)) return;
+  const timer = setTimeout(() => {
+    closeTimers.delete(runId);
+    closeRun(runId);
+  }, engConfig.close_run_delay_seconds * 1000);
+  timer.unref?.();
+  closeTimers.set(runId, timer);
+}
 // Runs explicitly stopped by the user. The engine's exit handler must not
 // overwrite the persisted `stopped` status with a `failed` result afterwards
 // (OMP exits non-zero when its child process is killed; that is expected).
@@ -204,6 +233,26 @@ function formatResumeError(err, runId, sessionId) {
 
 // Validate that a resolved data path is safe (contained within project root)
 export async function validateDataPath(dataPath) {
+  if (typeof dataPath !== 'string' || dataPath.trim() === '') {
+    const err = new Error('Data path must be a non-empty string');
+    err.code = 'DATA_PATH_INVALID';
+    err.status = 400;
+    throw err;
+  }
+  const resolvedRoot = await realpath(PROJECT_ROOT);
+  // Containment must go through pathGuard.isInside: `relative()` returns an
+  // ABSOLUTE path when the target sits on another drive/root, so a plain
+  // `rel.startsWith('..')` test let C:\… escape a D:\ project root.
+  const contained = (resolved) => {
+    const rel = relative(resolvedRoot, resolved);
+    return rel !== '' && isInside(resolvedRoot, resolved);
+  };
+  const traversal = () => {
+    const err = new Error(`Path traversal blocked: ${dataPath}`);
+    err.code = 'PATH_TRAVERSAL';
+    err.status = 403;
+    return err;
+  };
   if (isAbsolute(dataPath)) {
     if (!existsSync(dataPath)) {
       const err = new Error(`Data not found: ${dataPath}`);
@@ -212,15 +261,8 @@ export async function validateDataPath(dataPath) {
       throw err;
     }
     const resolved = await realpath(dataPath);
-    const resolvedRoot = await realpath(PROJECT_ROOT);
-    const rel = relative(resolvedRoot, resolved);
-    if (rel.startsWith('..') || rel === '') {
-      const err = new Error(`Path traversal blocked: ${dataPath}`);
-      err.code = 'PATH_TRAVERSAL';
-      err.status = 403;
-      throw err;
-    }
-    return { absolutePath: resolved, relativePath: rel };
+    if (!contained(resolved)) throw traversal();
+    return { absolutePath: resolved, relativePath: relative(resolvedRoot, resolved) };
   }
 
   const candidates = [join(PROJECT_ROOT, dataPath), join(DATA_DIR, dataPath)];
@@ -229,10 +271,8 @@ export async function validateDataPath(dataPath) {
   for (const abs of candidates) {
     if (existsSync(abs)) {
       resolved = await realpath(abs);
-      const resolvedRoot = await realpath(PROJECT_ROOT);
-      const rel = relative(resolvedRoot, resolved);
-      if (!rel.startsWith('..') && rel !== '') {
-        return { absolutePath: resolved, relativePath: rel };
+      if (contained(resolved)) {
+        return { absolutePath: resolved, relativePath: relative(resolvedRoot, resolved) };
       }
     }
   }
@@ -244,10 +284,22 @@ export async function validateDataPath(dataPath) {
     throw err;
   }
 
-  const err = new Error(`Path traversal blocked: ${dataPath}`);
-  err.code = 'PATH_TRAVERSAL';
-  err.status = 403;
-  throw err;
+  throw traversal();
+}
+
+// Line-data self-fetch authorization: the run's own line binding, independent of
+// the knowledge policy — a memory-disabled line run may still pull its window.
+function resolveLineDataActor(run) {
+  if (!run?.line_id || !run.owner_user_id) return null;
+  try {
+    const owner = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(run.owner_user_id);
+    if (!owner) return null;
+    requireLineAction(owner, run.line_id, 'run');
+    return owner;
+  } catch (err) {
+    logger.warn(`line-data actor unavailable for ${run.run_id}: ${err.message}`, { context: 'LineData', runId: run.run_id });
+    return null;
+  }
 }
 
 // Resolve the ontology asset policy for a run (L1 of optimization plan v4):
@@ -391,15 +443,24 @@ export function createDiagnosisRun(params) {
   // Per-harness model / permission-mode switching — validated against the
   // harness's own catalog (mirrors what the engine really supports), so an
   // unsupported choice is a 400, never a silent fallback.
+  // A run-level `model` always wins; otherwise the harness's per-intent default
+  // (config.<harness>.intent_models[intent]) applies — weak models stall on
+  // the long deep-diagnosis pipeline, so operators can pin a stronger one there.
+  const intentModelDefault = (() => {
+    const table = harness === 'omp' ? config.omp?.intent_models : (harness === 'claude' ? config.claude?.intent_models : null);
+    const v = table && typeof table === 'object' ? table[analysisIntent] : null;
+    return typeof v === 'string' && v.trim() ? v.trim() : null;
+  })();
+  const requestedModel = model || intentModelDefault || null;
   const { validateEngineOption } = harnessOptionsModule;
-  const check = validateEngineOption(harness, { model, permissionMode });
+  const check = validateEngineOption(harness, { model: requestedModel, permissionMode });
   if (!check.ok) {
     const err = new Error(check.errors.map((e) => e.message).join(' | '));
     err.status = 400;
     err.code = check.errors[0].code;
     throw err;
   }
-  const effectiveModel = model || null;
+  const effectiveModel = requestedModel;
   const effectivePermissionMode = permissionMode || null;
 
   // Enhancement (E0-E8) policy — Phase C of optimization plan v4.
@@ -553,6 +614,7 @@ function expireStalePendingRuns(runs) {
       // shadow the freshly expired DB status with a stale 'pending'.
       updateStatus(run.run_id, 'expired');
       run.status = 'expired';
+      syncRunManifestStatus(run.run_id, 'expired', run.workspace_path || null);
     } catch (e) {
       logger.warn(`Failed to expire stale pending run ${run.run_id}: ${e.message}`, { context: 'Diagnosis' });
     }
@@ -807,6 +869,7 @@ export function stopDiagnosis(runId, viewer = INTERNAL) {
   const wasQueued = executionQueue.remove(runId);
   updateStatus(runId, 'stopped');
   stmts.updateRunStatus.run({ runId, status: 'stopped' });
+  syncRunManifestStatus(runId, 'stopped');
   emit(runId, { type: 'status', data: { status: 'stopped', runId } });
   emit(runId, { type: 'complete', data: { status: 'stopped', runId } });
   // Safety net: an engine that never emits a result must not pin the run in
@@ -815,6 +878,181 @@ export function stopDiagnosis(runId, viewer = INTERNAL) {
   // Stopping an idle 'running' row frees its slot without a stream end.
   if (!wasQueued) drainExecutionQueue();
   return { runId, status: 'stopped' };
+}
+
+// Stall watchdog escalation (engine sweep → here): fail the run honestly with
+// RUN_STALLED instead of letting a wedged subagent burn the whole max-time.
+export async function abortStalledRun(runId, info = {}) {
+  const run = stmts.getRunById.get(runId);
+  if (!run || run.status !== 'running') return null;
+  const idle = info.idleMinutes ?? null;
+  const error = `Run stalled: no progress for ${idle ?? '?'} min (stall_abort threshold ${info.abortThresholdMinutes ?? '?'} min) — aborted by the stall watchdog`;
+  stoppingRuns.add(runId);
+  try { closeAllEngines(runId); } catch { /* best-effort */ }
+  questionSessions.delete(runId);
+  const wasQueued = executionQueue.remove(runId);
+  updateStatus(runId, 'failed');
+  stmts.failRun.run({ runId, error });
+  syncRunManifestStatus(runId, 'failed');
+  emit(runId, { type: 'status', data: { status: 'failed', runId, error, code: 'RUN_STALLED' } });
+  emit(runId, { type: 'complete', data: { status: 'failed', runId, error, code: 'RUN_STALLED' } });
+  setTimeout(() => stoppingRuns.delete(runId), 60_000).unref?.();
+  try {
+    const { reconcileRunOutcome } = await import('./schedule.service.mjs');
+    reconcileRunOutcome(runId, { status: 'failed', error });
+  } catch (e) {
+    logger.warn(`Stall abort reconcile failed for ${runId}: ${e.message}`, { context: 'Engine', runId });
+  }
+  try {
+    const { appendCycleFromRun } = await import('./watch-session.service.mjs');
+    appendCycleFromRun(runId);
+  } catch { /* cycle bookkeeping is best-effort */ }
+  if (wasQueued) drainExecutionQueue();
+  return { runId, status: 'failed', error };
+}
+setStallAbortHandler((runId, info) => {
+  abortStalledRun(runId, info).catch((e) => logger.error(`Stall abort failed for ${runId}: ${e.message}`, { context: 'Engine', runId }));
+});
+
+// CP-5 machine visibility: the diagnostician quality gate was a prompt-only
+// check (run 9257ab5a: judge scored 92 while the gate reported 2 criticals).
+// Record the deterministic gate verdict on the manifest — observable, never
+// blocks (a blocking policy is a separate decision).
+export function recordRunQualityGate(runId, workspacePath) {
+  const run = stmts.getRunById.get(runId);
+  if (!run || run.analysis_intent !== 'deep-diagnosis' || !workspacePath) return null;
+  const runDir = isAbsolute(workspacePath) ? workspacePath : join(PROJECT_ROOT, workspacePath);
+  if (!existsSync(join(runDir, '04_diagnostics', 'diagnosis.json'))) return null;
+  const script = join(PROJECT_ROOT, '.claude', 'skills', 'industrial-diagnostician', 'scripts', 'diagnostic-quality-check.mjs');
+  if (!existsSync(script)) return null;
+  let summary;
+  try {
+    const res = spawnSync(process.execPath, [script, runDir], { encoding: 'utf8', timeout: 90_000 });
+    let parsed = null;
+    try { parsed = JSON.parse(res.stdout || ''); } catch { /* leave as error below */ }
+    if (parsed && typeof parsed === 'object') {
+      const criticals = (parsed.issues || []).filter((i) => i.severity === 'critical');
+      summary = {
+        status: parsed.status ?? null,
+        critical_issues: parsed.summary?.critical_issues ?? criticals.length,
+        warnings: parsed.summary?.warnings ?? null,
+        critical_codes: criticals.map((i) => i.code),
+        checked_at: new Date().toISOString(),
+      };
+    } else {
+      summary = { status: 'error', exit: res.status ?? null, error: String(res.stderr || '').slice(0, 300), checked_at: new Date().toISOString() };
+    }
+  } catch (e) {
+    summary = { status: 'error', error: String(e.message || e).slice(0, 300), checked_at: new Date().toISOString() };
+  }
+  try {
+    const manifestPath = join(runDir, 'run_manifest.json');
+    if (existsSync(manifestPath)) {
+      const m = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      m.execution_policy = m.execution_policy || {};
+      m.execution_policy.quality_gate = summary;
+      writeFileSync(manifestPath, JSON.stringify(m, null, 2) + '\n');
+    }
+  } catch (e) {
+    logger.warn(`Quality-gate manifest write failed for ${runId}: ${e.message}`, { context: 'QualityGate', runId });
+  }
+  return summary;
+}
+
+// Event-log proof visibility: pipeline-log-check was only ever run ad hoc.
+// Record its verdict on the manifest at completion (observable, non-blocking).
+// Only the 9-step deep-diagnosis pipeline has this event contract — specialist
+// intents (quick-screen, stability-report, …) keep their own event protocols
+// (prepare_done / analysis_done / …) and must not be judged by it.
+export function recordRunEventLogCheck(runId, workspacePath) {
+  const run = stmts.getRunById.get(runId);
+  if (!run || run.analysis_intent !== 'deep-diagnosis' || !workspacePath) return null;
+  const runDir = isAbsolute(workspacePath) ? workspacePath : join(PROJECT_ROOT, workspacePath);
+  const logPath = join(runDir, '.pipeline_events.jsonl');
+  if (!existsSync(logPath)) return null;
+  const script = join(PROJECT_ROOT, '.claude', 'skills', 'industrial-analysis-auto', 'scripts', 'pipeline-log-check.mjs');
+  if (!existsSync(script)) return null;
+  let summary;
+  try {
+    const res = spawnSync(process.execPath, [script, runDir], { encoding: 'utf8', timeout: 90_000 });
+    let parsed = null;
+    try { parsed = JSON.parse(res.stdout || ''); } catch { /* leave as error below */ }
+    if (parsed && typeof parsed === 'object') {
+      summary = {
+        validation: parsed.validation ?? null,
+        issues: (parsed.issues || []).map((i) => ({ severity: i.severity, code: i.code, message: String(i.message || '').slice(0, 200) })),
+        checked_at: new Date().toISOString(),
+      };
+    } else {
+      summary = { validation: 'error', exit: res.status ?? null, error: String(res.stderr || '').slice(0, 300), checked_at: new Date().toISOString() };
+    }
+  } catch (e) {
+    summary = { validation: 'error', error: String(e.message || e).slice(0, 300), checked_at: new Date().toISOString() };
+  }
+  try {
+    const manifestPath = join(runDir, 'run_manifest.json');
+    if (existsSync(manifestPath)) {
+      const m = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      m.execution_policy = m.execution_policy || {};
+      m.execution_policy.event_log_check = summary;
+      writeFileSync(manifestPath, JSON.stringify(m, null, 2) + '\n');
+    }
+  } catch (e) {
+    logger.warn(`Event-log manifest write failed for ${runId}: ${e.message}`, { context: 'EventLog', runId });
+  }
+  return summary;
+}
+
+// R10/P-22: mirror the run's terminal status into `<runDir>/run_manifest.json`.
+// setup.mjs bootstraps the manifest with `status: "initialized"` and no script
+// ever updates it — specialist intents (quick-screen / stability-report / …) therefore
+// left manifests reading "initialized" after the run finished. Best-effort: never throws.
+export function syncRunManifestStatus(runId, status, workspacePathArg = null) {
+  try {
+    const run = stmts.getRunById.get(runId);
+    let workspacePath = workspacePathArg || run?.workspace_path || null;
+    if (!workspacePath) {
+      // Stopped / failed specialist runs never persist workspace_path: fall back to
+      // the run's own `<ts>_iddline_<runId>` dir or the newest dir for its scene.
+      try {
+        const dirs = readdirSync(WORKSPACE_DIR, { withFileTypes: true });
+        const hit = dirs.find(d => d.isDirectory() && d.name.endsWith(`_iddline_${runId}`));
+        if (hit) workspacePath = join(WORKSPACE_DIR, hit.name);
+        else if (run?.scene_name) {
+          const slug = String(run.scene_name).replace(/[^a-zA-Z0-9_一-龥]/g, '_');
+          const mk = (d) => { try { return statSync(join(WORKSPACE_DIR, d.name)).mtimeMs; } catch { return 0; } };
+          const matches = dirs.filter(d => d.isDirectory() && (d.name.endsWith(`_${run.scene_name}`) || d.name.endsWith(`_${slug}`)));
+          matches.sort((a, b) => mk(b) - mk(a));
+          if (matches.length) workspacePath = join(WORKSPACE_DIR, matches[0].name);
+        }
+      } catch { /* fall through to failure below */ }
+    }
+    if (!workspacePath) return false;
+    const runDir = isAbsolute(workspacePath) ? workspacePath : join(PROJECT_ROOT, workspacePath);
+    const manifestPath = join(runDir, 'run_manifest.json');
+    if (!existsSync(manifestPath)) return false;
+    const m = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const now = new Date().toISOString();
+    m.status = String(status);
+    m.updated_at = now;
+    if (status === 'completed' && !m.completed_at) m.completed_at = now;
+    m.pipeline = m.pipeline && typeof m.pipeline === 'object' ? m.pipeline : {};
+    m.pipeline.last_status = String(status);
+    m.pipeline.last_status_at = now;
+    const intent = run?.analysis_intent || m.analysis_intent || null;
+    if (intent && !m.analysis_intent) m.analysis_intent = intent;
+    if (intent && intent !== 'deep-diagnosis') {
+      // specialist runs have no step log wired into the manifest — reflect the
+      // terminal state on pipeline.current_step too, so the manifest never reads
+      // "initialized / inspect" after the run ended.
+      m.pipeline.current_step = status === 'completed' ? 'done' : String(status);
+    }
+    writeFileSync(manifestPath, JSON.stringify(m, null, 2) + '\n');
+    return true;
+  } catch (e) {
+    logger.warn(`run_manifest sync failed for ${runId}: ${e.message}`, { context: 'Diagnosis', runId });
+    return false;
+  }
 }
 
 // Resolve a HITL request
@@ -914,6 +1152,7 @@ export async function sendChatMessage(runId, message, viewer = INTERNAL, { maxTu
   }
 
   const route = resolveChatRoute(run); // throws 409 RESUME_UNSUPPORTED when nothing can run
+  cancelCloseRun(runId); // keep the engine entry alive for the whole chat/rebuild turn
   if (route.mode === 'rebuild') {
     return rebuildChatTurn(runId, message, route);
   }
@@ -966,7 +1205,10 @@ export async function sendChatMessage(runId, message, viewer = INTERNAL, { maxTu
     activeChatTurns.delete(runId);
     // A harness mismatch is never recoverable by rebuilding: it means the run's
     // recorded engine and its session disagree, which is a data-integrity bug.
-    if (err.status === 409 && err.code === 'RUN_HARNESS_MISMATCH') throw err;
+    if (err.status === 409 && err.code === 'RUN_HARNESS_MISMATCH') {
+      scheduleCloseRun(runId);
+      throw err;
+    }
     // Resume failed for a session-shaped reason (CLI lost the session, id
     // expired, engine refused). If the run still has data context, rebuild is
     // strictly better than a dead-end click — and the banner says so.
@@ -988,6 +1230,7 @@ export async function sendChatMessage(runId, message, viewer = INTERNAL, { maxTu
     resumeErr.code = 'RESUME_UNSUPPORTED';
     resumeErr.harness = run.harness || 'claude';
     resumeErr.runId = runId;
+    scheduleCloseRun(runId);
     throw resumeErr;
   }
 }
@@ -1010,7 +1253,7 @@ function rebuildChatTurn(runId, message, route) {
         reason: route?.reason || null,
       },
     });
-    continueDiagnosis(runId, message);
+    continueDiagnosis(runId, message, { chatTurn: true });
   } catch (err) {
     // Starting the rebuild failed synchronously (e.g. run became pending) —
     // do not leave the run locked.
@@ -1125,6 +1368,9 @@ async function consumeSessionChat(runId, query, sessionId, engine) {
     closeAllEngines(runId);
     setChild(runId, null);
     activeChatTurns.delete(runId);
+    // Re-arm cleanup now that the turn has finished (the pending timer was
+    // cancelled when the turn started).
+    scheduleCloseRun(runId);
   }
 }
 
@@ -1147,6 +1393,7 @@ export function continueDiagnosis(runId, followUpMessage, options = {}) {
 
   assertLineRunActor(run, options.viewer ?? INTERNAL);
   preflightKnowledgeRun(run, { resuming: Boolean(run.session_id) });
+  cancelCloseRun(runId);
   // Clear execution guard from previous run (enables re-entry)
   executingRuns.delete(runId);
   // A run that leaves the queued state must not keep a FIFO slot either.
@@ -1157,11 +1404,18 @@ export function continueDiagnosis(runId, followUpMessage, options = {}) {
 
   stmts.updateRunStatus.run({ runId, status: 'running' });
 
+  // The post-run close timer deletes the in-memory entry after the delay, and
+  // a backend restart never creates one. setMeta() is a no-op without an entry,
+  // so Continue after that window used to lose sessionId/followUpMessage and
+  // silently re-inject the original diagnostic prompt as a fresh full run
+  // (observed on run 2f84663e). Re-open the entry BEFORE seeding resume meta.
+  if (!hasRun(runId)) createRun(runId);
   setMeta(runId, {
     // Continue sends the user's text verbatim (or 'Continue.' when empty): a
     // resumable harness already carries the run context in its session.
     followUpMessage: followUpMessage || null,
     sessionId: run.session_id || null,
+    analysisIntent: getMeta(runId).analysisIntent || run.analysis_intent || 'deep-diagnosis',
   });
 
   if (followUpMessage) {
@@ -1184,7 +1438,7 @@ export function continueDiagnosis(runId, followUpMessage, options = {}) {
     });
   }
 
-  executeDiagnosis(runId, run, true);
+  executeDiagnosis(runId, run, true, { ownsChatTurn: options.chatTurn === true });
   return { runId, status: 'running', continued: true };
 }
 
@@ -1277,7 +1531,11 @@ function engineCanResumeSession(harnessId, sessionId) {
 }
 
 // Core diagnosis execution — spawns the run's engine, streams events, handles HITL and AskUserQuestion
-async function executeDiagnosis(runId, run, isRetry = false) {
+async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
+  // Only a rebuild chat turn holds the activeChatTurns lock on behalf of this
+  // execution. A new chat turn started by a client DURING the completion
+  // handler's awaits owns that lock and must not have it cleared here.
+  const ownsChatTurn = opts.ownsChatTurn === true;
   // Guard: prevent double execution of the same run
   if (executingRuns.has(runId)) {
     logger.warn(`executeDiagnosis called twice for run: ${runId} — skipping duplicate`, { context: 'Diagnosis', runId });
@@ -1287,6 +1545,15 @@ async function executeDiagnosis(runId, run, isRetry = false) {
 
   if (isRetry) {
     resetRun(runId);
+    // Defensive hydration: a retry/continue whose in-memory entry was swept by
+    // closeRun or lost to a restart must still resume the persisted session and
+    // keep the run's analysis intent. Without this, resetRun() creates an empty
+    // meta and the engine silently reruns the original diagnostic prompt.
+    const retryMeta = getMeta(runId);
+    const hydrate = {};
+    if (!retryMeta.sessionId && run.session_id) hydrate.sessionId = run.session_id;
+    if (!retryMeta.analysisIntent && run.analysis_intent) hydrate.analysisIntent = run.analysis_intent;
+    if (Object.keys(hydrate).length) setMeta(runId, hydrate);
   } else {
     if (!hasRun(runId)) createRun(runId);
   }
@@ -1338,6 +1605,7 @@ async function executeDiagnosis(runId, run, isRetry = false) {
   let resumeSessionId = null;
   let knowledgeTransport = null;
   let toolRuntime = null;
+  let agentHeartbeat = null;
 
   try {
     const followUpMessage = meta.followUpMessage || null;
@@ -1350,6 +1618,15 @@ async function executeDiagnosis(runId, run, isRetry = false) {
     const engine = resolveEngine(run.harness);
     const runIntent = meta.analysisIntent || 'deep-diagnosis';
     const runtimeActor = preflightKnowledgeRun(run, { resuming: Boolean(resumeSessionId) });
+    // Collect (never inject) the line-memory brief so completion can snapshot it
+    // to 00_input/context/line_memory.json for the deterministic consumers
+    // (improvement-advisor). History is NOT prefilled into the prompt.
+    try {
+      const { buildStartMemory } = await import('./line-memory.service.mjs');
+      buildStartMemory(run, { ontology: meta.ontology || null });
+    } catch (e) {
+      logger.warn(`Line-memory brief failed for ${runId}: ${e.message}`, { context: 'LineMemory', runId });
+    }
     const canonicalPaths = authorizeBoundInputs(run);
     if (canonicalPaths && !isSessionResume) {
       if (analysisTarget.mode === 'multi') analysisTarget.files = canonicalPaths;
@@ -1365,6 +1642,7 @@ async function executeDiagnosis(runId, run, isRetry = false) {
     toolRuntime = await bindToolRuntime({
       run,
       actor: runtimeActor,
+      lineActor: resolveLineDataActor(run),
       active: isActiveAttempt,
       sceneKey: meta.ontology?.scene_key ?? null,
     });
@@ -1436,6 +1714,22 @@ async function executeDiagnosis(runId, run, isRetry = false) {
       setMeta(runId, { sessionId: sdkSessionId });
     }
 
+    // R10/P-22: per-turn timing + heartbeat on the persisted event stream
+    // (`diagnosis_event_stream`) so a multi-minute LLM round is visible as
+    // progress instead of dead air. Heartbeats pass activity:false — they must
+    // not feed the stall watchdog.
+    const turnState = { turn: 0, startedAt: Date.now(), lastAt: Date.now() };
+    agentHeartbeat = setInterval(() => {
+      try {
+        const now = Date.now();
+        emit(runId, {
+          type: 'agent_turn',
+          data: { heartbeat: true, runId, turn: turnState.turn, since_last_turn_ms: now - turnState.lastAt, elapsed_ms: now - turnState.startedAt },
+        }, { activity: false });
+      } catch { /* best-effort */ }
+    }, 15000);
+    agentHeartbeat.unref?.();
+
     // ── Iterate SDK messages ──
     for await (const msg of query) {
       const parsed = engine.parseStreamEvent(msg);
@@ -1458,6 +1752,15 @@ async function executeDiagnosis(runId, run, isRetry = false) {
           }
         }
       } else if (parsed.type === 'assistant') {
+        {
+          const now = Date.now();
+          turnState.turn += 1;
+          emit(runId, {
+            type: 'agent_turn',
+            data: { heartbeat: false, runId, turn: turnState.turn, duration_ms: now - turnState.lastAt, elapsed_ms: now - turnState.startedAt },
+          }, { activity: false });
+          turnState.lastAt = now;
+        }
         const content = parsed.message?.content || [];
         for (const block of content) {
           if (block.type === 'text') {
@@ -1625,6 +1928,7 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               const error = `Run ended without required artifacts (${missingRequired.join(', ')}) — marked failed to prevent false success`;
               updateStatus(runId, 'failed');
               stmts.failRun.run({ runId, error });
+              syncRunManifestStatus(runId, 'failed', runDir);
               emit(runId, { type: 'status', data: { status: 'failed', runId, error } });
               emit(runId, { type: 'complete', data: { status: 'failed', runId, error } });
               // False-success forks are terminal failures like any other: the
@@ -1635,10 +1939,20 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               reconcileRunOutcome(runId, { status: 'failed', error });
               const { appendCycleFromRun } = await import('./watch-session.service.mjs');
               appendCycleFromRun(runId);
+              // A FAILED dispatched run must not leave its decision 'dispatched'
+              // or its incident 'analyzing' — close the dispatch lifecycle
+              // (decision failed + incident reopened for replay).
+              try {
+                const { handleDispatchRunCompletion } = await import('./dispatch-executor.service.mjs');
+                await handleDispatchRunCompletion(runId);
+              } catch (e) {
+                logger.warn(`Dispatch failure bookkeeping failed for ${runId}: ${e.message}`, { context: 'Dispatch', runId });
+              }
             } else if (!reportPath && !run.report_path) {
               const error = 'Agent ended without producing report.md (pipeline incomplete at end_turn) — marked failed to prevent false success';
               updateStatus(runId, 'failed');
               stmts.failRun.run({ runId, error });
+              syncRunManifestStatus(runId, 'failed', runDir);
               emit(runId, {
                 type: 'status',
                 data: { status: 'failed', runId, error },
@@ -1651,6 +1965,13 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               reconcileRunOutcome(runId, { status: 'failed', error });
               const { appendCycleFromRun } = await import('./watch-session.service.mjs');
               appendCycleFromRun(runId);
+              // Same dispatch-lifecycle closure as the missing-artifacts fork.
+              try {
+                const { handleDispatchRunCompletion } = await import('./dispatch-executor.service.mjs');
+                await handleDispatchRunCompletion(runId);
+              } catch (e) {
+                logger.warn(`Dispatch failure bookkeeping failed for ${runId}: ${e.message}`, { context: 'Dispatch', runId });
+              }
             } else {
               updateStatus(runId, 'completed');
               stmts.completeRun.run({
@@ -1660,6 +1981,7 @@ async function executeDiagnosis(runId, run, isRetry = false) {
                 score: score ?? null,
                 judgeVerdict: verdict ?? null,
               });
+              syncRunManifestStatus(runId, 'completed', workspacePath);
               emit(runId, {
                 type: 'status',
                 data: { status: 'completed', runId, workspacePath, reportPath, score, verdict, outcome_source: outcomeSource },
@@ -1676,6 +1998,14 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               try { upsertResultFromRun(runId); } catch (e) {
                 logger.warn(`Results-library upsert failed for ${runId}: ${e.message}`, { context: 'Results', runId });
               }
+              // CP-5 + event-log proof visibility: record the deterministic gate
+              // verdicts on the manifest (observable, non-blocking).
+              try { recordRunQualityGate(runId, workspacePath); } catch (e) {
+                logger.warn(`Quality-gate record failed for ${runId}: ${e.message}`, { context: 'QualityGate', runId });
+              }
+              try { recordRunEventLogCheck(runId, workspacePath); } catch (e) {
+                logger.warn(`Event-log record failed for ${runId}: ${e.message}`, { context: 'EventLog', runId });
+              }
               // Ontology scene ownership: claim the run's scene for its line so
               // the store fallback never leaks another line's ontology.
               try {
@@ -1688,6 +2018,16 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               // alias-based ingestion is not a production line write path.
               try { recordRunLocalObservations(runId); } catch (e) {
                 logger.warn(`Local observation projection failed for ${runId}: ${e.code || e.name}`, { context: 'Knowledge', runId });
+              }
+              // Line memory + ontology self-iteration (deterministic, idempotent):
+              // findings feed consensus mining and 05_review/ontology_proposals.json
+              // gets its tiered apply. Prompt prefill stays OFF by design — history
+              // is retrieved on demand through idd_memory.
+              try {
+                const { ingestCompletedRun } = await import('./line-memory.service.mjs');
+                ingestCompletedRun(runId);
+              } catch (e) {
+                logger.warn(`Line-memory ingest failed for ${runId}: ${e.message}`, { context: 'LineMemory', runId });
               }
               // Watchdog 值班会话 (PR4): append the cycle record for watch-scene
               // runs. Best-effort by design — never disturbs the terminal state.
@@ -1733,6 +2073,7 @@ async function executeDiagnosis(runId, run, isRetry = false) {
               const error = `Query stopped: ${parsed.stop_reason || parsed.subtype}`;
               updateStatus(runId, 'failed');
               stmts.failRun.run({ runId, error });
+              syncRunManifestStatus(runId, 'failed');
               emit(runId, {
                 type: 'status',
                 data: { status: 'failed', runId, error },
@@ -1766,10 +2107,12 @@ async function executeDiagnosis(runId, run, isRetry = false) {
             }
           }
         } catch (err) {
+          if (agentHeartbeat) { clearInterval(agentHeartbeat); agentHeartbeat = null; }
           const errorMessage = formatResumeError(err, runId, sessionId);
           questionSessions.delete(runId);
           updateStatus(runId, 'failed');
           stmts.failRun.run({ runId, error: errorMessage });
+          syncRunManifestStatus(runId, 'failed');
           try {
             const { reconcileRunOutcome } = await import('./schedule.service.mjs');
             reconcileRunOutcome(runId, { status: 'failed', error: errorMessage });
@@ -1819,9 +2162,10 @@ async function executeDiagnosis(runId, run, isRetry = false) {
     }
 
     // Stream ended
+    if (agentHeartbeat) { clearInterval(agentHeartbeat); agentHeartbeat = null; }
     executingRuns.delete(runId);
     stoppingRuns.delete(runId);
-    activeChatTurns.delete(runId);
+    if (ownsChatTurn) activeChatTurns.delete(runId);
     // Close the run's query on every engine: on a natural end this releases
     // per-engine registry entries (activeQueries) that would otherwise linger
     // until the runId is reused; on a question pause the query was already
@@ -1833,19 +2177,20 @@ async function executeDiagnosis(runId, run, isRetry = false) {
     closeAllEngines(runId);
     setChild(runId, null);
     if (shouldCloseRun) {
-      setTimeout(() => closeRun(runId), engConfig.close_run_delay_seconds * 1000);
+      scheduleCloseRun(runId);
     }
     releaseExecutionSlot(runId);
 
   } catch (err) {
+    if (agentHeartbeat) { clearInterval(agentHeartbeat); agentHeartbeat = null; }
     executingRuns.delete(runId);
-    activeChatTurns.delete(runId);
+    if (ownsChatTurn) activeChatTurns.delete(runId);
     if (stoppingRuns.has(runId)) {
       // The engine was killed on purpose; keep the explicit `stopped` state.
       stoppingRuns.delete(runId);
       questionSessions.delete(runId);
       logger.info(`Run ${runId} closed after explicit stop (engine error suppressed: ${err.message})`, { context: 'Diagnosis', runId });
-      setTimeout(() => closeRun(runId), engConfig.close_run_delay_seconds * 1000);
+      scheduleCloseRun(runId);
       releaseExecutionSlot(runId);
       return;
     }
@@ -1856,13 +2201,14 @@ async function executeDiagnosis(runId, run, isRetry = false) {
     questionSessions.delete(runId);
     updateStatus(runId, 'failed');
     stmts.failRun.run({ runId, error: tagged.text });
+    syncRunManifestStatus(runId, 'failed');
     logger.error(`Diagnosis execution error for run ${runId}: ${err.message}`, { context: 'Diagnosis', runId });
     emit(runId, { type: 'status', data: { status: 'failed', runId, error: tagged.text, provider_error: tagged.category?.code || null } });
     emit(runId, { type: 'error', data: { status: 'failed', runId, error: tagged.text, provider_error: tagged.category?.code || null } });
     // The engine query is NOT closed by a crashed stream — close it on every
     // engine so a dead query cannot keep per-engine registries alive.
     closeAllEngines(runId);
-    setTimeout(() => closeRun(runId), engConfig.close_run_delay_seconds * 1000);
+    scheduleCloseRun(runId);
     // Start-time / stream-crash failures must close the watchdog bookkeeping
     // too: schedule row reconcile + dispatch decision/incident lifecycle +
     // session cycle entry. Best-effort (I6).
@@ -2182,13 +2528,17 @@ export async function triggerEnhancement(runId, viewer = INTERNAL) {
   child.on('exit', (code) => {
     activeEnhancements.delete(runId);
     const statusPath = join(runDir, 'enhancement', 'enhancement_status.json');
-    let enhStatus = code === 0 ? 'completed' : 'failed';
+    let enhStatus = code === 0 ? 'READY' : 'FAILED';
     try {
       if (existsSync(statusPath)) {
         enhStatus = JSON.parse(readFileSync(statusPath, 'utf-8'))?.status || enhStatus;
       }
     } catch { /* ignore */ }
-    const completed = code === 0 && enhStatus !== 'blocked' && enhStatus !== 'failed';
+    // Status values from the orchestrator are UPPERCASE (READY / READY_WITH_WARNINGS
+    // / FAILED / BLOCKED). Comparing them against lowercase literals marked a
+    // FAILED or BLOCKED enhancement as completed and set enhancement_triggered=1.
+    const norm = String(enhStatus).toLowerCase();
+    const completed = code === 0 && (norm === 'ready' || norm === 'ready_with_warnings');
     stmts.setRunEnhancement.run({ runId, enhancementTriggered: completed ? 1 : 0, enhancementPolicy: 'on' });
     updateStatus(runId, 'completed');
     emit(runId, {
@@ -2201,7 +2551,7 @@ export async function triggerEnhancement(runId, viewer = INTERNAL) {
     });
     emit(runId, { type: 'status', data: { status: 'completed', runId, phase: 'enhancement', enhancementStatus: enhStatus } });
     logger.info(`Enhancement for ${runId} finished: code=${code} status=${enhStatus}`, { context: 'Enhancement', runId });
-    setTimeout(() => closeRun(runId), engConfig.close_run_delay_seconds * 1000);
+    scheduleCloseRun(runId);
   });
 
   return { runId, status: 'running', phase: 'enhancement' };

@@ -84,14 +84,29 @@ def record(case, ok, detail=""):
     print(f"  {'PASS' if ok else 'FAIL'}  {case}  {'' if ok else detail}")
 
 
+def _text(result):
+    """Node on Windows can leave a captured pipe as None; every caller slices
+    stdout/stderr, so normalise once here instead of at each call site."""
+    result.stdout = result.stdout or ""
+    result.stderr = result.stderr or ""
+    return result
+
+
+# Decode explicitly: on a GBK Windows console `text=True, encoding='utf-8', errors='replace'` uses the locale codec
+# and dies on the UTF-8 Chinese output of the node gate (the reader thread then
+# leaves stdout as None, which surfaced as a TypeError in the callers).
+_SUBPROCESS_TEXT = {"text": True, "encoding": "utf-8", "errors": "replace"}
+
+
 def py(args, timeout=300, env=None):
-    return subprocess.run([sys.executable, *args], capture_output=True,
-                          text=True, timeout=timeout, shell=False, env=env)
+    return _text(subprocess.run([sys.executable, *args], capture_output=True,
+                                timeout=timeout, shell=False, env=env,
+                                **_SUBPROCESS_TEXT))
 
 
 def node(args, timeout=120):
-    return subprocess.run(["node", *args], capture_output=True, text=True,
-                          timeout=timeout, shell=False)
+    return _text(subprocess.run(["node", *args], capture_output=True,
+                                timeout=timeout, shell=False, **_SUBPROCESS_TEXT))
 
 
 def read(path):
@@ -1008,6 +1023,33 @@ def case_f10():
     g = run_gate(d / "sentinel" / "alert.json", d / "watch_baseline.json")
     record("F10_gate_pass", g.returncode == 0, g.stdout[-300:])
 
+    # R10/P-09: per-row window census — counts flow into checks_summary, the
+    # alert evidence and the report; S6 rejects a report that claims all-in-spec
+    # despite out-of-window rows.
+    census = (alert.get("checks_summary") or {}).get("window_projection") or {}
+    record("F10_census_rows_out",
+           census.get("rows_out_of_window", 0) > 0
+           and census.get("rows_total", 0) >= census.get("rows_out_of_window", 0)
+           and len(census.get("factors_out_of_window") or []) >= 1,
+           json.dumps(census, ensure_ascii=False)[:240])
+    a0 = next((a for a in proj if "rows_total" in (a.get("evidence") or {})), proj[0])
+    ev = a0.get("evidence") or {}
+    record("F10_alert_evidence_census",
+           (a0.get("observed") or {}).get("statistic") is not None
+           and ev.get("rows_out_of_window", 0) > 0
+           and ev.get("rows_total", 0) >= ev.get("rows_out_of_window", 0)
+           and isinstance(ev.get("max_exceed"), (int, float))
+           and ev.get("pct_out", 0) > 0,
+           json.dumps({"observed": a0.get("observed"), "evidence": ev}, ensure_ascii=False)[:300])
+    record("F10_report_declared_window_line",
+           "越出" in report and str(census.get("rows_out_of_window")) in report, "")
+    forged = d / "sentinel" / "watch_report_forged.md"
+    forged.write_text(report + "\n\n结论：全部在规格内，无越限。\n", encoding="utf-8")
+    g6 = node([str(GATE), str(d / "sentinel" / "alert.json"),
+               "--skill-path", str(SKILL), "--shared-path", str(SHARED),
+               "--baseline", str(d / "watch_baseline.json"), "--report", str(forged)])
+    record("F10_gate_s6_forged_report_fail", g6.returncode != 0, g6.stdout[-300:])
+
 
 # ---------------------------------------------------------------- F11
 
@@ -1218,6 +1260,28 @@ def case_t7_events():
     record("T7_gate_pass", g.returncode == 0, g.stdout[-300:])
 
 
+def case_outdir_contract():
+    print("[OC] --out-dir pointing at a RUN directory lands the bundle in <run>/sentinel")
+    d = case_dir("OC_outdir_run_dir")
+    (d / "00_input").mkdir()
+    jitter_df(303, 400).to_csv(d / "00_input" / "history.csv", index=False)
+    r = py([str(BUILD_BASELINE), "--history-csv", str(d / "00_input" / "history.csv"),
+            "--out", str(d / "watch_baseline.json")])
+    record("OC_baseline_build", r.returncode == 0, r.stdout + r.stderr)
+    require(r.returncode == 0, "OC_abort", "baseline build failed")
+
+    jitter_df(404, 240).to_csv(d / "00_input" / "watch.csv", index=False)
+    r = py([str(SENTINEL), "watch", "--data", str(d / "00_input" / "watch.csv"),
+            "--baseline", str(d / "watch_baseline.json"),
+            "--out-dir", str(d)], timeout=300)
+    record("OC_exit", r.returncode in (0, 1), f"rc={r.returncode} {r.stdout[-200:]}")
+    record("OC_alert_under_sentinel", (d / "sentinel" / "alert.json").exists(),
+           "documented contract is <out>/sentinel/alert.json")
+    record("OC_no_root_alert", not (d / "alert.json").exists(),
+           "alert.json must not sit next to 00_input")
+    require((d / "sentinel" / "alert.json").exists(), "OC_abort", "no sentinel/alert.json")
+
+
 CASES = {
     "F1": case_f1,
     "F2": case_f2,
@@ -1235,6 +1299,7 @@ CASES = {
     "F13": case_f13_pipeline_events,
     "T7": case_t7_events,
     "tamper": case_tamper,
+    "OC": case_outdir_contract,
 }
 
 

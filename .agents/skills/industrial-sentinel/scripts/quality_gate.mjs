@@ -123,7 +123,8 @@ const OBSERVED_KEYS = ['value', 'statistic', 'index', 'timestamp', 'run_length']
 const THRESHOLD_KEYS = ['bound', 'sigma_level', 'lsl', 'usl', 'window',
   'd2_limit', 'hours_warn', 'hours_alarm'];
 const EVIDENCE_KEYS = ['n_points', 'slope_per_hour', 'hours_to_edge', 'direction',
-  'd2', 'contributing_params', 'ratio', 'cp_position', 'hysteresis_downgraded'];
+  'd2', 'contributing_params', 'ratio', 'cp_position', 'hysteresis_downgraded',
+  'rows_out_of_window', 'rows_total', 'pct_out', 'max_exceed'];
 
 function extraKeys(obj, allowed) {
   return Object.keys(obj || {}).filter((k) => !allowed.includes(k));
@@ -219,6 +220,30 @@ function extraKeys(obj, allowed) {
     offenders.length ? `network/LLM pattern in ${offenders.slice(0, 5).join(', ')}` : `${pyFiles.length} py files scanned`);
   check('S5_zero_llm_flag', alert.provenance && alert.provenance.zero_llm === true,
     `zero_llm=${alert.provenance && alert.provenance.zero_llm}`);
+}
+
+// ---- S6: report consistency (R10/P-09) -------------------------------------
+// A report must not claim "all within spec / no out-of-range rows" while
+// alert.json records rows_out_of_window > 0 (the R8 run printed both in the
+// same file). Report path: --report <md>, else the sibling watch_report.md.
+{
+  const wp = (alert.checks_summary && alert.checks_summary.window_projection) || {};
+  const rowsOut = Number(wp.rows_out_of_window || 0);
+  let reportPath = flag('--report', null);
+  if (!reportPath) {
+    const sibling = path.join(path.dirname(alertPath), 'watch_report.md');
+    if (fs.existsSync(sibling)) reportPath = sibling;
+  }
+  if (reportPath && fs.existsSync(reportPath)) {
+    const text = fs.readFileSync(reportPath, 'utf8');
+    const DENY = /(全部|均|都)[^。\n]{0,14}(落在|位于|处于)[^。\n]{0,14}(规格|窗口|公差|范围)|均在规格内|全部在规格内|无越限|无越界|未越限|未越界|均未超限|全部合格/;
+    const m = text.match(DENY);
+    const ok = !(rowsOut > 0 && m);
+    check('S6_report_consistency', ok, ok ? '' :
+      `report claims no violation ("${m[0]}") but checks_summary.window_projection.rows_out_of_window=${rowsOut} (${reportPath})`);
+  } else {
+    check('S6_report_consistency', true, 'no report supplied');
+  }
 }
 
 const failed = results.filter((r) => !r.ok);

@@ -439,8 +439,92 @@ def check_projection(group, arrays, store, steady, time_hours, th,
     """C2 — window drift projection + indicator spec bounds."""
     alerts = []
     summary = []
+    census = []
     windows = (store or {}).get("operating_windows") or []
     indicators = (store or {}).get("indicators") or {}
+
+    # ---- R10/P-09: per-row out-of-window census for declared operating_windows.
+    # The projection below only looks at the STEADY TAIL mean; an excursion that
+    # already happened (e.g. 221 rows / 15.3% above the upper bound) must surface
+    # as a WINDOW_OUT_OF_RANGE alert and as checks_summary.window_projection
+    # rows_out_of_window — otherwise the report can claim "all within spec".
+    for w in windows:
+        factor = str(w.get("factor") or "")
+        rng = w.get("range") or [None, None]
+        if factor not in arrays or len(rng) != 2:
+            continue
+        lo, hi = rng
+        confirmation = bool(w.get("confirmation_needed"))
+        ontology_declared = str(w.get("window_source") or "") == "ontology_declared"
+        v_all = np.asarray(arrays[factor], dtype=float)
+        finite = np.isfinite(v_all)
+        n_rows = int(finite.sum())
+        zero_mask = np.zeros(v_all.shape, dtype=bool)
+        below = (finite & (v_all < float(lo))) if lo is not None else zero_mask
+        above = (finite & (v_all > float(hi))) if hi is not None else zero_mask
+        out_mask = below | above
+        n_out = int(out_mask.sum())
+        pct_out = (float(n_out) / float(n_rows)) if n_rows else 0.0
+        max_exceed = 0.0
+        row_sev = None
+        if n_out:
+            idxs = np.flatnonzero(out_mask)
+            exc = [_violation(float(v_all[i]), lo, hi) for i in idxs]
+            k = int(np.argmax(exc))
+            worst_idx = int(idxs[k])
+            max_exceed = float(exc[k])
+            # ontology_declared windows keep the frozen severity cap (warn);
+            # DOE-validated windows escalate to critical when >=5% rows are out.
+            if ontology_declared:
+                row_sev = SEV["warn"]
+            else:
+                row_sev = SEV["critical"] if pct_out >= 0.05 else SEV["warn"]
+            src_note = "（来源：本体声明，未经 DOE 验证）" if ontology_declared else ""
+            row_alert = build_alert(
+                check_type=CHECK["window_projection"],
+                rule_name=RULE["WINDOW_OUT_OF_RANGE"],
+                severity=row_sev,
+                urgency=(URG["immediate"] if row_sev == SEV["critical"]
+                         else URG["same_shift"]),
+                group=group, parameter=factor,
+                observed={"value": _finite(float(v_all[worst_idx])),
+                          "index": worst_idx,
+                          "statistic": _finite(pct_out)},
+                threshold={"lsl": _finite(lo) if lo is not None else None,
+                           "usl": _finite(hi) if hi is not None else None},
+                evidence={"n_points": n_out,
+                          "rows_out_of_window": n_out,
+                          "rows_total": n_rows,
+                          "pct_out": _finite(round(pct_out, 6)),
+                          "max_exceed": _finite(round(max_exceed, 6))},
+                advisory=confirmation,
+                suggested_check=(
+                    f"{factor} 有 {n_out}/{n_rows} 行（{pct_out:.1%}）越出"
+                    + ("声明窗口" if ontology_declared else "操作窗口")
+                    + f" [{lo}, {hi}]，最大超出 {max_exceed:.4g}{src_note}，"
+                    + "请立即核实工艺状态与产品质量"),
+                suggested_next_skill=NEXT_SKILL["window_projection"],
+                suppression_key=suppress.make_suppression_key(
+                    group, CHECK["window_projection"],
+                    RULE["WINDOW_OUT_OF_RANGE"], f"window:{factor}"),
+                generated_at=generated_at)
+            if ontology_declared:
+                row_alert["interpretation"] = ("窗口为本体声明（ontology_declared），"
+                                               "未经验证，已封顶 warn")
+            alerts.append(row_alert)
+        census.append({
+            "group": group,
+            "factor": factor,
+            "window": [_finite(lo) if lo is not None else None,
+                       _finite(hi) if hi is not None else None],
+            "rows_total": n_rows,
+            "rows_out_of_window": n_out,
+            "pct_out": _finite(round(pct_out, 6)),
+            "max_exceed": _finite(round(max_exceed, 6)) if n_out else 0.0,
+            "severity": row_sev,
+            "window_source": ("ontology_declared" if ontology_declared
+                              else str(w.get("window_source") or "doe_validated")),
+        })
 
     if time_hours is not None:
         for w in windows:
@@ -506,6 +590,8 @@ def check_projection(group, arrays, store, steady, time_hours, th,
                     alert["interpretation"] = ("窗口为本体声明（ontology_declared），"
                                                "未经验证，已封顶 warn")
                 alerts.append(alert)
+            cen = next((c for c in census
+                        if c["factor"] == factor and c["group"] == group), {})
             summary.append({
                 "factor": factor,
                 "current": _finite(proj["current"]),
@@ -514,6 +600,10 @@ def check_projection(group, arrays, store, steady, time_hours, th,
                 "slope_per_hour": _finite(proj["slope_per_hour"]),
                 "hours_to_edge": _finite(proj["hours_to_edge"]),
                 "level": level,
+                "rows_out_of_window": cen.get("rows_out_of_window", 0),
+                "rows_total": cen.get("rows_total", 0),
+                "pct_out": cen.get("pct_out", 0.0),
+                "max_exceed": cen.get("max_exceed", 0.0),
             })
 
     for ind, spec in indicators.items():
@@ -543,7 +633,7 @@ def check_projection(group, arrays, store, steady, time_hours, th,
             suppression_key=suppress.make_suppression_key(
                 group, CHECK["window_projection"], RULE["WINDOW_OUT_OF_RANGE"], ind),
             generated_at=generated_at))
-    return alerts, summary
+    return alerts, summary, census
 
 
 def _violation(v, lsl, usl):
@@ -744,6 +834,13 @@ def cmd_watch(args):
         return EXIT_UNDETERMINED
     data_path = _io._contained(data_path)
     out_dir = _io._contained(out_dir) if out_dir else data_path.parent / "sentinel"
+    # The documented contract is `<out>/sentinel/alert.json` (SKILL.md, the
+    # agent-protocol Phase 2 gate and the backend's required-artifact check all
+    # read that path). A caller that passes the RUN directory as --out-dir
+    # therefore means "put the sentinel bundle under it" — writing alert.json
+    # next to 00_input made the run fail its own artifact gate.
+    if (out_dir / "00_input").is_dir() and out_dir.name != "sentinel":
+        out_dir = out_dir / "sentinel"
 
     cfg, cfg_path = load_config(args.config or
                                 (data_path.parent / "watch_config.json"))
@@ -865,6 +962,7 @@ def cmd_watch(args):
     regime_labels_summary = {}
     n_cps_new = 0
     projection_summary = []
+    window_census = []
     mv_summary = {"n_outliers": 0, "max_d2": None, "rows_skipped": 0}
     quiet_rows_n = int(th.get("post_changepoint_quiet_rows",
                               SUPPRESSION_DEFAULTS["post_changepoint_quiet_rows"]))
@@ -939,10 +1037,11 @@ def cmd_watch(args):
             raw_alerts.extend(check_regime(g, arrays, pnames, store, det,
                                            cps_new, th, generated_at))
         if checks_cfg.get("window_projection", True):
-            pa, psum = check_projection(g, arrays, store, steady, time_hours,
-                                        th, generated_at)
+            pa, psum, pcensus = check_projection(g, arrays, store, steady,
+                                                 time_hours, th, generated_at)
             raw_alerts.extend(pa)
             projection_summary.extend(psum)
+            window_census.extend(pcensus)
         if checks_cfg.get("multivariate", True):
             mv_alerts, mv = check_multivariate(g, arrays, pnames, store, steady,
                                                th, generated_at)
@@ -1038,7 +1137,19 @@ def cmd_watch(args):
         },
         "checks_summary": {
             "spc": {"n_triggered": spc_n, "rules_hit": rules_hit},
-            "window_projection": {"n_triggered": proj_n},
+            "window_projection": {
+                "n_triggered": proj_n,
+                # R10/P-09: per-row declaration-window census (deterministic;
+                # the report/report-consistency gate reads rows_out_of_window)
+                "rows_out_of_window": int(sum(
+                    c.get("rows_out_of_window", 0) for c in window_census)),
+                "rows_total": int(sum(
+                    c.get("rows_total", 0) for c in window_census)),
+                "factors_checked": len(window_census),
+                "factors_out_of_window": [
+                    c for c in window_census
+                    if c.get("rows_out_of_window", 0) > 0],
+            },
             "regime": {"labels": regime_labels_summary,
                        "n_change_points_new": n_cps_new},
             "multivariate": {"n_outliers": mv_summary["n_outliers"],
@@ -1113,6 +1224,22 @@ def cmd_watch(args):
             f"- 窗口来源：{n_ontology_windows} 个本体声明窗口"
             f"（window_source=ontology_declared，未经 DOE 验证；"
             f"越界/触界告警一律封顶 warn）")
+    # R10/P-09: deterministic per-row declaration-window census line — the report
+    # states rows_out_of_window explicitly so it can never contradict alert.json.
+    window_census_lines = []
+    for c in window_census:
+        if c.get("rows_out_of_window", 0) > 0:
+            window_census_lines.append(
+                f"- **{c['factor']}** 逐行越窗：{c['rows_out_of_window']}/{c['rows_total']} 行"
+                f"（{c['pct_out'] * 100:.1f}%），最大超出 {c['max_exceed']:.4g}"
+                f"（窗口 {c['window']}"
+                + ("，本体声明未经 DOE 验证"
+                   if c.get("window_source") == "ontology_declared" else "")
+                + "）")
+    declared_window_line = (
+        "\n".join(window_census_lines) if window_census_lines
+        else (f"- 已逐行核验 {len(window_census)} 个声明窗口：0 行越窗"
+              if window_census else ""))
     report = render_report(template, {
         "GENERATED_AT": generated_at,
         "MODE": payload["mode"],
@@ -1124,6 +1251,7 @@ def cmd_watch(args):
         "GROUP_COL": group_col or "-",
         "BASELINE_LINE": base_line,
         "WINDOW_SOURCE_LINE": window_source_line,
+        "DECLARED_WINDOW_LINE": declared_window_line,
         "COLD_START_SECTION": (f"> **冷启动提示**：{cold_start_note}\n" if cold_start_note else ""),
         "ALERTS_SECTION": alerts_table_md(merged),
         "REGIME_SECTION": "\n".join(
