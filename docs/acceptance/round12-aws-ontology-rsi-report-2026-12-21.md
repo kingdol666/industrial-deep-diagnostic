@@ -32,7 +32,7 @@
 ## 2. 测试环境与基线
 
 - 当前主机：Windows / PowerShell 7.6.4；Node 24.19.0（`C:\nvm4w\nodejs`）。
-- 在线 AWS：`http://127.0.0.1:59990`，Electron PID 134420，wrapper PID 159532，后端 child 在文件级更新 `.output` 后由 wrapper 重启，`/api/health` 返回 `status=ok`、`workshop=ready`、`daq mqttOnline/tsdbOnline=true`；更新前完整备份 `D:\tmp\aw-r12-live-backup\{data,backend-output}`。
+- 在线 AWS：`http://127.0.0.1:59990`，Electron PID 134420，wrapper PID 159532，后端 child 在文件级更新 `.output` 后由 wrapper 重启（最终 PID 139228），`/api/health` 返回 `status=ok`、`version=0.34.3`、`workshop=ready`、`daq mqttOnline/tsdbOnline=true`；更新前完整备份 `D:\tmp\aw-r12-live-backup\{data,backend-output}`。最终部署后复跑 `r12-after-tools.mjs` 全部通过（12 张 DCW 卡、0 条错误模板 desc）。
 - 隔离配置驱动实例：`AW_MODE=home`、`AW_HOME=D:\tmp\aw-r12-iso\home`、端口 3162，使用 R12 构建 `.output`；归属证明 stub 端口 39123；测试未触碰 R73 生产数据。
 - R12 源码 worktree：`D:\tmp\aw-r10-src`；R12 证据根目录：`D:\codes\myskills\idd-doe-impl\.runtime\acceptance\round12-aws-ontology-20261221\`。
 
