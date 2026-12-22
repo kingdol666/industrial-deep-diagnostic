@@ -2,7 +2,7 @@
 // Replaces the old child_process-based Claude CLI execution.
 
 import { existsSync, readdirSync, readFileSync } from 'fs';
-import { join, extname, basename, isAbsolute } from 'path';
+import { join, extname, basename, isAbsolute, resolve } from 'path';
 import { config, PROJECT_ROOT } from '../../../../config/loader.mjs';
 import logger from '../utils/logger.mjs';
 import { loadOmpAgents, buildOmpSystemPrompt, buildOmpChatSystemPrompt } from './omp-engine.mjs';
@@ -25,7 +25,12 @@ try {
   logger.error(`SDK not available: ${e.message}`, { context: 'ClaudeClient' });
 }
 
-const DATA_DIR = join(PROJECT_ROOT, config.data.dir);
+// An absolute configured DATA_DIR must be honored as-is (see files.service.mjs):
+// joining it onto PROJECT_ROOT would produce an invalid mixed-drive path.
+const DATA_DIR = (() => {
+  const configured = config.data.dir || 'data';
+  return isAbsolute(configured) ? resolve(configured) : join(PROJECT_ROOT, configured);
+})();
 const WORKSPACE_DIR = join(PROJECT_ROOT, config.data.workspace_dir);
 const SKILL_DIR = join(PROJECT_ROOT, config.claude.skill_dir);
 const SKILL_MD = join(SKILL_DIR, 'SKILL.md');

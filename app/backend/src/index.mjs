@@ -1,7 +1,7 @@
 import { createServer } from 'http';
 import express from 'express';
 import cors from 'cors';
-import { join } from 'path';
+import { join, resolve, isAbsolute } from 'path';
 import fileRoutes from './routes/files.routes.mjs';
 import diagnosisRoutes from './routes/diagnosis.routes.mjs';
 import historyRoutes from './routes/history.routes.mjs';
@@ -198,7 +198,10 @@ app.get('/api/health', async (req, res) => {
 });
 
 // ── Readiness 内部实现 ──────────────────────────────────────────────────────
-const READINESS_DATA_DIR = join(PROJECT_ROOT, appConfig.data?.dir || 'data');
+const READINESS_DATA_DIR = (() => {
+  const configured = appConfig.data?.dir || 'data';
+  return isAbsolute(configured) ? resolve(configured) : join(PROJECT_ROOT, configured);
+})();
 const ENGINE_TIMED_OUT = Symbol('engine-probe-timeout');
 
 /** health.min_free_mb（默认 500MB）→ bytes；env 覆盖走 config/loader.mjs。 */

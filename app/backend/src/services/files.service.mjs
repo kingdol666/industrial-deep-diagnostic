@@ -14,7 +14,14 @@ import { canView, resolveOwnerId, INTERNAL } from './tenancy.mjs';
 // The ontology store resolves its own directory (honors ONTOLOGY_STORE_DIR).
 import { STORE_DIR as ONTOLOGY_STORE_DIR } from '../../../../.claude/shared/scripts/ontology_store.mjs';
 
-const DATA_DIR = join(PROJECT_ROOT, dataConfig.dir);
+// DATA_DIR may be an absolute deployment path (e.g. a volume mount); an
+// absolute configured value must NOT be joined onto PROJECT_ROOT — `join()`
+// does not rebase on absolute segments, and on Windows a drive letter inside a
+// segment yields an invalid mixed-drive path that fails mkdir with ENOENT.
+const DATA_DIR = (() => {
+  const configured = dataConfig.dir || 'data';
+  return isAbsolute(configured) ? resolve(configured) : join(PROJECT_ROOT, configured);
+})();
 const WORKSPACE_DIR = join(PROJECT_ROOT, 'workspace');
 const RUNS_DIR = join(WORKSPACE_DIR, 'diagnostic-runs');
 const execFile = promisify(execFileCallback);
