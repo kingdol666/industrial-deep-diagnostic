@@ -174,6 +174,104 @@ export async function requireDataPath(relativePath, viewer, { directory = false 
   return path;
 }
 
+const UPLOAD_FOLDER_NAME_RE = new RegExp(dataConfig.folder_name_pattern);
+
+// Registered top-level folders are the ownership boundary (mirrors
+// canViewDataPath). A registered row whose resolved path no longer sits inside
+// DATA_DIR is treated as unregistered.
+function registeredFolderTop(segments) {
+  const top = segments[0];
+  if (!top) return null;
+  const row = stmts.getFolderByName.get(top);
+  if (!row) return null;
+  const registered = relative(join(DATA_DIR, top), resolve(row.path)) === '';
+  return registered ? row : null;
+}
+
+/**
+ * Resolve (creating missing levels on the way) an upload target directory
+ * inside DATA_DIR, registering every created level in `data_folders`.
+ *
+ * Contrast with requireDataPath: the read path answers 404 on a missing
+ * intermediate directory; the upload contract (R21 IDD-01) auto-provisions a
+ * nested folder such as `aw-snapshots/exp-<id>` instead of failing 404.
+ *
+ * Guards preserved:
+ *   - path traversal / absolute paths / drive-relative forms (resolveInside, 400);
+ *   - dot segments and reserved/illegal name characters (404 / 400);
+ *   - symlink/junction escape: an existing segment that is a link answers 404;
+ *   - ownership: a registered foreign top answers 404 exactly like a missing
+ *     one; a legacy unowned directory stays admin-only (canView null);
+ *   - containment: nothing is created outside DATA_DIR.
+ *
+ * Existing directories are reused as-is; missing levels are created and owned
+ * by the resolved top-level owner (or the current viewer when the top is new
+ * / legacy-unowned). Already-registered rows are not duplicated.
+ */
+export async function ensureUploadFolder(relativePath, viewer) {
+  const path = resolveInside(DATA_DIR, String(relativePath || '.'), { label: 'folder' });
+  const segments = relative(DATA_DIR, path).split(sep).filter(Boolean);
+  for (const seg of segments) {
+    if (seg.startsWith('.')) throw dataNotFound();
+    if (!UPLOAD_FOLDER_NAME_RE.test(seg)) {
+      const err = new Error('Invalid folder name');
+      err.status = 400;
+      throw err;
+    }
+  }
+
+  // Ownership gate BEFORE any directory creation: a foreign registered top and
+  // a legacy unowned directory a non-admin cannot see both answer 404, so no
+  // level is provisioned on behalf of a caller that lacks the boundary right.
+  const topRow = registeredFolderTop(segments);
+  let owner;
+  if (topRow) {
+    owner = topRow.owner_user_id;
+  } else if (segments.length === 0) {
+    // DATA_DIR root: legacy/unowned, admin-only (unchanged contract).
+    owner = null;
+  } else {
+    const topExists = await lstat(join(DATA_DIR, segments[0])).catch(() => null);
+    if (topExists) {
+      // Existing but unregistered directory: legacy/unowned, admin-only — do
+      // not re-register it under the caller.
+      owner = null;
+    } else {
+      // Brand-new top level provisioned by this upload: owned by the caller
+      // (INTERNAL keeps the legacy null owner).
+      owner = viewer === INTERNAL ? null : resolveOwnerId(viewer);
+    }
+  }
+  if (!canView(viewer, owner)) throw dataNotFound();
+
+  let current = DATA_DIR;
+  const baseInfo = await lstat(current).catch(() => null);
+  if (baseInfo && baseInfo.isSymbolicLink()) throw dataNotFound();
+  if (!baseInfo) await mkdir(current, { recursive: true });
+
+  for (const part of segments) {
+    current = join(current, part);
+    const info = await lstat(current).catch(() => null);
+    if (info) {
+      if (info.isSymbolicLink() || !info.isDirectory()) throw dataNotFound();
+      continue;
+    }
+    // Missing segment: its parent was already proven a real directory above.
+    await mkdir(current, { recursive: true });
+    const relName = relative(DATA_DIR, current).split(sep).join('/');
+    if (!stmts.getFolderByName.get(relName)) {
+      stmts.insertFolder.run({
+        name: relName,
+        path: current,
+        description: '',
+        fileCount: 0,
+        ownerUserId: owner,
+      });
+    }
+  }
+  return path;
+}
+
 export async function listDataFolder(relativePath = '', viewer = INTERNAL) {
   const path = resolveInside(DATA_DIR, String(relativePath || '.'), { label: 'folder' });
   if (path === DATA_DIR) {

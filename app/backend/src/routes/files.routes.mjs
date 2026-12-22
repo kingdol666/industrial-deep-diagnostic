@@ -10,7 +10,7 @@ import { join, basename, relative, sep } from 'path';
 import { rename, rm } from 'fs/promises';
 import { config, PROJECT_ROOT, data as dataConfig } from '../../../../config/loader.mjs';
 import {
-  listDataFolder, requireDataPath, createDataFolder, deleteDataFolder,
+  listDataFolder, requireDataPath, ensureUploadFolder, createDataFolder, deleteDataFolder,
   listWorkspaceRuns, getWorkspaceReport, getWorkspaceOptimizer,
   listWorkspaceFiles, listWorkspaceHtml, getWorkspaceAsset, readDataFile, isSystemDatabaseFile,
 } from '../services/files.service.mjs';
@@ -125,7 +125,10 @@ router.post('/data/upload', uploadRateLimit, upload.array('files', dataConfig.up
     if (String(folder).split(/[\\/]+/).some((s) => s.startsWith('.') && s !== '.' && s !== '..')) {
       return res.status(400).json({ success: false, error: 'Dot folders are not valid upload targets' });
     }
-    const targetDir = await requireDataPath(folder, req.user, { directory: true });
+    // R21 IDD-01: the upload target may be a multi-level folder inside DATA_DIR
+    // (e.g. `aw-snapshots/exp-<id>`). Missing levels are provisioned and
+    // registered server-side, with traversal / symlink / ownership guards kept.
+    const targetDir = await ensureUploadFolder(folder, req.user);
 
     const uploaded = [];
     for (const file of req.files || []) {

@@ -47,6 +47,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from sentinelcore import BASELINE_CONTRACT_VERSION, BASELINE_DEFAULTS, SCRIPT_VERSION
 from sentinelcore import _io, regime_map, spc
+from sentinelcore import fingerprint
 
 
 def _corr_store(arrays, cols):
@@ -375,6 +376,8 @@ def main(argv=None):
             "fast_path_min_rows": int(BASELINE_DEFAULTS["fast_path_min_rows"]),
             "window_rows": args.window_rows,
         },
+        "fingerprint": fingerprint.baseline_fingerprint(
+            time_col, group_col, cols, baseline_groups),
         "groups": baseline_groups,
         "state": None,
         "provenance": {

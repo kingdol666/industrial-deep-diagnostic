@@ -221,6 +221,7 @@ export function getConcurrencySnapshot() {
     maxConcurrentRuns: resolveMaxConcurrentRuns(),
     executing: [...executingRuns],
     queued: executionQueue.list(),
+    queuedCount: executionQueue.size,
   };
 }
 
@@ -2437,6 +2438,7 @@ export function triggerDiagnosis(runId, viewer = INTERNAL) {
       runId,
       status: 'queued',
       queuePosition: executionQueue.positionOf(runId),
+      queueSize: executionQueue.size,
       maxConcurrentRuns: resolveMaxConcurrentRuns(),
     };
   }
@@ -2460,14 +2462,16 @@ export function triggerDiagnosis(runId, viewer = INTERNAL) {
     logger.info(`Concurrency cap reached (${executingRuns.size}/${max}) — run ${runId} queued at position ${queuePosition}`, { context: 'Diagnosis', runId });
     emit(runId, {
       type: 'status',
-      data: { status: 'queued', runId, queuePosition, maxConcurrentRuns: max },
+      data: { status: 'queued', runId, queuePosition, queueSize: executionQueue.size,
+              maxConcurrentRuns: max },
     });
     emit(runId, {
       type: 'system',
       subtype: 'queued',
       data: { message: `并发执行上限（${max}）已满，本运行进入等待队列（第 ${queuePosition} 位），有运行结束后自动开始。` },
     });
-    return { runId, status: 'queued', queuePosition, maxConcurrentRuns: max };
+    return { runId, status: 'queued', queuePosition, queueSize: executionQueue.size,
+             maxConcurrentRuns: max };
   }
 
   executeDiagnosis(runId, run);

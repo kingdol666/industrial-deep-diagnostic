@@ -69,4 +69,4 @@ EXIT_GATE_FAIL = 3
 # Nelson individuals-chart constants.
 D2 = 1.128  # d2 for moving range of 2 — same-source convention as doe-analyzer
 
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "1.0.1"
