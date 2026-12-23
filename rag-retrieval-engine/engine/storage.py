@@ -210,10 +210,14 @@ class StorageManager:
             total_sources = conn.execute(
                 "SELECT COUNT(*) FROM knowledge_sources"
             ).fetchone()[0]
-        total_chunks = sum(
-            json.loads(str(p)).get("total_chunks_retrieved", 0) or 0
-            for p in self.results_dir.rglob("retrieval_result.json") if p.is_file()
-        ) or 0
+        total_chunks = 0
+        for p in self.results_dir.rglob("retrieval_result.json"):
+            if not p.is_file():
+                continue
+            try:
+                total_chunks += json.loads(p.read_text(encoding="utf-8")).get("total_chunks_retrieved", 0) or 0
+            except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+                continue
         return {
             "total_runs": total_runs,
             "total_indexed_sources": total_sources,
