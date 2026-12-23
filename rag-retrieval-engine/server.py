@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Query, Header, Depends, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from typing import List, Optional
 
 # Add project root to path
@@ -289,22 +289,27 @@ async def inject(req: InjectRequest):
         raise HTTPException(400, "Run has no scoring results — run /score first")
 
     from engine.models import ScoredChunk, ChunkSource, Tier
-    scored = []
-    for s in scored_data.get("chunks", []):
-        scored.append(ScoredChunk(
-            chunk_id=s["chunk_id"],
-            content_preview=s.get("content_preview"),
-            source=ChunkSource(**s.get("source", {})),
-            scores=s.get("scores", {}),
-            composite_score=s.get("composite_score", 0),
-            tier=Tier(s.get("tier", "REJECTED")),
-            injectable=s.get("injectable", False),
-            rejection_reason=s.get("rejection_reason"),
-            injection_target=s.get("injection_target"),
-        ))
+    try:
+        scored = []
+        for s in scored_data.get("chunks", []):
+            scored.append(ScoredChunk(
+                chunk_id=s["chunk_id"],
+                content_preview=s.get("content_preview"),
+                source=ChunkSource(**s.get("source", {})),
+                scores=s.get("scores", {}),
+                composite_score=s.get("composite_score", 0),
+                tier=Tier(s.get("tier", "REJECTED")),
+                injectable=s.get("injectable", False),
+                rejection_reason=s.get("rejection_reason"),
+                injection_target=s.get("injection_target"),
+            ))
 
-    injector = KnowledgeInjector(scored, req.column_details)
-    draft = injector.inject()
+        injector = KnowledgeInjector(scored, req.column_details)
+        draft = injector.inject()
+    except ValidationError as exc:
+        # R34-16: malformed scored payload must surface as a structured 4xx,
+        # not a bare 500; no result row is persisted on validation failure.
+        raise HTTPException(422, detail=f"inject payload validation failed: {exc.errors()}")
 
     path = storage.save_result(req.retrieval_run_id, "ontology_draft",
                                draft.model_dump(mode="json"))

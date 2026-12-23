@@ -829,6 +829,58 @@ export const MIGRATIONS = [
       `);
     },
   },
+  {
+    // R34-18: line-scoped API tool registry + call audit.
+    //
+    // Historical-drift backfill: the live diagnostic.db already carried these
+    // two tables (80 call rows / 7 tool rows) but they were never recorded in
+    // the MIGRATIONS list. Columns/types/constraints below were transcribed
+    // from the legacy DB via `PRAGMA table_info`; every statement is guarded
+    // (`CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`) so a legacy
+    // DB is a no-op and existing rows are never cleared or overwritten.
+    version: 19,
+    name: 'line-api-tools-and-calls',
+    detect: (db) => tableExists(db, 'line_api_tools') && tableExists(db, 'line_api_calls'),
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS line_api_tools (
+          tool_id TEXT PRIMARY KEY,
+          line_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+          contract_json TEXT NOT NULL,
+          contract_fp TEXT,
+          created_by INTEGER,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_line_api_tools_line ON line_api_tools(line_id, enabled);
+
+        CREATE TABLE IF NOT EXISTS line_api_calls (
+          call_id TEXT PRIMARY KEY,
+          tool_id TEXT NOT NULL,
+          line_id TEXT NOT NULL,
+          purpose TEXT NOT NULL,
+          run_id TEXT,
+          actor_user_id INTEGER,
+          params_json TEXT NOT NULL,
+          ok INTEGER NOT NULL CHECK (ok IN (0,1)),
+          code TEXT,
+          http_status INTEGER,
+          duration_ms INTEGER,
+          bytes INTEGER,
+          rows INTEGER,
+          data_path TEXT,
+          sha256 TEXT,
+          error_message TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_line_api_calls_tool ON line_api_calls(tool_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_line_api_calls_line ON line_api_calls(line_id, created_at);
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);

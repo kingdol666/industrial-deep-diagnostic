@@ -203,8 +203,10 @@ class InjectionMetadata(BaseModel):
     columns_matched: int
     columns_without_knowledge: List[str]
     match_rate_pct: float
-    confidence_scores: List[float]
-    auto_proceed: bool
+    # R34-16: safe defaults so a metadata-less / empty-chunk injection never
+    # raises ValidationError; the injector fills real values when available.
+    confidence_scores: List[float] = Field(default=[])
+    auto_proceed: bool = Field(default=False)
 
 
 class OntologyDraft(BaseModel):

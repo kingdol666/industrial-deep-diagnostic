@@ -63,7 +63,7 @@ describe('migrations — fresh database', () => {
       assert.equal(res.toVersion, LATEST_SCHEMA_VERSION);
       assert.deepEqual(res.applied, MIGRATIONS.map((m) => m.version));
       assert.equal(res.legacyStamped, false);
-      assert.equal(LATEST_SCHEMA_VERSION, 18);
+      assert.equal(LATEST_SCHEMA_VERSION, 19);
 
       for (const t of [
         'diagnostic_runs', 'diagnosis_logs', 'diagnosis_event_stream', 'data_folders',
@@ -71,6 +71,7 @@ describe('migrations — fresh database', () => {
         'run_categories', 'external_tasks', 'analysis_results', 'diagnosis_review_revisions',
         'memory_proposals', 'memory_proposal_audit', 'data_schedules', 'data_schedule_runs',
         'knowledge_asset_line_grants', 'ontology_scene_lines',
+        'line_api_calls', 'line_api_tools',
       ]) {
         assert.ok(tableExists(db, t), `table ${t} must exist`);
       }
@@ -97,6 +98,15 @@ describe('migrations — fresh database', () => {
       // v4 run-management columns + results library tables
       for (const c of ['user_id', 'title', 'deleted_at', 'category_id']) {
         assert.ok(columnExists(db, 'diagnostic_runs', c), `diagnostic_runs.${c}`);
+      }
+
+      // v19 line API tables (R34-18): shapes transcribed from the legacy DB
+      // via PRAGMA table_info; columns must match the live schema.
+      for (const c of ['call_id', 'tool_id', 'line_id', 'purpose', 'params_json', 'ok', 'created_at']) {
+        assert.ok(columnExists(db, 'line_api_calls', c), `line_api_calls.${c}`);
+      }
+      for (const c of ['tool_id', 'line_id', 'name', 'description', 'enabled', 'contract_json', 'created_at', 'updated_at']) {
+        assert.ok(columnExists(db, 'line_api_tools', c), `line_api_tools.${c}`);
       }
 
       // schema_version bookkeeping
@@ -245,6 +255,69 @@ describe('migrations — legacy databases (no schema_version)', () => {
       assert.equal(res.legacyStamped, true);
       assert.equal(res.fromVersion, LATEST_SCHEMA_VERSION);
       assert.deepEqual(res.applied, []);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('legacy DB carrying v19 line API tables is stamped at v19 and keeps its rows', () => {
+    const db = tempDb('legacy-v19');
+    try {
+      // Build the pre-framework v18 shape, then recreate the two v19 tables
+      // exactly as the legacy DB left them (no schema_version stamp).
+      for (const m of MIGRATIONS.filter((x) => x.version <= 18)) m.up(db);
+      db.exec(`
+        CREATE TABLE line_api_tools (
+          tool_id TEXT PRIMARY KEY,
+          line_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+          contract_json TEXT NOT NULL,
+          contract_fp TEXT,
+          created_by INTEGER,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE line_api_calls (
+          call_id TEXT PRIMARY KEY,
+          tool_id TEXT NOT NULL,
+          line_id TEXT NOT NULL,
+          purpose TEXT NOT NULL,
+          run_id TEXT,
+          actor_user_id INTEGER,
+          params_json TEXT NOT NULL,
+          ok INTEGER NOT NULL CHECK (ok IN (0,1)),
+          code TEXT,
+          http_status INTEGER,
+          duration_ms INTEGER,
+          bytes INTEGER,
+          rows INTEGER,
+          data_path TEXT,
+          sha256 TEXT,
+          error_message TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_line_api_tools_line ON line_api_tools(line_id, enabled);
+        CREATE INDEX IF NOT EXISTS idx_line_api_calls_tool ON line_api_calls(tool_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_line_api_calls_line ON line_api_calls(line_id, created_at);
+      `);
+      db.prepare('INSERT INTO line_api_tools (tool_id, line_id, name, description, contract_json) VALUES (?, ?, ?, ?, ?)')
+        .run('tool-1', 'L1', 'sp', 'desc', '{}');
+      db.prepare('INSERT INTO line_api_calls (call_id, tool_id, line_id, purpose, params_json, ok) VALUES (?, ?, ?, ?, ?, ?)')
+        .run('call-1', 'tool-1', 'L1', 'read', '{}', 1);
+
+      assert.equal(detectLegacyVersion(db), 19);
+
+      const res = run(db);
+      assert.equal(res.legacyStamped, true);
+      assert.equal(res.fromVersion, 19);
+      assert.deepEqual(res.applied, []);
+      assert.equal(getSchemaVersion(db), 19);
+
+      // Legacy rows survive the guarded migration (no clear/drop).
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM line_api_tools').get().n, 1);
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM line_api_calls').get().n, 1);
     } finally {
       db.close();
     }

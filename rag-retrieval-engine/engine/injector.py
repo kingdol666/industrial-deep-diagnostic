@@ -155,6 +155,12 @@ class KnowledgeInjector:
                 columns_without_knowledge=unmatched,
                 match_rate_pct=round(
                     100.0 * len(matched) / max(1, len(self.columns)), 1),
+                # R34-16: score mirror + fixed proceed predicate.
+                # auto_proceed only when the surviving (already injectable) chunk
+                # set is non-empty; an empty set never auto-proceeds.
+                confidence_scores=[c.composite_score for c in self.chunks],
+                auto_proceed=len(self.chunks) > 0 and all(
+                    c.injectable for c in self.chunks),
                 injection_mode="DEPRECATED_STUB_v3.0",
                 llm_construction_required=True,
                 llm_agent_prompt="agents/ontology-construction-agent.md",
