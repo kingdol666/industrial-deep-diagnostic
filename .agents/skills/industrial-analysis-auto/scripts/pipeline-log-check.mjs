@@ -46,6 +46,13 @@ function fastPathUsed() {
     const clar = JSON.parse(fs.readFileSync(join(runDir, '00_input', 'clarification_needed.json'), 'utf-8'));
     if (clar?.source === 'ontology_fastpath') return true;
   } catch { /* absent clarification is fine */ }
+  // Deterministic marker written by `ontology_store.mjs reuse` (the manual
+  // reuse path that skips the fast-reuse CLI). No context-builder is dispatched
+  // when it is present (run 9257ab5a was flagged for exactly this path).
+  try {
+    const marker = JSON.parse(fs.readFileSync(join(runDir, '01_ontology', 'ontology_reuse.json'), 'utf-8'));
+    if (marker?.reused_from) return true;
+  } catch { /* absent marker is fine */ }
   return false;
 }
 
@@ -297,7 +304,16 @@ function startsEquivalent(bucket, agent) {
   return events.some(e => e.event === 'step_start' && e.step === stepName);
 }
 
+// Fast-reuse ontology path: `ontology_store.mjs reuse` copies a store asset
+// and writes 01_ontology/ontology_reuse.json — no context-builder agent is
+// dispatched, so that agent's event requirements do not apply. The marker is
+// written deterministically by the script (never by an LLM), so its absence
+// still means a real logging gap (run 9257ab5a lost a false critical here).
+const reuseMarker = readJson(join(runDir, '01_ontology', 'ontology_reuse.json'), null);
+const fastReusedOntology = Boolean(reuseMarker && reuseMarker.reused_from);
+
 for (const agent of requiredAgents) {
+  if (agent === 'context-builder' && fastReusedOntology) continue;
   const bucket = agentState.get(agent);
   if (bucket.starts.length === 0 && !startsEquivalent(bucket, agent)) {
     issues.push({
@@ -409,12 +425,30 @@ if (exists('03_figures/visual_analysis.json')) {
     const metadataBacked = ['metadata_backed_inference', 'metadata_fallback'].includes(visualAnalysis.observation_mode)
       || ['metadata_backed_inference', 'metadata_fallback'].includes(provenance.stage)
       || nonVlmAuthored;
+    const failureReason = String(visualAnalysis.vlm_failure_reason || provenance.vlm_failure_reason || '').trim();
+    // Dispatched-but-failed fallback is a distinct, legitimate signature:
+    // vlm_dispatched:true + vlm_failure_reason, authored by vlm-visual-analyzer.
+    const dispatchedFallback = metadataBacked && visualAnalysis.vlm_dispatched === true && failureReason.length > 0;
     if (metadataBacked) {
-      if (!nonVlmAuthoredScript && !String(provenance.source_agent || '').startsWith('data-processor')) {
+      if (visualAnalysis.vlm_dispatched === true && failureReason.length === 0) {
+        issues.push({
+          severity: 'critical',
+          code: 'VLM_FALLBACK_REASON_MISSING',
+          message: 'vlm_dispatched=true in a metadata fallback requires vlm_failure_reason.'
+        });
+      } else if (dispatchedFallback) {
+        if (provenance.source_agent !== 'vlm-visual-analyzer') {
+          issues.push({
+            severity: 'critical',
+            code: 'VLM_SOURCE_AGENT_MISSING',
+            message: 'a dispatched VLM fallback must identify vlm-visual-analyzer as the source agent.'
+          });
+        }
+      } else if (!nonVlmAuthoredScript && !String(provenance.source_agent || '').startsWith('data-processor')) {
         issues.push({
           severity: 'critical',
           code: 'METADATA_BACKED_SOURCE_MISSING',
-          message: 'metadata_backed visual_analysis.json must identify data-processor as the source agent.'
+          message: 'metadata_backed visual_analysis.json must identify data-processor as the source agent (or vlm_dispatched:true + vlm_failure_reason for a dispatched-but-failed VLM).'
         });
       }
       // skip VLM-specific gates in this explicit mode
@@ -536,6 +570,7 @@ if (Array.isArray(manifest?.steps)) {
     if (step.owner === 'main-agent') continue;
     const mappedAgent = Object.keys(agentToStep).find((agent) => agentToStep[agent] === step.step);
     if (!mappedAgent) continue;
+    if (mappedAgent === 'context-builder' && fastReusedOntology) continue;
     const bucket = agentState.get(mappedAgent);
     if (step.status === 'completed' && (!bucket || bucket.completes.length === 0)) {
       issues.push({

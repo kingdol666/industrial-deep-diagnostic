@@ -134,6 +134,8 @@ function applyEnvOverrides(config) {
     // Health probes (GET /api/health/ready) — see config/default.yaml `health:`.
     ['READINESS_MIN_FREE_MB', 'health.min_free_mb', Number],
     ['READINESS_ENGINE_PROBE_TIMEOUT_MS', 'health.engine_probe_timeout_ms', Number],
+    // Allow disabling the managed RAG autostart per process (tests / standalone API).
+    ['RAG_AUTOSTART', 'rag.autostart', (v) => !/^(0|false|off|no)$/i.test(String(v).trim())],
   ];
 
   for (const [envKey, configPath, Coerce] of envMap) {
@@ -267,6 +269,11 @@ const local = loadYAML(join(__dirname, 'local.yaml'));
 const merged = deepMerge(defaults, local);
 applyEnvOverrides(merged);
 reportConfigProblems(merged);
+
+// Harness child processes (omp/claude bash tools) run skill commands that
+// reference `$PROJECT_ROOT/...`; export it so the shell expands the same path
+// the backend resolved.
+if (!process.env.PROJECT_ROOT) process.env.PROJECT_ROOT = PROJECT_ROOT;
 
 // Re-export PROJECT_ROOT for convenience
 export { PROJECT_ROOT };

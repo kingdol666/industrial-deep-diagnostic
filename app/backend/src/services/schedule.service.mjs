@@ -13,6 +13,7 @@ import { requireLineAction, listLines } from './production-line.service.mjs';
 import { listDataSources, pullDataSource } from './data-source.service.mjs';
 import { ANALYSIS_INTENTS } from '../engine/claude-client.mjs';
 import { createDiagnosisRun, triggerDiagnosis } from './diagnosis.service.mjs';
+import { attachRun } from './line-api-registry.mjs';
 import { buildWatchQuestion } from './watch-prompt.mjs';
 import { publishServerEvent } from '../transport/event-bus.mjs';
 import { compactBeforeCycle, snapshotDigestForRun } from './watch-session.service.mjs';
@@ -165,6 +166,17 @@ export const createSchedule = db.transaction((actor, body = {}) => {
   const line = requireSave(actor, body.lineId);
   const source = sourceForLine(body.sourceId, line.line_id);
   const seconds = cadence(body.cadence_seconds ?? body.cadenceSeconds);
+  const params = flatParams(body.params);
+  // A declared parameter without a default must be supplied once here: the
+  // scheduler has no one to ask at tick time.
+  const windowParams = new Set(source.time_range ? [source.time_range.start_param, source.time_range.end_param] : []);
+  const missing = (source.param_specs || [])
+    .filter((param) => param.required && param.default === undefined && !windowParams.has(param.name))
+    .map((param) => param.name)
+    .filter((name) => !Object.hasOwn(params, name));
+  if (missing.length) {
+    fail(400, 'SCHEDULE_PARAMS_REQUIRED', `数据源有必填参数未提供: ${missing.join(', ')}（请在 params 中给出）`);
+  }
   const scheduleId = randomUUID();
   const now = new Date();
   db.prepare(`INSERT INTO data_schedules
@@ -181,7 +193,7 @@ export const createSchedule = db.transaction((actor, body = {}) => {
       intent: intent(body.intent || source.default_intent || 'quick-screen'),
       harness: HARNESSES.has(body.harness) ? body.harness : 'omp',
       cadence_seconds: seconds,
-      params_json: JSON.stringify(flatParams(body.params)),
+      params_json: JSON.stringify(params),
       knowledge_policy_json: JSON.stringify(policy(body.knowledgePolicy)),
       question: typeof body.question === 'string' ? body.question.slice(0, 2000) : null,
       report_language: body.reportLanguage === 'en' ? 'en' : 'zh',
@@ -292,6 +304,7 @@ async function executeWatchSchedule(row, deps) {
     params: JSON.parse(row.params_json || '{}'),
     incremental: true,
     lineId: row.line_id,
+    purpose: 'watch',
   });
   const window = pulled.incremental?.window ?? {
     from: pulled.validation?.start ?? null,
@@ -299,21 +312,12 @@ async function executeWatchSchedule(row, deps) {
   };
   const next = new Date(Date.parse(startedAt) + row.cadence_seconds * 1000).toISOString();
 
-  if (pulled.incremental?.duplicate) {
-    // Same window seen before: record the skip and wait for the next cadence.
-    insertRun.run({
-      schedule_id: row.schedule_id, run_id: null, status: 'skipped',
-      started_at: startedAt, finished_at: startedAt, error: 'duplicate_window',
-    });
-    db.prepare(`UPDATE data_schedules SET lease_until=NULL, next_run_at=?, last_status='skipped',
-      last_error='duplicate_window', updated_at=? WHERE schedule_id=?`)
-      .run(next, startedAt, row.schedule_id);
-    logger.info(`Watch skipped (duplicate window): ${row.schedule_id} ${window.from}..${window.to}`, { context: 'Watch' });
-    publishServerEvent('watch_cycle', {
-      line_id: row.line_id, schedule_id: row.schedule_id, run_id: null,
-      status: 'skipped', reason: 'duplicate_window', window,
-    });
-    return { schedule_id: row.schedule_id, status: 'skipped', reason: 'duplicate_window', window, next_run_at: next };
+  // An empty window (the line produced nothing new) and an already-seen window
+  // are both skips: no analysis budget is spent on data that cannot show change.
+  const reason = pulled.incremental?.empty ? 'empty_window'
+    : (pulled.incremental?.duplicate ? 'duplicate_window' : null);
+  if (reason) {
+    return skipWatchCycle({ row, reason, window, next, startedAt });
   }
 
   const question = buildWatchQuestion({
@@ -337,7 +341,8 @@ async function executeWatchSchedule(row, deps) {
     userId: owner.id,
     ownerUserId: owner,
   });
-  // Audit trail: snapshot the digest this run was launched with.
+  // Audit trail: attach the created run to the pull row + snapshot the digest.
+  try { attachRun(pulled.call_id, created.runId); } catch { /* best effort */ }
   try { snapshotDigestForRun(created.runId, digest?.digest ?? null); } catch { /* best effort */ }
   deps.trigger(created.runId, owner);
   insertRun.run({
@@ -353,6 +358,23 @@ async function executeWatchSchedule(row, deps) {
     status: 'started', window,
   });
   return { schedule_id: row.schedule_id, run_id: created.runId, status: 'started', window, next_run_at: next };
+}
+
+/** Record a watch cycle that produced no run (duplicate / empty window) and wait for the next cadence. */
+function skipWatchCycle({ row, reason, window, next, startedAt }) {
+  insertRun.run({
+    schedule_id: row.schedule_id, run_id: null, status: 'skipped',
+    started_at: startedAt, finished_at: startedAt, error: reason,
+  });
+  db.prepare(`UPDATE data_schedules SET lease_until=NULL, next_run_at=?, last_status='skipped',
+    last_error=?, updated_at=? WHERE schedule_id=?`)
+    .run(next, reason, startedAt, row.schedule_id);
+  logger.info(`Watch skipped (${reason}): ${row.schedule_id} ${window.from}..${window.to}`, { context: 'Watch' });
+  publishServerEvent('watch_cycle', {
+    line_id: row.line_id, schedule_id: row.schedule_id, run_id: null,
+    status: 'skipped', reason, window,
+  });
+  return { schedule_id: row.schedule_id, status: 'skipped', reason, window, next_run_at: next };
 }
 
 /** Consecutive watch failures (skipped windows are neutral) → auto-pause. */
@@ -411,9 +433,17 @@ async function executeSchedule(row, deps) {
     user: owner,
     sourceId: row.source_id,
     params: JSON.parse(row.params_json || '{}'),
+    purpose: 'schedule',
+    // Contract tools land each window in its own folder (legacy sources ignore
+    // this), so the run's input is exactly this dataset plus its sidecars.
+    target: { kind: 'bundle' },
   });
   const created = deps.createRun({
-    dataPath: pulled.data_path,
+    // A pre-pulled bundle is analysed as a folder (report_context travels with
+    // the CSV); the shared cache folder of a legacy source would mix windows.
+    ...(pulled.landing === 'bundle'
+      ? { folderPath: String(pulled.data_path || '').replace(/\\/g, '/').split('/').slice(0, -1).join('/') }
+      : { dataPath: pulled.data_path }),
     sceneName: `online_${row.line_id.replace(/[^a-z0-9]/gi, '')}`,
     analysisIntent: row.intent,
     harness: row.harness,
@@ -426,6 +456,7 @@ async function executeSchedule(row, deps) {
     userId: owner.id,
     ownerUserId: owner,
   });
+  try { attachRun(pulled.call_id, created.runId); } catch { /* best effort */ }
   deps.trigger(created.runId, owner);
   insertRun.run({
     schedule_id: row.schedule_id, run_id: created.runId, status: 'started',
@@ -493,11 +524,21 @@ export async function runScheduleNow(actor, scheduleId, overrides = {}) {
   const row = byId.get(String(scheduleId || ''));
   if (!row) fail(404, 'SCHEDULE_NOT_FOUND', '调度不存在');
   requireSave(actor, row.line_id);
-  return executeSchedule(row, {
+  const deps = {
     pull: overrides.pull || pullDataSource,
     createRun: overrides.createRun || createDiagnosisRun,
     trigger: overrides.trigger || triggerDiagnosis,
-  });
+  };
+  try {
+    return await executeSchedule(row, deps);
+  } catch (err) {
+    // Same bookkeeping as the ticker path: a manual cycle that fails at the
+    // pull/create step must still land in the schedule history (last_error,
+    // data_schedule_runs row, consecutive-failure auto-pause) — otherwise the
+    // operator only sees a generic HTTP error and the row keeps its old status.
+    await recordFailure(row, err, deps);
+    throw err;
+  }
 }
 
 export function schedulerHealth() {

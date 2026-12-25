@@ -16,8 +16,11 @@ explicit.
 
 - [ ] The window is already staged by the runner (see the task question /
       `00_input/`). Confirm row count and timestamps.
-- [ ] Only if missing: `idd_linedata` `list_sources` → `fetch_window` →
-      `stage_to_run` (≤ 3 fetches).
+- [ ] Only if missing: `idd_linedata` `list_sources` → `fetch_window`
+      (lands the CSV in this run's `00_input/data/`, returns `data_path`) →
+      `stage_to_run` (makes it `00_input/watch_window.csv`); ≤ 3 fetches.
+- [ ] A failed fetch is `{ ok:false, code, retryable, hint }`: follow the
+      hint once; a non-retryable code ends the data attempt.
 - [ ] If the window is a duplicate/empty (`data.duplicate` or rows < min),
       say so and stop — do not fabricate an analysis.
 

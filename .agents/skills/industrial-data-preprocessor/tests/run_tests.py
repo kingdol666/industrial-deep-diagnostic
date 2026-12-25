@@ -79,7 +79,7 @@ def require(cond: bool, case: str, detail: str = "") -> None:
 def gate(run_dir: Path, *extra: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["node", str(GATE), "--run-dir", str(run_dir), *extra],
-        capture_output=True, text=True, timeout=120, shell=False)
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120, shell=False)
 
 
 def gate_json(r: subprocess.CompletedProcess) -> dict:
@@ -113,7 +113,7 @@ def run_preprocessor(data_path: Path, out_dir: Path, name: str, *extra: str) -> 
     r = subprocess.run(
         [sys.executable, "-W", "ignore", str(PREPROCESSOR),
          "--data-path", str(data_path), "--output", str(out_dir), "--name", name, *extra],
-        capture_output=True, text=True, timeout=300, shell=False)
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300, shell=False)
     if r.returncode not in (0, 1):
         raise CaseAbort(f"E-1 crashed rc={r.returncode}: {r.stderr[-300:]}")
 
@@ -315,10 +315,10 @@ def case_time_contract() -> None:
 
 
 def case_bad_args() -> None:
-    r = subprocess.run(["node", str(GATE)], capture_output=True, text=True, timeout=60)
+    r = subprocess.run(["node", str(GATE)], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
     record("prep_bad_args_exit1", r.returncode == 1, f"rc={r.returncode} {r.stdout[-200:]}")
     r2 = subprocess.run(["node", str(GATE), "--run-dir", str(TMP / "does_not_exist")],
-                        capture_output=True, text=True, timeout=60)
+                        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
     record("prep_missing_run_dir_exit1", r2.returncode == 1, f"rc={r2.returncode} {r2.stdout[-200:]}")
 
 

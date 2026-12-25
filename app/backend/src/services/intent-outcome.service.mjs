@@ -45,15 +45,49 @@ function countOf(list) {
   return Array.isArray(list) ? list.length : null;
 }
 
+const ROUTABLE_INTENTS = new Set([
+  'deep-diagnosis', 'stability-report', 'quick-screen', 'online-diagnosis',
+  'doe-analysis', 'experience-mining', 'optimizer-campaign', 'improvement-advisory',
+]);
+
+/** Read `<runDir>/auto_route_decision.json` (auto mode). Returns null when absent/invalid. */
+export function readAutoRouteDecision(runDir) {
+  if (!runDir) return null;
+  const dir = isAbsolute(runDir) ? runDir : resolve(PROJECT_ROOT, runDir);
+  const doc = readJson(join(dir, 'auto_route_decision.json'));
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
+  const selected = typeof doc.selected_intent === 'string' ? doc.selected_intent : null;
+  if (!selected || !ROUTABLE_INTENTS.has(selected)) return null;
+  return doc;
+}
+
 /**
- * Extract the run-level outcome from a run directory for one intent.
- * Returns `{ score, verdict, source }`; missing/malformed artifacts yield nulls.
- * `source` names the artifact field used, for auditability.
+ * Resolve the effective specialist intent for a run. `auto` (the dispatcher
+ * skill) resolves from its deterministic route decision; every other intent is
+ * returned unchanged. Returns 'auto' when the decision is missing/unreadable
+ * (callers can treat that as "no effective outcome yet").
  */
+export function effectiveIntent(runDir, analysisIntent) {
+  const intent = String(analysisIntent || 'deep-diagnosis');
+  if (intent !== 'auto') return intent;
+  const decision = readAutoRouteDecision(runDir);
+  return decision?.selected_intent || 'auto';
+}
+
 export function extractIntentOutcome(runDir, analysisIntent) {
   if (!runDir) return { ...EMPTY };
   const dir = isAbsolute(runDir) ? runDir : resolve(PROJECT_ROOT, runDir);
   const intent = String(analysisIntent || 'deep-diagnosis');
+
+  if (intent === 'auto') {
+    const effective = effectiveIntent(runDir, 'auto');
+    if (!effective || effective === 'auto') return { ...EMPTY };
+    const inner = extractIntentOutcome(runDir, effective);
+    return {
+      ...inner,
+      source: inner.source ? `auto_route_decision.json→${effective}:${inner.source}` : null,
+    };
+  }
 
   if (intent === 'stability-report') {
     const rel = 'line_report/stability_report.json';
@@ -66,7 +100,7 @@ export function extractIntentOutcome(runDir, analysisIntent) {
     return { score, verdict, source: `${rel}#conclusion` };
   }
 
-  if (intent === 'quick-screen') {
+  if (intent === 'quick-screen' || intent === 'online-diagnosis') {
     const rel = 'sentinel/alert.json';
     const doc = readJson(join(dir, rel));
     if (!doc || typeof doc !== 'object') return { ...EMPTY };

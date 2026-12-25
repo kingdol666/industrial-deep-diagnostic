@@ -76,7 +76,7 @@ def make_run(name, objective):
 
 def cli(py, *args, check=False):
     r = subprocess.run([str(py), str(OPTIMIZER), *[str(a) for a in args]],
-                       capture_output=True, text=True, timeout=600, shell=False)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600, shell=False)
     if check and r.returncode != 0:
         raise RuntimeError(f"optimizer {args} failed rc={r.returncode}: "
                            f"{r.stderr[-400:]}")
@@ -87,7 +87,7 @@ def gate(run_dir):
     return subprocess.run(
         ["node", str(GATE), str(run_dir), "--skill-path", str(SKILL),
          "--shared-path", str(SHARED)],
-        capture_output=True, text=True, timeout=600, shell=False)
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600, shell=False)
 
 
 def read(run_dir, rel):
@@ -757,7 +757,7 @@ def case_c11(py):
     r = subprocess.run([str(py), str(CONVERTER), str(good), str(out),
                         "--campaign-id", "OPT-20261001-911",
                         "--round-id", "R001"],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
     ok = r.returncode == 0 and out.exists()
     if ok:
         payload = json.loads(out.read_text(encoding="utf-8"))
@@ -773,7 +773,7 @@ def case_c11(py):
         ",failed,,1.0\n", encoding="utf-8")
     out2 = base / "bad_result.json"
     r2 = subprocess.run([str(py), str(CONVERTER), str(bad), str(out2)],
-                        capture_output=True, text=True, timeout=120)
+                        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
     receipt = base / "bad_result.json.error.json"
     record("C11.bad_csv_no_json", r2.returncode == 1 and not out2.exists()
            and receipt.exists(), f"rc={r2.returncode} exists={out2.exists()}")

@@ -23,10 +23,23 @@ const SAFE_ERROR_CODES = new Set([
 
 const reply = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
 
-function publicError(err, fallback = 'TOOL_UNAVAILABLE') {
+function publicError(err, toolDef = {}) {
   // Unexpected errors never carry their message across the tool boundary —
   // internal paths, SQL or provider detail must not reach the model.
   if (SAFE_ERROR_CODES.has(err?.code)) return reply({ code: err.code, message: String(err.message || err.code) });
+  // A module may declare its own typed-error family (the line-API catalog):
+  // those carry the self-correction hint, with `ok:false` as the failure signal.
+  if (typeof toolDef.safeErrorCodes?.test === 'function' && toolDef.safeErrorCodes.test(String(err?.code || ''))) {
+    return reply({
+      ok: false,
+      code: err.code,
+      message: String(err.message || err.code),
+      retryable: err.retryable === true,
+      ...(err.hint ? { hint: err.hint } : {}),
+      ...(err.details ? { details: err.details } : {}),
+    });
+  }
+  const fallback = toolDef.fallbackError || 'TOOL_UNAVAILABLE';
   return reply(fallback === 'TOOL_UNAVAILABLE'
     ? { code: fallback, message: '工具暂不可用；请基于本次数据继续。' }
     : { code: fallback });
@@ -37,7 +50,7 @@ async function runTool(toolDef, args, ctx) {
     const input = z.object(toolDef.input).parse(args ?? {});
     return reply(await toolDef.handler(input, ctx));
   } catch (err) {
-    const result = publicError(err, toolDef.fallbackError || 'TOOL_UNAVAILABLE');
+    const result = publicError(err, toolDef);
     result.isError = true;
     return result;
   }

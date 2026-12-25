@@ -11,6 +11,7 @@ import {
   getWatchPolicy, upsertWatchPolicy, enableWatch, disableWatch, watchOverview, watchRunNow, watchSummary,
 } from '../services/watch-policy.service.mjs';
 import { listWatchSession, getWatchSessionDigest, compactWatchSession } from '../services/watch-session.service.mjs';
+import { isLineApiError } from '../services/line-api/errors.mjs';
 import { listIncidents, getIncident, incidentForRun, closeIncident } from '../services/dispatch.service.mjs';
 import { replayIncidentDispatch } from '../services/dispatch-executor.service.mjs';
 import { createChannel, listChannels, updateChannel, deleteChannel, testChannel } from '../services/notify.service.mjs';
@@ -24,6 +25,15 @@ function wrap(handler) {
       res.json({ success: true, data: await handler(req) });
     } catch (err) {
       const status = err.status || 500;
+      // Typed engine failures (a line-API pull inside a run-now cycle) keep
+      // their code / retryable / hint so the operator can self-correct.
+      if (isLineApiError(err)) {
+        return res.status(status).json({
+          success: false, code: err.code, error: err.message,
+          retryable: err.retryable, hint: err.hint,
+          ...(err.details ? { details: err.details } : {}),
+        });
+      }
       if (status >= 500) logger.error(err.stack || err.message, { context: 'Watch' });
       res.status(status).json({
         success: false,

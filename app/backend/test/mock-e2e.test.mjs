@@ -8,7 +8,7 @@ import { stopChildTree } from './helpers.mjs';
 import { spawn } from 'child_process';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { mkdtempSync } from 'fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import net from 'node:net';
 
@@ -456,10 +456,11 @@ describe('continue/chat routing — rebuild fallback + honest HTTP semantics', (
       assert.equal(byId[id].session_resume, false, id);
     }
     for (const h of json.data.harnesses) {
-      // 7 specialist intents since improvement-advisory (2026-11-16).
-      assert.equal(h.supported_intents.length, 8, `${h.id} intents`);
+      // 8 specialist intents + auto dispatcher (2026-12-24).
+      assert.equal(h.supported_intents.length, 9, `${h.id} intents`);
       assert.ok(h.supported_intents.includes('stability-report'));
       assert.ok(h.supported_intents.includes('improvement-advisory'));
+      assert.ok(h.supported_intents.includes('auto'));
     }
   });
 
@@ -511,6 +512,37 @@ describe('continue/chat routing — rebuild fallback + honest HTTP semantics', (
     const ext = await api('POST', '/api/external/v1/chat', { run_id: 'does-not-exist-xyz', message: 'hi' });
     assert.equal(ext.status, 404);
     assert.equal(ext.json.code, 'RUN_NOT_FOUND');
+  });
+});
+
+describe('external analyze — data path containment', () => {
+  test('dataPaths[] is validated: an outside-root file and a non-string entry are refused', async () => {
+    // The internal route validated dataPaths; the external one used to skip it,
+    // so an API token could point the agent at any readable host path.
+    const outside = mkdtempSync(join(tmpdir(), 'idd-outside-'));
+    const secret = join(outside, 'secret.csv');
+    writeFileSync(secret, 'a,b\n1,2\n');
+    try {
+      const traversal = await api('POST', '/api/external/v1/analyze', {
+        harness: 'mock',
+        dataPaths: [secret],
+        analysisIntent: 'deep-diagnosis',
+        sceneName: 'ext_traversal',
+      });
+      assert.equal(traversal.status, 403, JSON.stringify(traversal.json));
+      assert.equal(traversal.json.code, 'PATH_TRAVERSAL');
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+
+    const badType = await api('POST', '/api/external/v1/analyze', {
+      harness: 'mock',
+      dataPaths: [{ path: 'data/smoke.csv' }],
+      analysisIntent: 'deep-diagnosis',
+      sceneName: 'ext_bad_type',
+    });
+    assert.equal(badType.status, 400, JSON.stringify(badType.json));
+    assert.equal(badType.json.code, 'DATA_PATH_INVALID');
   });
 });
 

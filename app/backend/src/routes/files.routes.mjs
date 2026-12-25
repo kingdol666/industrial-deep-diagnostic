@@ -7,7 +7,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { join, basename, relative, sep } from 'path';
-import { rename, rm } from 'fs/promises';
+import { rename, rm, copyFile } from 'fs/promises';
 import { config, PROJECT_ROOT, data as dataConfig } from '../../../../config/loader.mjs';
 import {
   listDataFolder, requireDataPath, ensureUploadFolder, createDataFolder, deleteDataFolder,
@@ -152,7 +152,16 @@ router.post('/data/upload', uploadRateLimit, upload.array('files', dataConfig.up
       // sanitizeFileName returns a bare leaf name (no separators, not `.`/`..`),
       // so joining it onto the already-verified targetDir cannot escape.
       const destPath = join(targetDir, safeName);
-      await rename(file.path, destPath);
+      try {
+        await rename(file.path, destPath);
+      } catch (err) {
+        if (err?.code !== 'EXDEV') throw err;
+        // DATA_DIR may sit on a different volume than multer's staging dir
+        // (e.g. an absolute DATA_DIR on C: with the project on D:). rename()
+        // cannot cross devices; copy the staged bytes instead and let the
+        // finally block remove the temp file.
+        await copyFile(file.path, destPath);
+      }
       uploaded.push({
         name: safeName,
         size: file.size,

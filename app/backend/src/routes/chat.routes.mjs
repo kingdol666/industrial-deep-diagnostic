@@ -4,7 +4,7 @@
 // A session the caller may not see answers exactly like a missing one (404 /
 // null payload) — see chat.service.mjs for the policy.
 import { Router } from 'express';
-import { startChat, stopChat, getChatInfo, listActiveChats, sendChatMessage, getChatEmitter, getChatHistory, getChatSession, renameChatSession, deleteChatSession, getChatReplay, updateChatSessionConfig } from '../services/chat.service.mjs';
+import { startChat, stopChat, getChatInfo, listActiveChats, sendChatMessage, getChatEmitter, getChatHistory, getChatSession, renameChatSession, deleteChatSession, getChatReplay, updateChatSessionConfig, answerChatHil, getChatPendingHil } from '../services/chat.service.mjs';
 import { listChatDirectories, pickChatDirectory } from '../services/files.service.mjs';
 import { resolveOwnerId } from '../services/tenancy.mjs';
 import logger from '../utils/logger.mjs';
@@ -132,6 +132,23 @@ router.post('/send/:chatId', async (req, res) => {
   } catch (err) {
     sendError(res, err);
   }
+});
+
+// POST /api/chat/hil/:chatId — answer a native HIL prompt (OMP ask/form/confirm/
+// select/input/editor or Claude AskUserQuestion/permission). Body: { hilId?, response }.
+router.post('/hil/:chatId', (req, res) => {
+  const { chatId } = req.params;
+  const answered = answerChatHil(chatId, req.body || {}, req.user);
+  if (!answered) {
+    return res.status(404).json({ success: false, code: 'HIL_NOT_FOUND', error: 'No pending HIL request for this chat' });
+  }
+  res.json({ success: true, data: { chatId, hilId: answered.hilId, status: answered.status, answered: true } });
+});
+
+router.get('/hil/:chatId', (req, res) => {
+  const session = getChatSession(req.params.chatId, req.user);
+  if (!session) return res.status(404).json({ success: false, error: 'Chat session not found' });
+  res.json({ success: true, data: { chatId: req.params.chatId, pendingHil: getChatPendingHil(req.params.chatId, req.user) } });
 });
 
 // GET /api/chat/info/:chatId — chat session info

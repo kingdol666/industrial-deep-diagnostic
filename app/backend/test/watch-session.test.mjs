@@ -11,7 +11,7 @@ import { db } from '../src/db/database.mjs';
 import { compactSession } from '../src/services/watch-session-compactor.mjs';
 import {
   appendEntry, listWatchSession, compactBeforeCycle, computeDigest,
-  appendCycleFromRun, getWatchSessionDigest,
+  appendCycleFromRun, getWatchSessionDigest, snapshotDigestForRun,
 } from '../src/services/watch-session.service.mjs';
 import { upsertWatchPolicy, enableWatch } from '../src/services/watch-policy.service.mjs';
 import { tickSchedules } from '../src/services/schedule.service.mjs';
@@ -220,4 +220,19 @@ test('computeDigest on an empty session returns the explicit placeholder', (t) =
   const result = computeDigest(LINE);
   assert.equal(result.digest, null);
   assert.equal(result.text, '（暂无值班会话摘要）');
+});
+
+test('digest snapshot is deferred until the run workspace exists (completion hook flushes it)', (t) => {
+  setup(t);
+  const ws = `${WS_DIR}/runDeferred`;
+  db.prepare(`INSERT INTO diagnostic_runs(run_id,name,scene_name,data_path,workspace_path,status,line_id,owner_user_id)
+    VALUES ('WSRUN-D','watch run','watch_deferred','data/x.csv',NULL,'running',?,?)`).run(LINE, user.id);
+  assert.equal(snapshotDigestForRun('WSRUN-D', { v: 1, stats: { alerts: { high_total: 2 } } }), null);
+  const snapshot = join(PROJECT_ROOT, ws, '00_input', 'context', 'watch_session_digest.json');
+  assert.equal(existsSync(snapshot), false, 'not written while workspace_path is unknown');
+  mkdirSync(join(PROJECT_ROOT, ws), { recursive: true });
+  db.prepare('UPDATE diagnostic_runs SET workspace_path=?, status=? WHERE run_id=?').run(ws, 'completed', 'WSRUN-D');
+  appendCycleFromRun('WSRUN-D');
+  assert.ok(existsSync(snapshot), 'flushed on completion once workspace exists');
+  assert.equal(JSON.parse(readFileSync(snapshot, 'utf-8')).stats.alerts.high_total, 2);
 });

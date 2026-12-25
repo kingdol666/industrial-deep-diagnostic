@@ -20,6 +20,9 @@ import { join } from 'path';
 const tmpRoot = mkdtempSync(join(tmpdir(), 'idd-health-'));
 process.env.DATABASE_PATH = join(tmpRoot, 'health.db');
 process.env.AUTH_ENABLED = '1'; // probes must stay public WITH auth enabled
+// This suite boots the module graph in-process; never spawn a managed RAG child
+// (it would hold the test process open after the HTTP server closes).
+process.env.RAG_AUTOSTART = '0';
 
 // Every CLI engine is pointed at a missing binary through the documented
 // override chain (config → HARNESS_<ID>_COMMAND → PATH) so the readiness engine

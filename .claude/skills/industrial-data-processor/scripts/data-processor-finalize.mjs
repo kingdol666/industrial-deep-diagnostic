@@ -929,7 +929,23 @@ function projectDualDrive(runDir) {
   const primary = a.dual_drive_analysis.cross_domain_links;
   const linkage = a.dual_drive_diagnostic_layer?.linkage;
   if (Array.isArray(primary) && primary.length > 0) return { ok: true, action: 'already_populated' };
-  if (!Array.isArray(linkage) || linkage.length === 0) return { ok: true, action: 'nothing_to_project' };
+  if (!Array.isArray(linkage) || linkage.length === 0) {
+    // Drift/lag channel: the threshold channel can be empty while the
+    // deterministic time-lag analysis (02_processed/time_lag_analysis.json)
+    // already holds the process→quality pairs (raw r + lag CCF). Project those
+    // — deterministic artifact only, never LLM text (run 9257ab5a left
+    // cross_domain_links:[] and the quality gate fired a false-looking critical).
+    const drift = projectDualDriveFromLag(runDir);
+    if (drift.length === 0) return { ok: true, action: 'nothing_to_project' };
+    a.dual_drive_analysis.cross_domain_links = drift;
+    a.dual_drive_analysis._remediation = {
+      who: 'data-processor-finalize.mjs (deterministic projection)',
+      when: new Date().toISOString(),
+      reason: 'threshold channel empty: projected process→quality pairs from time_lag_analysis.json.pair_analyses (raw r + lag CCF). Projection of existing deterministic output only.',
+    };
+    fs.writeFileSync(p, JSON.stringify(a, null, 2) + '\n');
+    return { ok: true, action: 'projected_lag_ccf', n: drift.length };
+  }
   a.dual_drive_analysis.cross_domain_links = linkage.map(t => ({
     link: typeof t === 'string' ? t : String(t?.link ?? JSON.stringify(t)),
     projected_from: 'dual_drive_diagnostic_layer.linkage',
@@ -941,6 +957,41 @@ function projectDualDrive(runDir) {
   };
   fs.writeFileSync(p, JSON.stringify(a, null, 2) + '\n');
   return { ok: true, action: 'projected', n: a.dual_drive_analysis.cross_domain_links.length };
+}
+
+// Deterministic drift/lag channel for projectDualDrive: every pair the
+// time-lag analysis computed (predictor → target) becomes one link entry.
+function projectDualDriveFromLag(runDir) {
+  const tlPath = join(runDir, '02_processed', 'time_lag_analysis.json');
+  if (!fs.existsSync(tlPath)) return [];
+  let tl;
+  try { tl = JSON.parse(fs.readFileSync(tlPath, 'utf-8')); } catch { return []; }
+  const pairs = Array.isArray(tl?.pair_analyses) ? tl.pair_analyses : [];
+  const links = [];
+  for (const pair of pairs) {
+    const predictor = String(pair?.predictor ?? '').trim();
+    const target = String(pair?.target ?? '').trim();
+    const r = pair?.raw_correlation?.r;
+    if (!predictor || !target || predictor === target) continue;
+    if (typeof r !== 'number' || !Number.isFinite(r)) continue;
+    const lag = pair?.optimal_lag || {};
+    links.push({
+      link: `${predictor} → ${target}`,
+      channel: 'lag_ccf',
+      predictor,
+      target,
+      statistic: {
+        r_raw: r,
+        lag_seconds: typeof lag.seconds === 'number' ? lag.seconds : null,
+        lag_steps: typeof lag.steps === 'number' ? lag.steps : null,
+        lag_confidence: lag.confidence ?? null,
+        consistent: lag.consistent === true,
+      },
+      projected_from: 'time_lag_analysis.json.pair_analyses',
+    });
+  }
+  links.sort((x, y) => Math.abs(y.statistic.r_raw) - Math.abs(x.statistic.r_raw));
+  return links;
 }
 
 // 4b. Ensure physics checks exist — the diagnostician quality gate counts

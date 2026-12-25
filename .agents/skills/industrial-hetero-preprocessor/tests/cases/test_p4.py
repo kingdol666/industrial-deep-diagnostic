@@ -51,7 +51,7 @@ CORRUPT_ROWS = (5, 17, 29)       # index times moved +2h (>> 1 interval)
 def _run(cmd: list[str], cwd: str | None = None, env: dict | None = None,
          timeout: int = 300) -> subprocess.CompletedProcess:
     """Run a fixed argument-list command (never a shell string)."""
-    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True,
+    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, encoding='utf-8', errors='replace',
                           shell=False, cwd=cwd, env=env, timeout=timeout)
 
 

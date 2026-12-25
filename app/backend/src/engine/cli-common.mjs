@@ -278,19 +278,27 @@ export function withTimeout({
     return {
       ms: 0,
       get fired() { return false; },
+      get paused() { return false; },
       cancel() { /* disabled — nothing to clear */ },
+      pause() { /* disabled — nothing to pause */ },
+      resume() { /* disabled — nothing to resume */ },
       promise: new Promise(() => { /* never settles — racers wait on the operation */ }),
     };
   }
 
   let timer = null;
   let fired = false;
+  let paused = false;
+  let remainingMs = ms;
+  let startedAt = Date.now();
   let resolveFired = null;
   const promise = new Promise((resolve) => { resolveFired = resolve; });
 
-  timer = setTimeout(() => {
-    timer = null;
+  const fire = () => {
+    if (fired) return;
     fired = true;
+    paused = false;
+    timer = null;
     log.error(`[${label}] turn timed out after ${ms}ms — killing process tree`, { context, turnKey });
     try {
       onTimeout?.();
@@ -299,14 +307,38 @@ export function withTimeout({
     }
     if (child) killTree(child);
     resolveFired(ms);
-  }, ms);
+  };
+
+  const arm = () => {
+    startedAt = Date.now();
+    timer = setTimeout(fire, Math.max(1, remainingMs));
+  };
+  arm();
 
   return {
     ms,
     promise,
     get fired() { return fired; },
+    get paused() { return paused; },
+    // A blocking HIL prompt is a legitimate pause, not engine silence: callers
+    // pause the wall-clock guard while waiting for the human answer and resume
+    // it (with the remaining budget) once the answer is in.
+    pause() {
+      if (fired || paused || !timer) return;
+      clearTimeout(timer);
+      timer = null;
+      remainingMs = Math.max(0, remainingMs - (Date.now() - startedAt));
+      paused = true;
+    },
+    resume() {
+      if (fired || !paused) return;
+      paused = false;
+      if (remainingMs <= 0) fire();
+      else arm();
+    },
     cancel() {
       if (timer) { clearTimeout(timer); timer = null; }
+      paused = false;
     },
   };
 }

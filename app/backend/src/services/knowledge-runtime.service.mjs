@@ -45,7 +45,11 @@ export function assertKnowledgeExecutionPolicy(policy, datasets, { resuming = fa
     throw fail('KNOWLEDGE_ISOLATION_REQUIRED', '跨线共享执行尚未通过引擎隔离验收；可在授权范围内预览，不会把共享内容发送给模型');
   }
   if (policy?.mode !== 'on_demand') return false;
-  if (resuming) throw fail('KNOWLEDGE_RESUME_UNSUPPORTED', '此按需记忆作业不支持恢复旧模型会话，请新建作业');
+  // Resuming an on_demand session is allowed: every chat/continue turn runs
+  // this preflight again (line membership, run scope, references, harness,
+  // trusted runtime and runner gate), so per-turn authorization is preserved
+  // without forcing a new job (which would re-inject the diagnostic prompt).
+  void resuming;
   if (process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME !== '1') {
     throw fail('KNOWLEDGE_ISOLATION_REQUIRED', '按需记忆引擎只在明确配置的受信开发环境启用；请选择关闭记忆');
   }

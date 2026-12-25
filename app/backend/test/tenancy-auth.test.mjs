@@ -27,7 +27,7 @@ import { parseCookies, looksLikeSessionJwt, buildSessionCookie, buildClearedSess
 
 const here = dirname(fileURLToPath(import.meta.url));
 const backendDir = join(here, '..');
-const PORT = 3991;
+const PORT = Number(process.env.IDD_TEST_PORT || 3991);
 const BASE = `http://127.0.0.1:${PORT}`;
 const WS_URL = `ws://127.0.0.1:${PORT}/ws`;
 const DB_PATH = join(mkdtempSync(join(tmpdir(), 'idd-tenancy-auth-')), 'auth.db');

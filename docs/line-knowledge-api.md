@@ -45,6 +45,21 @@
 - Claude 的原生 SDK 适配器向运行中的 Agent 提供只读 `memory_search` / `memory_get`，没有启动历史正文，也不把 API 长效令牌给模型。结果是 L5 历史参考，不是本线观测或执行指令。每次执行尝试最多 20 个查询/详情调用。
 - 其余常驻引擎通过同一策略层的临时回环 MCP 适配器获得同样的两个工具：`codex`（app-server `-c mcp_servers.idd_memory=…`，bearer 只进子进程环境变量，argv/日志/错误均脱敏）、`opencode`（每进程 `OPENCODE_CONFIG_CONTENT` 注入 remote MCP，同进程随机 Basic 凭据保护 `/config`）、`omp`（每次尝试独立目录的 `mcp.json`，bearer 经子进程环境变量名解析；启动时校验实际 provider/model 与工具注册，不符即失败）。三种绑定共用同一权限、预算与审计；令牌按次生成、随尝试关闭失效，不出现在提示词或命令行。
 
+## 确定性观测回写覆盖（completion hook）
+
+完成钩子（`recordRunLocalObservations`）只把**确定性的本地测量**写入 SQLite `knowledge_observations`，供 `memory_search` 按需检索（`local_observation`）。模型撰写的结论不自动入观测。
+
+| 意图 | 回写观测（SQLite） | 说明 |
+|---|:---:|---|
+| `quick-screen` | ✅ | `sentinel/alert.json`（SPC / multivariate / projection 告警组，L3） |
+| `online-diagnosis` | ✅ | 与 quick-screen 同哨兵契约（无人值守值守主路径） |
+| `stability-report` | ✅ | `line_report/stability_report.json`（逐参数发现 + 漂移） |
+| `doe-analysis` | ✅ | `02_analysis/effect_table.json`（脚本生成的 L3 factor_effect） |
+| `deep-diagnosis` | ❌（设计） | 结论是 LLM 产物 → 仅经 `memory_propose` → 人工审核（HITL）后才可检索 |
+| `experience-mining` / `optimizer-campaign` / `improvement-advisory` | — | 本文件层（`line_memory.mjs` extractors）覆盖，不入 SQLite 观测 |
+
+> 产线记忆文件层（`data/line_memory/<line>/*`）另行覆盖 online-diagnosis（与 quick-screen 同一 extractor）等意图；两层互不替代。
+
 ## 当前上线范围
 
 | 场景 | 状态 |

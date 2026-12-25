@@ -28,6 +28,7 @@ import { userRateLimit } from '../services/tenancy.mjs';
 import {
   assertRunHarnessUsable, validateDataPath, createDiagnosisRun,
   triggerDiagnosis, stopDiagnosis, subscribeSSE, startStream, getRunStatus, canViewRun,
+  submitRunHil, getRunPendingHil,
 } from '../services/diagnosis.service.mjs';
 import {
   buildExternalResult, chatWithRun, findIntent, listIntents,
@@ -40,7 +41,10 @@ import { ANALYSIS_INTENTS } from '../engine/claude-client.mjs';
 import { supportedIntentsFor } from '../services/intent-capability.service.mjs';
 import { engineSupportsSessionChat } from '../services/session-integrity.service.mjs';
 import { supportsMemoryTools } from '../services/knowledge-runtime.service.mjs';
-import { listDataSources, pullDataSource } from '../services/data-source.service.mjs';
+import { listDataSources, pullDataSource, prepullForRun, prepullManyForRun, runSourceSpecsFromBody, lineDefaultSourceIds } from '../services/data-source.service.mjs';
+import { attachRun } from '../services/line-api-registry.mjs';
+import * as lineApiRegistry from '../services/line-api-registry.mjs';
+import { describeTool } from '../services/line-api/contract.mjs';
 import {
   listResults, getResultDetail, updateResult,
   listResultCategories, createResultCategory, renameResultCategory,
@@ -83,8 +87,23 @@ function sendError(res, err, fallbackCode) {
 
 // ── GET /v1/capabilities — mode + harness discovery ────────────────────────
 // ── GET /v1/data/sources — what this deployment can pull (no URLs/secrets) ──
+// Line-bound sources are filtered by the caller's line membership (the pull
+// itself re-checks `run` on the line).
 router.get('/v1/data/sources', (req, res) => {
-  res.json({ success: true, data: { sources: listDataSources() } });
+  res.json({ success: true, data: { sources: listDataSources({ user: req.user }) } });
+});
+
+// ── GET /v1/data/tools — registered line-API tools the caller may use ──────
+router.get('/v1/data/tools', (req, res) => {
+  try {
+    const visible = new Set(listDataSources({ user: req.user }).filter((entry) => entry.has_contract).map((entry) => entry.source_id));
+    const tools = lineApiRegistry.allTools()
+      .filter((tool) => visible.has(tool.tool_id))
+      .map((tool) => ({ ...describeTool(tool), managed: tool.managed, enabled: tool.enabled !== false }));
+    res.json({ success: true, data: { tools } });
+  } catch (err) {
+    sendError(res, err, 'EXTERNAL_DATA_TOOLS_ERROR');
+  }
 });
 
 // ── POST /v1/data/pull — configured line API → managed CSV ──
@@ -99,11 +118,14 @@ router.post('/v1/data/pull', dataPullRateLimit, async (req, res) => {
       sourceId: body.sourceId ?? body.source_id,
       params: body.params,
       filename: body.filename,
+      // Optional window for contract tools: { hours } or { start, end }.
+      range: body.range ?? body.sourceRange,
       // Incremental mode (watchdog PR1): pull only rows newer than the line's
       // watermark. The watermark key needs a line — explicit or the source's
       // configured default_line_id; neither → 400 DATA_SOURCE_LINE_REQUIRED.
       incremental: body.incremental === true || body.incremental === 'true',
       lineId: body.lineId ?? body.line_id ?? null,
+      purpose: body.incremental ? 'watch' : 'api',
     });
     res.status(201).json({ success: true, data });
   } catch (err) {
@@ -227,9 +249,23 @@ router.post('/v1/analyze', analyzeRateLimit, async (req, res) => {
   try {
     const body = req.body || {};
     const harness = body.harness || 'claude';
+    let sourceSpecs = runSourceSpecsFromBody(body);
+    const hasExplicitData = Boolean(body.folderPath || body.dataPath || (Array.isArray(body.dataPaths) && body.dataPaths.length > 0));
+    let implicitDefault = false;
+    if (sourceSpecs.length === 0 && !hasExplicitData && body.lineId) {
+      const defaults = lineDefaultSourceIds({ user: req.user, lineId: body.lineId });
+      if (defaults.length > 0) {
+        sourceSpecs = defaults.map((sourceId) => ({
+          sourceId, params: body.sourceParams, range: body.sourceRange, filename: undefined,
+        }));
+        implicitDefault = true;
+      }
+    }
+    const defaultSourceIds = implicitDefault ? sourceSpecs.map((spec) => spec.sourceId) : [];
+    const sourceDefaultFields = implicitDefault ? { source_default: true, source_default_ids: defaultSourceIds } : {};
     const intent = body.analysisIntent
       ? findIntent(body.analysisIntent)
-      : (body.sourceId ? 'online-diagnosis' : 'deep-diagnosis');
+      : (sourceSpecs.length ? 'online-diagnosis' : 'deep-diagnosis');
     if (body.analysisIntent && !intent) {
       return res.status(400).json({
         success: false, code: 'EXTERNAL_INTENT_UNKNOWN',
@@ -238,31 +274,51 @@ router.post('/v1/analyze', analyzeRateLimit, async (req, res) => {
       });
     }
     await assertRunHarnessUsable(harness);
-    // Server-side pre-pull: a named source (never a URL) is fetched into the
+    // Server-side pre-pull: named sources (never URLs) are fetched into the
     // managed ingest bundle and analyzed as a folder (data + report_context).
     let pulledSource = null;
-    if (body.sourceId) {
-      pulledSource = await pullDataSource({
-        user: req.user,
-        sourceId: body.sourceId,
-        params: body.sourceParams,
-        ...(body.sourceFilename ? { filename: body.sourceFilename } : {}),
+    let pulls = [];
+    if (sourceSpecs.length === 1) {
+      const s = sourceSpecs[0];
+      const pre = await prepullForRun({
+        user: req.user, sourceId: s.sourceId, params: s.params, range: s.range,
+        ...(s.filename ? { filename: s.filename } : {}),
       });
+      pulledSource = pre.pulled;
+      pulls = [pre.pulled];
+      if (pre.dataPath) {
+        // An original file (xlsx / zip …) is a single input, not a folder.
+        body.dataPath = pre.dataPath;
+        body.folderPath = undefined;
+      } else {
+        // Analyze the dataset folder so report_context.json travels with the CSV.
+        body.folderPath = pre.folderPath ?? body.folderPath;
+      }
+    } else if (sourceSpecs.length > 1) {
+      const pre = await prepullManyForRun({ user: req.user, sources: sourceSpecs, lineId: body.lineId ?? null });
+      pulls = pre.pulls;
+      body.folderPath = pre.folderPath;
+      body.dataPath = undefined;
+      body.dataPaths = undefined;
     }
-    if (!pulledSource && !body.folderPath && !body.dataPath && !(Array.isArray(body.dataPaths) && body.dataPaths.length)) {
+    if (!pulledSource && !pulls.length && !body.folderPath && !body.dataPath && !(Array.isArray(body.dataPaths) && body.dataPaths.length)) {
       return res.status(400).json({
         success: false, code: 'EXTERNAL_DATA_REQUIRED',
-        error: 'folderPath (or dataPath/dataPaths or sourceId) is required',
+        error: 'folderPath (or dataPath/dataPaths, sourceId/sourceIds, or a lineId with enabled line-bound API tools) is required',
       });
     }
-    if (pulledSource) {
-      // Analyze the ingest folder so report_context.json travels with the CSV.
-      body.folderPath = pulledSource.folder ? `data/${pulledSource.folder}` : body.folderPath;
-    } else {
+    if (!pulledSource && !pulls.length) {
+      // dataPaths wins over folderPath/dataPath in createDiagnosisRun, so it must
+      // be validated too — the internal route already does (diagnosis.routes.mjs).
+      if (Array.isArray(body.dataPaths)) {
+        for (const dp of body.dataPaths) await validateDataPath(dp);
+      }
       if (body.folderPath) await validateDataPath(body.folderPath);
       if (body.dataPath) await validateDataPath(body.dataPath);
     }
 
+    const preprocessingMode = body.preprocessingMode
+      ?? (sourceSpecs.length > 1 && intent === 'stability-report' ? 'integrate_merge' : undefined);
     const created = createDiagnosisRun({
       folderPath: body.folderPath,
       dataPath: body.dataPath,
@@ -284,7 +340,7 @@ router.post('/v1/analyze', analyzeRateLimit, async (req, res) => {
       ontologySource: body.ontologySource,
       ontologyDataStage: body.ontologyDataStage,
       ontologyDevOverride: body.ontologyDevOverride,
-      preprocessingMode: body.preprocessingMode,
+      preprocessingMode,
       reportLanguage: body.reportLanguage || 'zh',
       userQuestion: body.question || '',
       maxTurns: body.maxTurns,
@@ -296,6 +352,11 @@ router.post('/v1/analyze', analyzeRateLimit, async (req, res) => {
       ownerUserId: req.user,
     });
     const runId = created.runId;
+    for (const p of pulls) {
+      if (p?.call_id) {
+        try { attachRun(p.call_id, runId); } catch { /* audit backfill is best effort */ }
+      }
+    }
     // Non-wait callers track THIS id through the task manager: the entry owns
     // progress polling and, once terminal, the stored unified result incl.
     // report file paths (md + every html artifact).
@@ -319,11 +380,11 @@ router.post('/v1/analyze', analyzeRateLimit, async (req, res) => {
         cur = await refreshTask(task.task_id, req.user);
       }
       if (cur && TERMINAL.has(cur.status)) {
-        return res.json({ success: true, data: cur });
+        return res.json({ success: true, data: { ...cur, ...sourceDefaultFields } });
       }
       return res.status(202).json({
         success: true,
-        data: { ...(cur || task), wait: 'timeout_still_running' },
+        data: { ...(cur || task), wait: 'timeout_still_running', ...sourceDefaultFields },
       });
     }
 
@@ -334,6 +395,8 @@ router.post('/v1/analyze', analyzeRateLimit, async (req, res) => {
         run_id: runId,
         status: task.status,
         links: task.links,
+        ...(pulls.length ? { source_pull: { tool_id: pulls[0].tool_id ?? pulls[0].source_id ?? null, rows: pulls[0].rows ?? null }, source_pulls: pulls.map((p) => ({ tool_id: p.tool_id ?? p.source_id ?? null, rows: p.rows ?? null, call_id: p.call_id ?? null })) } : {}),
+        ...sourceDefaultFields,
       },
     });
   } catch (err) {
@@ -451,17 +514,15 @@ router.patch('/v1/results/:resultId', (req, res) => {
 
 // ── GET /v1/tasks/:taskId — live progress view (poll this) ─────────────────
 router.get('/v1/tasks/:taskId', async (req, res) => {
-  const entry = await refreshTask(req.params.taskId, req.user);
+  let entry = await refreshTask(req.params.taskId, req.user);
   if (!entry) {
     // fall back to run-based lookup when the caller only knows the run id
     const byRun = getTaskByRun(req.params.taskId);
-    if (byRun) {
-      const refreshed = await refreshTask(byRun.task_id, req.user);
-      if (refreshed) return res.json({ success: true, data: refreshed });
-    }
-    return res.status(404).json({ success: false, error: 'Task not found' });
+    if (byRun) entry = await refreshTask(byRun.task_id, req.user);
   }
-  res.json({ success: true, data: entry });
+  if (!entry) return res.status(404).json({ success: false, error: 'Task not found' });
+  const pendingHil = entry.run_id ? getRunPendingHil(entry.run_id, req.user) : null;
+  res.json({ success: true, data: pendingHil ? { ...entry, pending_hil: pendingHil } : entry });
 });
 
 // ── GET /v1/tasks/:taskId/result — the stored analysis result ──────────────
@@ -496,7 +557,20 @@ router.get('/v1/tasks/:taskId/result', async (req, res) => {
 router.get('/v1/analyze/:runId', async (req, res) => {
   const view = await buildExternalResult(req.params.runId, req.user);
   if (!view) return res.status(404).json({ success: false, error: 'Run not found' });
-  res.json({ success: true, data: view });
+  const pendingHil = getRunPendingHil(req.params.runId, req.user);
+  res.json({ success: true, data: pendingHil ? { ...view, pending_hil: pendingHil } : view });
+});
+
+// ── POST /v1/analyze/:runId/hil — answer a native HIL prompt ────────────────
+// OMP extension_ui_request (ask/form/confirm/select/input/editor), Claude
+// AskUserQuestion / permission approvals, ACP/Codex/OpenCode approvals.
+// Body: { hilId?, response: {...} } (or the response fields directly).
+router.post('/v1/analyze/:runId/hil', async (req, res) => {
+  const resolved = submitRunHil(req.params.runId, req.body || {}, req.user);
+  if (!resolved) {
+    return res.status(404).json({ success: false, code: 'HIL_NOT_FOUND', error: 'No pending HIL request for this run' });
+  }
+  res.json({ success: true, data: { run_id: req.params.runId, hilId: resolved.hilId, status: resolved.status, answered: true } });
 });
 
 // ── GET /v1/analyze/:runId/stream — SSE; ends with a `result` event ────────

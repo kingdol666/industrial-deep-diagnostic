@@ -65,7 +65,7 @@ def require(cond: bool, case: str, detail: str = "") -> None:
 
 def gate(*extra: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["node", str(GATE), *extra], capture_output=True, text=True, timeout=60, shell=False)
+        ["node", str(GATE), *extra], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60, shell=False)
 
 
 def gate_json(r: subprocess.CompletedProcess) -> dict:
@@ -156,7 +156,7 @@ def case_missing_run_dir() -> None:
 
 
 def case_bad_args() -> None:
-    r = subprocess.run(["node", str(GATE)], capture_output=True, text=True, timeout=60, shell=False)
+    r = subprocess.run(["node", str(GATE)], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60, shell=False)
     record("rag_bad_args_exit1", r.returncode == 1, f"rc={r.returncode} {r.stdout[-200:]}")
 
 

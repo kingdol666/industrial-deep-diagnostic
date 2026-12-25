@@ -28,6 +28,24 @@
         "window_rows": { "type": ["integer", "null"] }
       }
     },
+    "fingerprint": {
+      "type": ["object", "null"],
+      "description": "R21 IDD-02 compatibility gate: schema fingerprint this baseline was built over. A watch whose fingerprint mismatches drops the prior baseline and rebuilds self. Legacy baselines without this field are refused as prior (safe default: unknown provenance).",
+      "properties": {
+        "schema_hash": { "type": "string", "description": "sha256 of the sorted material object" },
+        "material": {
+          "type": "object",
+          "properties": {
+            "time_col": { "type": ["string", "null"] },
+            "group_col": { "type": ["string", "null"] },
+            "numeric_columns": { "type": "array", "items": { "type": "string" } },
+            "indicator_columns": { "type": "array", "items": { "type": "string" } },
+            "group_keys": { "type": "array", "items": { "type": "string" } },
+            "corr_columns": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
     "groups": {
       "type": "object",
       "minProperties": 1,

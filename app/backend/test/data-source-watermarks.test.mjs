@@ -16,8 +16,20 @@ const previousIntegrations = config.integrations;
 config.data.dir = TEST_DATA_DIR;
 mkdirSync(join(PROJECT_ROOT, TEST_DATA_DIR), { recursive: true });
 
-const LINE = '22222222-2222-4222-8222-222222222222';
+const LINE = '7d5a0002-0000-4000-8000-000000000002';
 const user = { id: 900002, role: 'user' };
+// A line-bound source requires `run` on its line (line-api plan PR2). Seed the
+// test user, a dedicated line and the membership; remove them when the file ends.
+db.prepare("INSERT OR IGNORE INTO users(id, username, password_hash, role) VALUES (?, 'wm-test-user', 'x', 'user')").run(user.id);
+db.prepare('INSERT OR IGNORE INTO production_lines(line_id, name, created_by_user_id) VALUES (?, ?, ?)').run(LINE, 'wm-test-line', user.id);
+db.prepare("INSERT OR IGNORE INTO production_line_members(line_id, user_id, role) VALUES (?, ?, 'run')").run(LINE, user.id);
+test.after(() => {
+  try {
+    db.prepare('DELETE FROM production_line_members WHERE line_id = ?').run(LINE);
+    db.prepare('DELETE FROM production_lines WHERE line_id = ?').run(LINE);
+    db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+  } catch { /* best effort */ }
+});
 const folders = new Set();
 const wmKeys = new Set();
 function cleanup(t) {

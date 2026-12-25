@@ -65,6 +65,7 @@ from sentinelcore import (  # noqa: E402
     URG,
 )
 from sentinelcore import _io, projection, regime_map, robust, spc, suppress  # noqa: E402
+from sentinelcore import fingerprint  # noqa: E402
 from sentinelcore.suppress import downgrade_severity, make_suppression_key  # noqa: E402
 
 DATA_SUFFIXES = (".csv", ".tsv", ".tab", ".parquet", ".pq")
@@ -886,7 +887,6 @@ def cmd_watch(args):
         if bp.exists():
             baseline = _io.read_json(bp)
             baseline_path = str(_io._contained(bp))
-    baseline_mode = "prior" if baseline is not None else "self"
 
     if baseline is None and args.no_self_baseline:
         print("[sentinel] undetermined: no baseline and self baseline disabled")
@@ -920,6 +920,26 @@ def cmd_watch(args):
         ordered_cols = ordered_cols[:MAX_PARAMETER_COLS]
     cols = ordered_cols
 
+    # ---- baseline fingerprint compatibility gate (R21 IDD-02)
+    # A prior baseline computed over a different schema (or a legacy file
+    # without the fingerprint field) is dropped and recomputed from the
+    # current run/self baseline; the reason goes to stdout and the report.
+    baseline_reject_reason = None
+    if baseline is not None:
+        # Current-run schema is read from the data itself (not from the prior
+        # baseline) so an added/removed parameter column is detected as drift.
+        current_schema_cols = _io.numeric_columns(df, exclude=[time_col, group_col])
+        baseline, baseline_reject_reason = fingerprint.reconcile_prior_baseline(
+            baseline, time_col, group_col, current_schema_cols, list(groups))
+        if baseline is None:
+            baseline_path = None
+            print(f"[sentinel] prior baseline discarded: {baseline_reject_reason}")
+            checks_skipped.append({
+                "check": CHECK["baseline"],
+                "reason": f"prior baseline rejected: {baseline_reject_reason}",
+            })
+    baseline_mode = "prior" if baseline is not None else "self"
+
     groups_arrays = {g: _io.to_arrays(sub, sorted(set(cols) |
                                                  {i for s in
                                                   ((baseline or {}).get("groups", {}) or {}).values()
@@ -936,6 +956,8 @@ def cmd_watch(args):
             print("[sentinel] undetermined: cold start needs >= "
                   f"{BASELINE_DEFAULTS['min_steady_rows_per_group']} steady rows per group")
             return EXIT_UNDETERMINED
+        baseline["fingerprint"] = fingerprint.baseline_fingerprint(
+            time_col, group_col, cols, baseline["groups"])
         cold_start_note = ("本次运行为冷启动 self 基线（窗口前段稳态行自建，已跳过马氏距离），"
                            "TTL 48 小时，请尽快用历史数据运行 build_baseline.py 固化正式基线")
         self_baseline_alert = build_alert(
@@ -1134,6 +1156,8 @@ def cmd_watch(args):
             "mode": baseline_mode,
             "generated_from": (baseline or {}).get("generated_from", {}).get("doe_run_dir")
             if baseline else None,
+            **({"fingerprint_rejected": baseline_reject_reason}
+               if baseline_reject_reason else {}),
         },
         "checks_summary": {
             "spc": {"n_triggered": spc_n, "rules_hit": rules_hit},

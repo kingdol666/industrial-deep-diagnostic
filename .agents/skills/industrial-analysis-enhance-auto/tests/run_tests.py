@@ -71,7 +71,7 @@ def require(cond: bool, case: str, detail: str = "") -> None:
 
 def gate(run_dir: Path) -> subprocess.CompletedProcess:
     return subprocess.run(["node", str(GATE), "--run-dir", str(run_dir)],
-                          capture_output=True, text=True, timeout=180, shell=False)
+                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180, shell=False)
 
 
 def gate_json(r: subprocess.CompletedProcess) -> dict:
@@ -368,10 +368,10 @@ def case_unreadable_status() -> None:
 
 
 def case_bad_args() -> None:
-    r = subprocess.run(["node", str(GATE)], capture_output=True, text=True, timeout=60)
+    r = subprocess.run(["node", str(GATE)], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
     record("enh_bad_args_exit1", r.returncode == 1, f"rc={r.returncode} {r.stdout[-200:]}")
     r2 = subprocess.run(["node", str(GATE), "--run-dir", str(TMP / "nope")],
-                        capture_output=True, text=True, timeout=60)
+                        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
     record("enh_missing_run_dir_exit1", r2.returncode == 1, f"rc={r2.returncode} {r2.stdout[-200:]}")
 
 

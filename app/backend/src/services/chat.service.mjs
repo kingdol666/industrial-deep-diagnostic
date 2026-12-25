@@ -14,6 +14,10 @@ import { hasHarness } from '../harness/registry.mjs';
 import { validateEngineOption } from '../harness/engine-options.mjs';
 import { canView, resolveOwnerId, INTERNAL } from './tenancy.mjs';
 import { normalizeContent, parseResultJson } from '../engine/blocks/canonical.mjs';
+import { buildClaudeCanUseTool, formatHilAnswerText } from '../engine/hil-protocol.mjs';
+import {
+  openHil, cancelHil, cancelScope, getPendingHil, findPendingByNative, resolveScopedHil,
+} from './hil.service.mjs';
 
 let queryFn = null;
 try {
@@ -187,6 +191,102 @@ function deleteClaudeSessionArtifacts(sessionIds = []) {
   return removedPaths;
 }
 
+// ── Native HIL for chats ───────────────────────────────────────────────────
+// OMP extension_ui_request / Claude AskUserQuestion+permissions surface as
+// hil_request events on the chat emitter, are persisted into chat_messages for
+// reload/snapshot replay, and are answered through answerChatHil().
+function persistChatHil(chatId, eventType, data) {
+  try {
+    stmts.insertChatMessage.run({
+      chatId,
+      role: 'system',
+      content: JSON.stringify(data ?? {}),
+      eventType,
+      eventSubtype: data?.kind || data?.status || null,
+    });
+  } catch (err) {
+    logger.warn(`Chat HIL persist failed [${chatId}]: ${err.message}`, { context: 'Chat' });
+  }
+}
+
+function makeChatHil(chatId, emitter) {
+  return {
+    request: async (req = {}) => {
+      const kind = req.kind;
+      const payload = req.payload && typeof req.payload === 'object' ? { ...req.payload } : {};
+      const opened = openHil({
+        scope: 'chat',
+        targetId: chatId,
+        harness: req.harness || 'unknown',
+        kind,
+        payload,
+        native: { id: req.nativeId, method: req.nativeMethod, toolUseId: req.toolUseId || null },
+        timeoutMs: req.timeoutMs,
+      });
+      const view = opened.request;
+      emitter.emit('event', 'hil_request', view);
+      persistChatHil(chatId, 'hil_request', view);
+      const settled = await opened.promise;
+      const result = {
+        hilId: view.hilId,
+        status: settled.status,
+        response: settled.response || null,
+        kind,
+        timestamp: new Date().toISOString(),
+      };
+      emitter.emit('event', 'hil_result', result);
+      persistChatHil(chatId, 'hil_result', result);
+      return settled;
+    },
+    cancel: (info = {}) => {
+      if (info?.nativeId) {
+        const entry = findPendingByNative('chat', chatId, info.nativeId);
+        if (entry) return !!cancelHil(entry.hilId, 'native_cancel');
+      }
+      const view = getPendingHil('chat', chatId);
+      return view ? !!cancelHil(view.hilId, 'native_cancel') : false;
+    },
+  };
+}
+
+export function answerChatHil(chatId, submission = {}, viewer = INTERNAL) {
+  const stored = stmts.getChatSessionByChatId.get(chatId);
+  if (!stored) return null;
+  if (!canViewChat(viewer, stored)) return null;
+  const body = submission && typeof submission === 'object' ? submission : {};
+  const hilId = body.hilId || body.questionId || null;
+  const rawResponse = body.response !== undefined
+    ? body.response
+    : (() => {
+        const { hilId: _ignored, ...rest } = body;
+        return rest;
+      })();
+  const response = rawResponse && typeof rawResponse === 'object' ? rawResponse : {};
+  const status = response.cancelled === true || body.cancelled === true ? 'cancelled' : 'answered';
+  return resolveScopedHil('chat', chatId, hilId, response, status);
+}
+
+/** Pending HIL visible to a viewer: live manager first, then persisted events. */
+export function getChatPendingHil(chatId, viewer = INTERNAL) {
+  const stored = stmts.getChatSessionByChatId.get(chatId);
+  if (stored && !canViewChat(viewer, stored)) return null;
+  const live = getPendingHil('chat', chatId);
+  if (live) return live;
+  const messages = stmts.getChatMessagesByChatId.all(chatId) || [];
+  let pending = null;
+  for (const row of messages) {
+    if (row.event_type === 'hil_request') {
+      try { pending = JSON.parse(row.content || '{}'); } catch { pending = null; }
+    } else if (row.event_type === 'hil_result') {
+      try {
+        const data = JSON.parse(row.content || '{}');
+        if (pending && data.hilId === pending.hilId) pending = null;
+      } catch { /* ignore malformed history row */ }
+    }
+  }
+  return pending;
+}
+
 /**
  * Start a chat session with full streaming support.
  * `params.ownerUserId` (a user object or an id) is persisted as the session's
@@ -218,10 +318,16 @@ export async function startChat(params = {}) {
   // Model / permission-mode selections must exist in the harness's own catalog
   // — same gate as diagnosis run creation, so both surfaces 400 identically
   // (mock is scripted in-process and has no real option surface to check).
-  if (harness !== 'mock' && (params.model || params.permissionMode)) {
+  // permission modes are a Claude-SDK surface: a generic UI "default" is
+  // ignored for OMP/generic engines, while explicit unsupported modes (e.g.
+  // OMP + "plan") still fail the harness catalog gate.
+  const validationPermissionMode = harness === 'claude'
+    ? (params.permissionMode || null)
+    : (params.permissionMode && params.permissionMode !== 'default' ? params.permissionMode : null);
+  if (harness !== 'mock' && (params.model || validationPermissionMode)) {
     const check = validateEngineOption(harness, {
       model: params.model || null,
-      permissionMode: params.permissionMode || null,
+      permissionMode: validationPermissionMode,
     });
     if (!check.ok) {
       const err = new Error(check.errors.map((e) => e.message).join(' | '));
@@ -282,6 +388,7 @@ export async function startChat(params = {}) {
   const existingSession = earlyStored;
   const sessionId = getEffectiveResumeSessionId(existingSession);
   const emitter = new EventEmitter();
+  const hil = makeChatHil(chatId, emitter);
   const normalizedPermissionMode = normalizePermissionMode(permissionMode, 'default');
   const normalizedCwd = normalizeChatCwd(cwd, PROJECT_ROOT);
   if (sessionId && existingSession) {
@@ -315,6 +422,8 @@ export async function startChat(params = {}) {
   if (systemPrompt) options.systemPrompt = systemPrompt;
   if (extraArgs) options.extraArgs = extraArgs;
   if (tools) options.tools = tools;
+  // Native HIL: AskUserQuestion + permission prompts wait for the user in the UI.
+  options.canUseTool = buildClaudeCanUseTool(hil);
 
   // Start SDK query
   const query = queryFn({ prompt, options });
@@ -553,6 +662,7 @@ export async function startChat(params = {}) {
         harness: 'claude',
       });
     } finally {
+      cancelScope('chat', chatId, 'chat_end');
       activeChats.delete(chatId);
     }
   })();
@@ -591,10 +701,11 @@ function startOmpChat({ chatId, prompt, stored, title, ownerUserId = null }) {
   const hasPriorSession = storedChatIsOmp(stored);
   const sessionId = ompClient.ompChatSessionId(chatId);
   const emitter = new EventEmitter();
+  const hil = makeChatHil(chatId, emitter);
   const permissionMode = 'bypassPermissions'; // OMP runs with --auto-approve
   const cwd = PROJECT_ROOT;
 
-  const query = ompClient.startChatQuery({ chatId, prompt, resume: hasPriorSession });
+  const query = ompClient.startChatQuery({ chatId, prompt, resume: hasPriorSession, hil });
   activeChats.set(chatId, {
     query,
     emitter,
@@ -760,6 +871,7 @@ function runEngineChatLoop({ chatId, query, emitter, harness, stored, title, ses
         harness,
       });
     } finally {
+      cancelScope('chat', chatId, 'chat_end');
       try { query.close(); } catch { /* ignore */ }
       activeChats.delete(chatId);
     }
@@ -795,6 +907,7 @@ async function startGenericEngineChat({ chatId, prompt, stored, title, harness, 
   }
   const client = await getEngineClient(harness);
   const emitter = new EventEmitter();
+  const hil = makeChatHil(chatId, emitter);
   const isFollowUp = Boolean(stored);
   const cwd = PROJECT_ROOT;
 
@@ -804,7 +917,7 @@ async function startGenericEngineChat({ chatId, prompt, stored, title, harness, 
 
   if (isFollowUp && stored?.session_id && stored.harness === harness) {
     try {
-      const resumed = client.startSessionChat({ runId: chatId, sessionId: stored.session_id, message: prompt });
+      const resumed = client.startSessionChat({ runId: chatId, sessionId: stored.session_id, message: prompt, hil });
       query = resumed.query;
       sessionId = resumed.query?.sessionId || resumed.sessionId || stored.session_id;
     } catch (e) {
@@ -815,7 +928,7 @@ async function startGenericEngineChat({ chatId, prompt, stored, title, harness, 
   if (!query) {
     replayed = isFollowUp;
     const turnPrompt = replayed ? buildReplayPrompt(chatId, prompt) : prompt;
-    const turn = client.startChatTurn({ runId: chatId, prompt: turnPrompt, model });
+    const turn = client.startChatTurn({ runId: chatId, prompt: turnPrompt, model, hil });
     query = turn.query;
     sessionId = (turn.getSessionId ? turn.getSessionId() : null) || turn.sessionId || `${harness}:chat:${chatId}`;
   }
@@ -854,6 +967,7 @@ export function stopChat(chatId, viewer = INTERNAL) {
   if (stored && !canViewChat(viewer, stored)) return false;
   const entry = activeChats.get(chatId);
   if (!entry) return false;
+  cancelScope('chat', chatId, 'stopped');
   try { entry.query.close(); } catch {}
   activeChats.delete(chatId);
   stmts.updateChatSession.run({
@@ -890,6 +1004,7 @@ export function getChatInfo(chatId, viewer = INTERNAL) {
     permissionMode: stored?.permission_mode || 'default',
     cwd: stored?.cwd || PROJECT_ROOT,
     harness: stored?.harness || entry?.harness || 'claude',
+    pendingHil: getPendingHil('chat', chatId),
   };
 }
 
@@ -932,6 +1047,13 @@ export async function sendChatMessage(chatId, followUpMessage, params = {}) {
   const trustedStoredSessionId = getEffectiveResumeSessionId(stored);
   if (requestedSessionId && (!stored || requestedSessionId !== trustedStoredSessionId)) {
     throw externalResumeError();
+  }
+
+  if (getPendingHil('chat', chatId)) {
+    const err = new Error(`Chat ${chatId} is waiting for a human answer — submit the HIL response first`);
+    err.status = 409;
+    err.code = 'CHAT_AWAITING_INPUT';
+    throw err;
   }
 
   // ── OMP harness: continue the chat's own OMP session ──
@@ -1236,6 +1358,14 @@ function mapStoredMessageToSSE(row) {
         eventType: 'raw',
         data: { raw: row.content || '' },
       };
+    }
+  }
+
+  if (eventType === 'hil_request' || eventType === 'hil_result') {
+    try {
+      return { eventType, data: JSON.parse(row.content || '{}') };
+    } catch {
+      return { eventType, data: {} };
     }
   }
 

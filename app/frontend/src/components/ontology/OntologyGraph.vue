@@ -317,23 +317,23 @@ function shortNodeLabel(n) {
 function tooltipFormatter(params) {
   if (params.dataType === 'edge') {
     const e = params.data._raw || {};
-    const rows = [`<b style="color:${e.color}">${e.label || e.type || '关系'}</b>`];
+    const rows = [`<b style="color:${e.color}">${escapeHtml(e.label || e.type || t('ontology.graph.edgeFallback'))}</b>`];
     rows.push(`<span style="color:#a8a494">${e.source} → ${e.target}</span>`);
     const d = e.detail || {};
     if (d.mechanism) rows.push(`<div style="max-width:320px;white-space:normal;margin-top:4px">${escapeHtml(d.mechanism)}</div>`);
     if (d.governing_equation) rows.push(`<code style="color:#c9a227">${escapeHtml(d.governing_equation)}</code>`);
-    if (d.inferred) rows.push('<span style="color:#a8a494">inferred: true（未做数据方向验证）</span>');
+    if (d.inferred) rows.push(`<span style="color:#a8a494">${escapeHtml(t('ontology.graph.inferredHint'))}</span>`);
     return rows.join('<br/>');
   }
   const n = params.data._raw || {};
   const d = n.detail || {};
   const rows = [`<b style="color:#f4b65a">${escapeHtml(n.id)}</b>`];
-  if (n.role) rows.push(`<span style="color:#a8a494">role: ${n.role}${n.bucket ? ` · ${n.bucket}` : ''}</span>`);
-  if (n.kind && n.kind !== 'signal') rows.push(`<span style="color:#a8a494">${n.kind}</span>`);
-  if (d.unit) rows.push(`unit: ${escapeHtml(d.unit)}`);
+  if (n.role) rows.push(`<span style="color:#a8a494">${escapeHtml(t('ontology.graph.tooltipRole'))}: ${escapeHtml(n.role)}${n.bucket ? ` · ${escapeHtml(n.bucket)}` : ''}</span>`);
+  if (n.kind && n.kind !== 'signal') rows.push(`<span style="color:#a8a494">${escapeHtml(n.kind)}</span>`);
+  if (d.unit) rows.push(`${escapeHtml(t('ontology.graph.tooltipUnit'))}: ${escapeHtml(d.unit)}`);
   if (d.physical_meaning) rows.push(`<div style="max-width:320px;white-space:normal;margin-top:4px">${escapeHtml(d.physical_meaning)}</div>`);
-  if (n.degree !== undefined) rows.push(`<span style="color:#6c6a5e">degree ${n.degree}</span>`);
-  rows.push('<span style="color:#6c6a5e;font-size:10px">点击查看/编辑详情</span>');
+  if (n.degree !== undefined) rows.push(`<span style="color:#6c6a5e">${escapeHtml(t('ontology.graph.tooltipDegree'))} ${n.degree}</span>`);
+  rows.push(`<span style="color:#6c6a5e;font-size:10px">${escapeHtml(t('ontology.graph.tooltipClickEdit'))}</span>`);
   return rows.join('<br/>');
 }
 

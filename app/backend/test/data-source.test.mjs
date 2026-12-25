@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { config, PROJECT_ROOT } from '../../../config/loader.mjs';
-import { stmts } from '../src/db/database.mjs';
+import { db, stmts } from '../src/db/database.mjs';
 import { listDataSources, pullDataSource } from '../src/services/data-source.service.mjs';
 
 const TEST_DATA_DIR = `.tmp-data-source-${process.pid}`;
@@ -18,6 +18,19 @@ config.data.dir = TEST_DATA_DIR;
 mkdirSync(join(PROJECT_ROOT, TEST_DATA_DIR), { recursive: true });
 
 const user = { id: 900001, role: 'user' };
+// A line-bound source requires `run` on its line (line-api plan PR2). Seed the
+// test user, a dedicated line and the membership; remove them when the file ends.
+const LINE = '7d5a0001-0000-4000-8000-000000000001';
+db.prepare("INSERT OR IGNORE INTO users(id, username, password_hash, role) VALUES (?, 'ds-test-user', 'x', 'user')").run(user.id);
+db.prepare('INSERT OR IGNORE INTO production_lines(line_id, name, created_by_user_id) VALUES (?, ? , ?)').run(LINE, 'ds-test-line', user.id);
+db.prepare("INSERT OR IGNORE INTO production_line_members(line_id, user_id, role) VALUES (?, ?, 'run')").run(LINE, user.id);
+test.after(() => {
+  try {
+    db.prepare('DELETE FROM production_line_members WHERE line_id = ?').run(LINE);
+    db.prepare('DELETE FROM production_lines WHERE line_id = ?').run(LINE);
+    db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+  } catch { /* best effort */ }
+});
 const folders = new Set();
 function cleanup(t) {
   config.data.dir = TEST_DATA_DIR;
@@ -61,7 +74,7 @@ test('GET source: params → query, CSV staged with sha256 and an owned folder',
         headers: { Authorization: 'Bearer test-token' },
         max_bytes: 1024 * 1024,
         min_rows: 2,
-        default_line_id: '11111111-1111-4111-8111-111111111111',
+        default_line_id: LINE,
         default_intent: 'quick-screen',
       },
     },
@@ -80,7 +93,7 @@ test('GET source: params → query, CSV staged with sha256 and an owned folder',
   assert.equal(out.data_path, `${TEST_DATA_DIR}/ingest-linea-u900001/linea-window.csv`);
   assert.equal(out.bytes, Buffer.byteLength(CSV));
   assert.equal(out.sha256, createHash('sha256').update(CSV).digest('hex'));
-  assert.equal(out.default_line_id, '11111111-1111-4111-8111-111111111111');
+  assert.equal(out.default_line_id, LINE);
   assert.equal(out.default_intent, 'quick-screen');
   const staged = join(PROJECT_ROOT, out.data_path);
   assert.ok(existsSync(staged));

@@ -339,8 +339,13 @@ function fingerprintFile(abs) {
     dtype: inferType(sample.map(r => r[position])),
     position,
   }));
+  // Hetero-derived tail columns (HX-*) are recomputed deterministically from the
+  // anchor + heterogeneous sources, so they must not change the schema identity
+  // (hetero-preprocessor contract H2: "HX 列只在表尾 ⇒ schema_fp 不变"). The
+  // full `columns` list is still returned to callers; only the hash excludes them.
+  const schemaColumns = columns.filter((c) => !/^HX-/.test(c.column));
   const schema_fp = 'sha256:' + createHash('sha256')
-    .update(JSON.stringify(columns))
+    .update(JSON.stringify(schemaColumns))
     .digest('hex');
   // 内容指纹：文件大小 + 头部内容哈希（同 schema 不同批次的检测提示，非精确）
   const content_fp = 'sha256:' + createHash('sha256')
@@ -1063,10 +1068,12 @@ export function reuse({ source, runDir }) {
   if (existsSync(sidecarSrc)) copyFileSync(sidecarSrc, join(ontologyDir, 'schema.json'));
 
   // 更新 store 的 reuse 计数与 provenance 历史（读-改-写走写锁）
+  let reusedEntry = null;
   withStoreLock(() => {
     const idx = readIndex();
     const entry = idx.entries.find(e => join(STORE_DIR, e.path) === src);
     if (!entry) return;
+    reusedEntry = { scene_key: entry.scene_key ?? null, version: entry.version ?? null };
     entry.reuse_count = (entry.reuse_count || 0) + 1;
     const provPath = join(STORE_DIR, dirname(entry.path), 'provenance.json');
     try {
@@ -1076,6 +1083,20 @@ export function reuse({ source, runDir }) {
     } catch { /* ignore */ }
     writeIndex(idx);
   });
+
+  // Deterministic fast-reuse marker: no context-builder agent is dispatched on
+  // this path, and pipeline-log-check exempts that agent's agent_start
+  // requirement only when this file is present (it is written here, not by an
+  // LLM agent, so a missing marker still means a real logging gap).
+  try {
+    writeFileSync(join(ontologyDir, 'ontology_reuse.json'), JSON.stringify({
+      contract_version: 'ontology-reuse/1.0',
+      reused_from: src,
+      scene_key: reusedEntry?.scene_key ?? null,
+      version: reusedEntry?.version ?? null,
+      reused_at: new Date().toISOString(),
+    }, null, 2) + '\n');
+  } catch { /* marker is best-effort proof; never fail the reuse */ }
   return { copied_to: dst, bytes: statSync(dst).size };
 }
 

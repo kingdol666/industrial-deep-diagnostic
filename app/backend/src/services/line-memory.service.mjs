@@ -18,7 +18,7 @@ import { listLocalReviewedContext } from './knowledge.service.mjs';
 import { canReuseFinding, getConfirmedContext, renderConfirmedContext } from './human-review.service.mjs';
 import {
   defaultStoreDir, ensureStore, readRegistry, readConsensus, readFindings, readProposalLog,
-  findLineByAlias, buildMemoryBrief, ingestRun, consolidate, mergeLines, overrideEntry,
+  findLineByAlias, resolveLineIdentity, buildMemoryBrief, ingestRun, consolidate, mergeLines, overrideEntry,
   ingestProposals, decideProposal, readProposalsForRun, slugify,
 } from '../../../../.claude/shared/scripts/line_memory.mjs';
 import {
@@ -110,7 +110,7 @@ export function buildStartMemory(row, { ontology = null } = {}) {
   if (!row) return null;
   briefByRun.delete(row.run_id);
   ensureStore(storeDir());
-  const aliases = [row.scene_name, ontology?.scene_key].filter(Boolean);
+  const aliases = [row.line_id, row.scene_name, ontology?.scene_key].filter(Boolean);
   if (ontology?.source && existsSync(ontology.source)) {
     try {
       const o = JSON.parse(readFileSync(ontology.source, 'utf-8'));
@@ -196,6 +196,9 @@ export function ingestCompletedRun(runId) {
       intent: row.analysis_intent,
       sceneKey: row.scene_name,
       sceneName: row.scene_name,
+      // The run row's line binding is authoritative — a dispatched run may carry
+      // no report_context.json, and a scene alias can point at another line.
+      lineId: row.line_id ?? null,
     });
 
     let proposals = null;
@@ -558,7 +561,12 @@ export function applyOntologyChange(record, change = record, runDir = null) {
 export function ingestRunProposals(row, runDir) {
   const found = readProposalsForRun(runDir);
   if (!found) return null;
-  const lineKey = findLineByAlias(storeDir(), row.scene_name)?.lineKey || slugify(row.scene_name);
+  // Use the SAME identity resolution as findings ingestion (run.line_id wins)
+  // so ontology revisions and findings land in one line namespace.
+  const identity = resolveLineIdentity({
+    storeDir: storeDir(), runDir, sceneKey: row.scene_name, sceneName: row.scene_name, lineId: row.line_id ?? null,
+  });
+  const lineKey = identity.lineKey || slugify(row.line_id || row.scene_name);
   const dataColumns = readDataColumns(runDir);
   // The run's own context fingerprint — the revision must be reachable for the
   // next run of this operator context, so it is carried onto the new version.

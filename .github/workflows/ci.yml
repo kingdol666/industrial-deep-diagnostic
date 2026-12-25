@@ -1,12 +1,11 @@
-# CI — the three gates that keep this repository honest:
+# CI — the four gates that keep this repository honest:
 #
-#   backend      app/backend `node --test` suite (routes · services · engine adapters · HTTP e2e)
-#   scripts      repo-level guards: shared-script safety, skill contract gates, harness-mirror
-#                drift, documentation-truth numbers
-#   secret-scan  gitleaks over the full history (skipped on fork PRs — no token there)
-#
-# The same guards run locally via `npm test` at the repo root (see scripts/run-all-tests.mjs,
-# which additionally runs the 18 python runtime batteries through the shared uv venv).
+#   backend           app/backend `node --test` suite (routes · services · engine adapters · HTTP e2e)
+#   scripts           repo-level guards: shared-script safety, skill contract gates, harness-mirror
+#                     drift, documentation-truth numbers
+#   python-batteries  the 21 allowlisted skill runtime batteries (scripts/run-all-tests.mjs
+#                     --batteries-only; the same set the local root `npm test` runs)
+#   secret-scan       gitleaks over the full history (skipped on fork PRs — no token there)
 name: CI
 
 on:
@@ -69,6 +68,22 @@ jobs:
         run: node scripts/sync-harness-skills.mjs --check
       - name: Documentation-truth guard
         run: node scripts/check-doc-numbers.mjs
+
+  python-batteries:
+    name: python runtime batteries (21 allowlisted)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: astral-sh/setup-uv@v5
+      - name: Install root dependencies
+        run: npm ci
+      # The shared python env is uv-managed (.claude/shared/scripts/pyproject.toml);
+      # run-all-tests resolves it via uv_env_setup.mjs and runs the whole allowlist.
+      - name: Run allowlisted runtime batteries
+        run: node scripts/run-all-tests.mjs --batteries-only
 
   secret-scan:
     name: secret scan (gitleaks)

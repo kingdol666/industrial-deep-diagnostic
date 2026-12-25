@@ -960,7 +960,7 @@ def case_schemas_and_disclosure():
             p.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
             proc = subprocess.run(
                 ["node", str(VALIDATE), str(SKILL / "schemas" / "recommendations.schema.json"),
-                 str(p)], capture_output=True, text=True, shell=False)
+                 str(p)], capture_output=True, text=True, encoding='utf-8', errors='replace', shell=False)
             record("disc.v11_recommendations_schema_valid",
                    proc.returncode == 0, (proc.stdout + proc.stderr)[-300:])
     else:

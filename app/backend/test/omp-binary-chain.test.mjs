@@ -10,7 +10,7 @@
 // exactly what the spawn path will execute.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'os';
 import { join, dirname } from 'path';
@@ -28,7 +28,7 @@ process.env[commandEnvKey('omp')] = shim;
 process.env.FAKE_TRACE = traceFile;
 
 const { resolveCliBinary, invalidateBinaryCache } = await import('../src/engine/cli-common.mjs');
-const { resolveOmpBinary, probeOmpEngine, startDiagnosis } = await import('../src/engine/omp-client.mjs');
+const { resolveOmpBinary, probeOmpEngine, startDiagnosis, runSessionDir } = await import('../src/engine/omp-client.mjs');
 const { PROJECT_ROOT } = await import('../../../config/loader.mjs');
 
 const sessionDir = join(PROJECT_ROOT, 'workspace', '.omp-sessions', `omp_binary_chain_${process.pid}`);
@@ -223,7 +223,15 @@ for (const [badState, reason] of [['model', 'omp_knowledge_model_mismatch'], ['e
     assert.equal(result.stop_reason, reason);
     const [spawn, state, ...rest] = records();
     assert.equal(state.type, 'get_state');
-    assert.deepEqual(rest, []);
+    if (badState === 'tools') {
+      // rpc-ui loads MCP servers asynchronously: get_state is polled for a
+      // bounded window before declaring the tool surface unavailable. No
+      // prompt may be sent while polling.
+      assert.ok(rest.every((r) => r.type === 'get_state'), 'only get_state polls before failing');
+      assert.equal(rest.some((r) => r.type === 'prompt'), false, 'prompt never sent');
+    } else {
+      assert.deepEqual(rest, []);
+    }
     await assertAttemptRemoved(spawn.root);
   });
 }
@@ -242,9 +250,24 @@ test('OMP leaves the old mode untouched when transport is absent', async (t) => 
   assert.ok(!built.prompt.includes('memory_search'));
 });
 
-test('OMP rejects invalid knowledge transports or replay instead of spawning', (t) => {
-  const { run } = useKnowledgeFixture(t);
+test('OMP rejects invalid knowledge transports; a session resume is spawned, not refused', async (t) => {
+  const { run, records } = useKnowledgeFixture(t);
   assert.throws(() => startDiagnosis({ ...run, knowledgeTransport: { ...knowledgeTransport, url: 'https://example.invalid/mcp' } }), /loopback/);
   assert.throws(() => startDiagnosis({ ...run, knowledgeTransport: { ...knowledgeTransport, token: 'bad\r\nsecret' } }), /transport/);
-  assert.throws(() => startDiagnosis({ ...run, knowledgeTransport, sessionId: 'omp:run:previous' }), /resume/);
+  // Resume used to be refused here (2026-12-18). Every resumed turn re-runs the
+  // knowledge preflight (knowledge-retrieval.test.mjs), so the client now
+  // resumes this run's session file on the same transport and re-emits the
+  // memory tool directive instead of rebuilding the diagnostic prompt.
+  const sessionFile = join(runSessionDir(run.runId), '2026-01-01T00-00-00-000Z_synthetic.jsonl');
+  writeFileSync(sessionFile, '');
+  const built = startDiagnosis({ ...run, knowledgeTransport, sessionId: 'omp:run:previous', followUpMessage: '继续' });
+  const events = await drain(built.query);
+  assert.equal(findResult(events).subtype, 'success');
+  assert.equal(built.isResume, true);
+  assert.ok(built.prompt.includes(memoryToolNames[0]), 'the resumed spawn still carries the memory tools');
+  assert.ok(!built.prompt.includes(run.userQuestion), 'a resume never re-injects the diagnostic prompt');
+  const [spawn, , prompt] = records();
+  assert.ok(spawn.args.includes(`--resume=${sessionFile}`), "resume targets this run's session file explicitly");
+  assert.equal(prompt.message, built.prompt);
+  await assertAttemptRemoved(spawn.root);
 });

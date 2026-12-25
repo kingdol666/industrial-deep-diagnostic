@@ -40,7 +40,7 @@ before(async () => {
   server = spawn(process.execPath, ['src/index.mjs'], {
     cwd: backend,
     env: { ...process.env, PORT: String(port), SERVER_PORT: String(port), DATABASE_PATH: dbPath, DATA_DIR: dir,
-      AUTH_ENABLED: '1', AUTH_JWT_SECRET: 'isolated-hitl-test-signing-key-0123456789' },
+      AUTH_ENABLED: '1', AUTH_JWT_SECRET: 'isolated-hitl-test-signing-key-0123456789', RAG_AUTOSTART: '0' },
     windowsHide: true,
   });
   server.stdout.on('data', (buf) => { logs += buf; });

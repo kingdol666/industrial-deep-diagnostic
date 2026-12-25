@@ -19,6 +19,7 @@ import {
 } from './claude-client.mjs';
 import { existsSync } from 'fs';
 import { join } from 'path';
+import { normalizeQuestionResponse } from './hil-protocol.mjs';
 
 // ── Pure event mapper (exported for tests) ──
 // ctx: { text(partId, textDelta), flushText(partId), toolUse, toolResult,
@@ -55,10 +56,14 @@ export function mapOpenCodeEvent(evt, ctx) {
     }
     return;
   }
-  if (type === 'permission.asked' || type === 'question.asked') {
+  if (type === 'permission.asked') {
     // Handled at the transport layer (needs the session id to respond);
     // surfaced to the stream for observability.
     ctx.permissionAsked?.(props);
+    return;
+  }
+  if (type === 'question.asked') {
+    ctx.questionAsked?.(props);
     return;
   }
   if (type === 'session.idle' || type === 'session.completed') {
@@ -281,16 +286,92 @@ async function startOpenCodeRun({ turnKey, prompt, emit, result, state, knowledg
       }),
       permissionAsked: async (props) => {
         const autoApprove = engCfg.auto_approve !== false;
-        logger.info(`[opencode] permission.asked → ${autoApprove ? 'once (auto_approve)' : 'reject (fail-closed)'}`, { context: 'OpenCode', turnKey });
-        emit({ type: 'system', subtype: 'permission_request', data: { engine: 'opencode', autoApprove } });
         const permId = props.id || props.permissionID;
         const sid = props.sessionID || sessionId;
+        let response = autoApprove ? 'once' : 'reject';
+        if (!autoApprove && hil && typeof hil.request === 'function') {
+          emit({ type: 'system', subtype: 'permission_request', data: { engine: 'opencode', method: 'permission.asked', autoApprove: false, hil: true } });
+          timeoutGuard.pause?.();
+          let settled;
+          try {
+            settled = await hil.request({
+              harness: 'opencode',
+              nativeMethod: 'permission.asked',
+              nativeId: permId || null,
+              kind: 'approval',
+              payload: {
+                title: String(props.title || props.permission || 'OpenCode permission request'),
+                message: String(props.description || props.message || ''),
+                toolName: String(props.tool || props.permission || 'tool'),
+                approval: true,
+                input: props ?? {},
+                nativeMethod: 'permission.asked',
+              },
+            });
+          } finally {
+            timeoutGuard.resume?.();
+          }
+          const approved = settled?.status === 'answered' && settled.response?.approved !== false && !settled.response?.cancelled;
+          response = approved ? 'once' : 'reject';
+        } else {
+          logger.info(`[opencode] permission.asked → ${autoApprove ? 'once (auto_approve)' : 'reject (fail-closed)'}`, { context: 'OpenCode', turnKey });
+          emit({ type: 'system', subtype: 'permission_request', data: { engine: 'opencode', autoApprove } });
+        }
         if (permId) {
           fetch(`${baseUrl}/session/${sid}/permissions/${permId}`, {
             method: 'POST',
             headers: { ...headers, 'content-type': 'application/json' },
-            body: JSON.stringify({ response: autoApprove ? 'once' : 'reject' }),
+            body: JSON.stringify({ response }),
           }).catch(() => {});
+        }
+      },
+      questionAsked: async (props) => {
+        const reqId = props?.id;
+        if (!reqId) return;
+        if (!hil || typeof hil.request !== 'function') {
+          await fetch(`${baseUrl}/question/${reqId}/reject`, { method: 'POST', headers }).catch(() => {});
+          return;
+        }
+        const questions = (Array.isArray(props.questions) ? props.questions : []).map((q, i) => ({
+          id: `q${i + 1}`,
+          question: String(q.question || ''),
+          header: String(q.header || ''),
+          options: (Array.isArray(q.options) ? q.options : []).map((o) => ({
+            label: String(o?.label || ''),
+            description: String(o?.description || ''),
+            preview: String(o?.preview || ''),
+          })),
+          multiSelect: q?.multiple === true || q?.multiSelect === true,
+        }));
+        emit({ type: 'system', subtype: 'question_request', data: { engine: 'opencode', requestId: reqId } });
+        timeoutGuard.pause?.();
+        let settled;
+        try {
+          settled = await hil.request({
+            harness: 'opencode',
+            nativeMethod: 'question.asked',
+            nativeId: reqId,
+            toolUseId: props?.tool?.callID || null,
+            kind: 'question',
+            payload: { title: '', questions, nativeMethod: 'question.asked' },
+          });
+        } finally {
+          timeoutGuard.resume?.();
+        }
+        if (settled?.status === 'answered') {
+          const normalized = normalizeQuestionResponse(questions, settled.response || {});
+          const answers = normalized.list.map((a) => {
+            const arr = [...a.selectedOptions];
+            if (a.customInput) arr.push(a.customInput);
+            return arr;
+          });
+          await fetch(`${baseUrl}/question/${reqId}/reply`, {
+            method: 'POST',
+            headers: { ...headers, 'content-type': 'application/json' },
+            body: JSON.stringify({ answers }),
+          }).catch(() => {});
+        } else {
+          await fetch(`${baseUrl}/question/${reqId}/reject`, { method: 'POST', headers }).catch(() => {});
         }
       },
       result: (subtype, reason) => {
@@ -400,7 +481,7 @@ async function startOpenCodeRun({ turnKey, prompt, emit, result, state, knowledg
   }
 }
 
-function createOpenCodeQuery({ turnKey, prompt, timeoutMinutes = 0, knowledgeTransport }) {
+function createOpenCodeQuery({ turnKey, prompt, timeoutMinutes = 0, knowledgeTransport, hil = null }) {
   const queue = [];
   let wake = null;
   let closed = false;
@@ -527,14 +608,14 @@ export function startDiagnosis({
   reportLanguage, followUpMessage, sessionId = null,
   ontology = null, enhancement = null,
   analysisIntent = 'deep-diagnosis', preprocessingMode = null,
-  lineMemory = null, knowledgeTransport = null,
+  lineMemory = null, knowledgeTransport = null, hil = null,
 }) {
   void maxTurns; void sessionId;
   const built = buildOpenCodePrompt({
     analysisTarget, userQuestion, sceneName, reportLanguage, followUpMessage, ontology, enhancement, lineMemory,
     analysisIntent, preprocessingMode, knowledgeTransport,
   });
-  const query = createOpenCodeQuery({ turnKey: runId, prompt: built.prompt, timeoutMinutes, knowledgeTransport });
+  const query = createOpenCodeQuery({ turnKey: runId, prompt: built.prompt, timeoutMinutes, knowledgeTransport, hil });
   activeQueries.set(runId, query);
   return { query, dataPaths: built.dataPaths, prompt: built.prompt, getSessionId: () => query.sessionId, runId, isResume: false };
 }
@@ -548,8 +629,8 @@ export function startSessionChat({ runId, sessionId, message }) {
 
 // Raw-prompt conversational turn (standalone chat) — one prompt_async flight
 // against the resident opencode server, no industrial prompt wrapper.
-export function startChatTurn({ runId, prompt }) {
-  const query = createOpenCodeQuery({ turnKey: runId, prompt: String(prompt || '').trim() });
+export function startChatTurn({ runId, prompt, hil = null }) {
+  const query = createOpenCodeQuery({ turnKey: runId, prompt: String(prompt || '').trim(), hil });
   activeQueries.set(runId, query);
   return { query, runId, getSessionId: () => query.sessionId };
 }

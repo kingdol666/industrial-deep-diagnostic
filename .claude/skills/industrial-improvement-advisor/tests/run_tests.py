@@ -62,7 +62,7 @@ def node_gate(advisory_path, out_dir):
     gate = SKILL_DIR / "scripts" / "quality_gate.mjs"
     proc = subprocess.run([shutil.which("node") or "node", str(gate),
                            str(advisory_path), str(out_dir)],
-                          capture_output=True, text=True, timeout=120)
+                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
@@ -107,7 +107,7 @@ def main(argv):
         schema = SKILL_DIR / "schemas" / "advisory_actions.schema.json"
         proc = subprocess.run([shutil.which("node") or "node", str(validator), str(schema),
                                str(explicit / "advisory" / "advisory_actions.json")],
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
         check("T2 advisory_actions schema validates", proc.returncode == 0,
               (proc.stdout or proc.stderr)[:300])
 

@@ -38,17 +38,17 @@ onMounted(async () => {
 <style scoped>
 .watch-strip {
   display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;
-  padding: 0.45rem 0.7rem; border-bottom: 1px solid var(--border, #e5e7eb);
-  font-size: 0.78rem; background: var(--surface-2, #f8fafc);
+  padding: 0.45rem 0.7rem; border-bottom: 1px solid var(--border);
+  font-size: 0.78rem; background: var(--surface);
 }
 .chip {
   display: inline-flex; gap: 0.35rem; align-items: center; font: inherit; cursor: pointer;
-  padding: 0.15rem 0.55rem; border-radius: 999px; border: 1px solid var(--border, #d1d5db);
-  background: #fff;
+  padding: 0.15rem 0.55rem; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface2); color: var(--text);
 }
-.chip small { color: var(--muted, #6b7280); }
-.chip .dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
-.chip.armed .dot { background: #16a34a; }
-.chip.paused .dot { background: #d97706; }
-.chip.off .dot { background: #9ca3af; }
+.chip small { color: var(--text3); }
+.chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text3); }
+.chip.armed .dot { background: var(--green); }
+.chip.paused .dot { background: var(--accent); }
+.chip.off .dot { background: var(--text3); }
 </style>

@@ -34,10 +34,10 @@ const run = (overrides = {}) => ({
   ...overrides,
 });
 
-test('validateToolTransport only accepts loopback HTTP brokers and no resume', () => {
+test('validateToolTransport only accepts loopback HTTP brokers (resume supported)', () => {
   const good = { servers: [{ name: 'idd_ontology', url: 'http://127.0.0.1:45678/mcp', token: 'abc_DEF-123' }] };
   assert.doesNotThrow(() => validateToolTransport(good, false));
-  assert.throws(() => validateToolTransport(good, true), /resume/);
+  assert.doesNotThrow(() => validateToolTransport(good, true));
   assert.throws(() => validateToolTransport({ servers: [] }, false), /1\.\.8 servers/);
   assert.throws(() => validateToolTransport({ servers: [{ ...good.servers[0], name: 'other' }] }, false), /server name/);
   assert.throws(() => validateToolTransport({ servers: [{ ...good.servers[0], url: 'http://example.com/mcp' }] }, false), /loopback/);

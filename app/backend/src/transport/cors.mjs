@@ -18,10 +18,23 @@ export function resolveAllowedOrigins({ env = process.env, config } = {}) {
     return raw.split(',').map((s) => s.trim()).filter(Boolean);
   }
   const configured = config?.server?.cors_origins;
-  if (!Array.isArray(configured)) return [];
-  return configured
-    .filter((origin) => typeof origin === 'string' && origin.trim())
-    .map((origin) => origin.trim());
+  const origins = Array.isArray(configured)
+    ? configured
+      .filter((origin) => typeof origin === 'string' && origin.trim())
+      .map((origin) => origin.trim())
+    : [];
+  // The configured frontend port is this application's own origin. Include its
+  // loopback forms automatically so running the UI on a non-default port does
+  // not require a hand-maintained CORS_ORIGINS env (CSRF trusted-origin check
+  // shares this list).
+  const port = Number(config?.frontend?.port);
+  if (Number.isInteger(port) && port > 0 && port <= 65535) {
+    for (const host of ['localhost', '127.0.0.1']) {
+      const origin = `http://${host}:${port}`;
+      if (!origins.includes(origin)) origins.push(origin);
+    }
+  }
+  return origins;
 }
 
 /** Options object for the `cors` package. */

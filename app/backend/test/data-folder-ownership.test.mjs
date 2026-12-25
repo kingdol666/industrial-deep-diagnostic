@@ -13,7 +13,7 @@ const workDir = mkdtempSync(join(tmpdir(), 'idd-data-folder-ownership-'));
 const dataRel = `data/data-folder-ownership-${process.pid}-${Date.now()}`;
 const dataDir = join(repoRoot, dataRel);
 const dbPath = join(workDir, 'ownership.db');
-const port = 3995;
+const port = Number(process.env.IDD_TEST_PORT || 3995);
 const baseUrl = `http://127.0.0.1:${port}`;
 const password = 'Secret12345';
 const tokens = {};
@@ -188,7 +188,9 @@ describe('authenticated data-folder ownership', () => {
     try {
       symlinkSync(outsideDir, join(dataDir, aliceFolder, 'df_external_alias'), 'dir');
     } catch (err) {
-      if (['EPERM', 'EACCES', 'ENOTSUP'].includes(err.code)) return t.skip(`directory symlinks unavailable: ${err.code}`);
+      // Windows without Developer Mode / on some volumes reports ENOENT for a
+      // directory symlink it cannot create — same "symlinks unavailable" case.
+      if (['EPERM', 'EACCES', 'ENOTSUP', 'ENOENT'].includes(err.code)) return t.skip(`directory symlinks unavailable: ${err.code}`);
       throw err;
     }
 

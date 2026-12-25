@@ -18,6 +18,7 @@ import memoryProposalRoutes from './routes/memory-proposal.routes.mjs';
 import knowledgePublicationRoutes from './routes/knowledge-publication.routes.mjs';
 import knowledgeRoutes from './routes/knowledge.routes.mjs';
 import productionLineRoutes from './routes/production-line.routes.mjs';
+import lineApiToolRoutes from './routes/line-api-tool.routes.mjs';
 import scheduleRoutes from './routes/schedule.routes.mjs';
 import watchRoutes from './routes/watch.routes.mjs';
 import { startNotifier, stopNotifier } from './services/notify.service.mjs';
@@ -64,11 +65,17 @@ async function initialize() {
     logger.info(`Pending runs marked stopped: ${stopped.stopped.join(', ')}`, { context: 'Init' });
   }
 
-  // Mark stale runs as interrupted
+  // Mark stale runs as interrupted and reconcile any schedule run rows they own
   const staleRuns = stmts.getActiveRuns.all();
   if (staleRuns.length > 0) {
+    let reconcileOutcome = null;
+    try { ({ reconcileRunOutcome: reconcileOutcome } = await import('./services/schedule.service.mjs')); } catch { /* optional */ }
     for (const run of staleRuns) {
-      stmts.failRun.run({ runId: run.run_id, error: 'Server restarted — diagnosis interrupted' });
+      const interrupted = 'Server restarted — diagnosis interrupted';
+      stmts.failRun.run({ runId: run.run_id, error: interrupted });
+      if (reconcileOutcome) {
+        try { reconcileOutcome(run.run_id, { status: 'failed', error: interrupted }); } catch { /* best effort */ }
+      }
       logger.info(`Marked stale run as interrupted: ${run.run_id}`, { context: 'Init', runId: run.run_id });
     }
   }
@@ -86,6 +93,11 @@ async function initialize() {
   // workspaces / orphan directories. Never touches live runs.
   const { applyRetentionPolicies } = await import('./services/retention.service.mjs');
   applyRetentionPolicies();
+
+  // Line-API data cache (line-api plan PR2): a startup sweep plus a periodic
+  // sweep of stale pulled datasets. Inputs of live runs are never touched.
+  const { startLineApiCacheSweeper } = await import('./services/line-api-tool.service.mjs');
+  startLineApiCacheSweeper();
 
   // Results library backfill (2026-10-25): materialize analysis_results rows
   // for completed runs that predate the library. Insert-only and idempotent —
@@ -191,6 +203,14 @@ app.get('/api/health', async (req, res) => {
     checks.checks.scheduler = schedulerHealth();
   } catch (err) {
     checks.checks.scheduler = { status: 'unknown', detail: err.message };
+  }
+
+  // Line-API tools (informational): registry size, 24h call health, cache policy.
+  try {
+    const { lineApiHealth } = await import('./services/line-api-tool.service.mjs');
+    checks.checks.lineApi = lineApiHealth();
+  } catch (err) {
+    checks.checks.lineApi = { status: 'unknown', detail: err.message };
   }
 
   const httpCode = checks.status === 'ok' ? 200 : 503;
@@ -426,6 +446,7 @@ app.use('/api/memory-proposals', memoryProposalRoutes);
 app.use('/api', knowledgePublicationRoutes);
 app.use('/api', watchRoutes);
 app.use('/api/lines', productionLineRoutes);
+app.use('/api/lines', lineApiToolRoutes);
 app.use('/api', knowledgePromoteRoutes);
 app.use('/api', reviewQueueRoutes);
 app.use('/api/schedules', scheduleRoutes);

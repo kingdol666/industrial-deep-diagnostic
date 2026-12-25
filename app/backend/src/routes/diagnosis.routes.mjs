@@ -9,12 +9,16 @@ import { Router } from 'express';
 import {
   validateDataPath, createDiagnosisRun, listRuns, getRunStatus,
   stopDiagnosis, sendChatMessage, continueDiagnosis, answerQuestion,
+  submitRunHil, getRunPendingHil,
   triggerDiagnosis, startStream, subscribeSSE,
   getSessionContent, getRunRealtimeSnapshot, triggerEnhancement,
   assertRunHarnessUsable, getDiagTaskView,
 } from '../services/diagnosis.service.mjs';
 import { sessionMap } from '../services/session-integrity.service.mjs';
 import { getRunReviewContext } from '../services/line-memory.service.mjs';
+import { prepullForRun, prepullManyForRun, runSourceSpecsFromBody, lineDefaultSourceIds } from '../services/data-source.service.mjs';
+import { attachRun } from '../services/line-api-registry.mjs';
+import { isLineApiError } from '../services/line-api/errors.mjs';
 import { stmts } from '../db/database.mjs';
 import { userRateLimit } from '../services/tenancy.mjs';
 import { config } from '../../../../config/loader.mjs';
@@ -62,31 +66,149 @@ router.get('/review-context/:runId', (req, res) => {
   }
 });
 
+/**
+ * Resolve a start request's data input. An online source (`sourceId`) is
+ * pulled first — a named source, never a URL — through the same engine the
+ * external /v1/analyze uses; the run then starts on what landed.
+ */
+async function resolveRunInput(req) {
+  const body = req.body || {};
+  const { dataPath, folderPath, dataPaths } = body;
+  let specs = runSourceSpecsFromBody(body);
+  const hasExplicitData = Boolean(dataPath || folderPath || (Array.isArray(dataPaths) && dataPaths.length > 0));
+  let implicitDefault = false;
+  // No explicit data/source in the request: the line's bound default API tools
+  // are the input. Callers still control per-task toggles by passing an explicit
+  // sourceId/sourceIds/sources subset; local data always wins.
+  if (specs.length === 0 && !hasExplicitData && body.lineId) {
+    const defaults = lineDefaultSourceIds({ user: req.user, lineId: body.lineId });
+    if (defaults.length > 0) {
+      specs = defaults.map((sourceId) => ({
+        sourceId,
+        params: body.sourceParams,
+        range: body.sourceRange,
+        filename: body.sourceFilename,
+      }));
+      implicitDefault = true;
+    }
+  }
+  const defaultSourceIds = implicitDefault ? specs.map((spec) => spec.sourceId) : [];
+  if (specs.length === 0) {
+    return { dataPath, folderPath, dataPaths, pulled: null, pulls: [], multiSource: false, implicitDefault: false, defaultSourceIds };
+  }
+  if (specs.length === 1) {
+    const spec = specs[0];
+    const pre = await prepullForRun({
+      user: req.user, sourceId: spec.sourceId, params: spec.params, range: spec.range,
+      ...(spec.filename ? { filename: spec.filename } : {}),
+    });
+    return {
+      pulled: pre.pulled, pulls: [pre.pulled], multiSource: false, implicitDefault, defaultSourceIds,
+      dataPaths: undefined,
+      dataPath: pre.dataPath ?? undefined,
+      // A landed dataset is a folder: the CSV travels with its report_context.
+      folderPath: pre.dataPath ? undefined : (pre.folderPath ?? folderPath),
+    };
+  }
+  const pre = await prepullManyForRun({ user: req.user, sources: specs, lineId: body.lineId ?? null });
+  return {
+    pulled: null, pulls: pre.pulls, multiSource: true, implicitDefault, defaultSourceIds,
+    dataPaths: undefined, dataPath: undefined, folderPath: pre.folderPath,
+  };
+}
+
+/** Marks responses whose input was resolved from the line's bound default APIs. */
+function sourceDefaultFields(implicitDefault, defaultSourceIds) {
+  if (!implicitDefault) return {};
+  return { source_default: true, source_default_ids: defaultSourceIds || [] };
+}
+
+/** Backfill the created run id onto every pre-pull audit row. */
+function linkPullAudit(pulls, runId) {
+  for (const pull of pulls || []) {
+    if (pull?.call_id) {
+      try { attachRun(pull.call_id, runId); } catch { /* audit backfill is best effort */ }
+    }
+  }
+}
+
+function sourcePullFields(pulls) {
+  if (!pulls?.length) return {};
+  return {
+    source_pull: pullSummary(pulls[0]),
+    ...(pulls.length > 1 ? { source_pulls: pulls.map(pullSummary) } : {}),
+  };
+}
+
+async function validateRunInput({ dataPath, folderPath, dataPaths }) {
+  if (dataPaths && Array.isArray(dataPaths) && dataPaths.length > 0) {
+    for (const dp of dataPaths) {
+      await validateDataPath(dp);
+    }
+  } else if (folderPath) {
+    await validateDataPath(folderPath);
+  } else if (dataPath) {
+    await validateDataPath(dataPath);
+  }
+}
+
+/** A refused pull is a typed engine failure: safe message + how to correct it. */
+function sendStartError(res, err, fallbackCode) {
+  if (isLineApiError(err)) {
+    return res.status(err.status).json({
+      success: false, code: err.code, error: err.message, retryable: err.retryable, hint: err.hint,
+      ...(err.details ? { details: err.details } : {}),
+    });
+  }
+  return sendError(res, err, { fallbackCode });
+}
+
+/** What the caller needs to know about a pre-pull (never the request that made it). */
+function pullSummary(pulled) {
+  return {
+    tool_id: pulled.tool_id ?? pulled.source_id ?? null,
+    data_path: pulled.data_path ?? null,
+    folder: pulled.folder ?? null,
+    format: pulled.format ?? 'csv',
+    rows: pulled.rows ?? pulled.validation?.rows ?? null,
+    bytes: pulled.bytes ?? null,
+    time_range: pulled.time_range ?? null,
+    warnings: pulled.warnings ?? [],
+  };
+}
+
 // Start a new diagnosis
 router.post('/start', startRateLimit, async (req, res) => {
   try {
-    const { dataPath, folderPath, dataPaths, sceneName, harness } = req.body;
-
     // 执行前强校验 — unknown → 400 / not installed → 409, before any run state exists
-    await assertRunHarnessUsable(harness);
+    await assertRunHarnessUsable(req.body?.harness);
 
-    // Validate all data paths before creating the run
-    if (dataPaths && Array.isArray(dataPaths) && dataPaths.length > 0) {
-      for (const dp of dataPaths) {
-        await validateDataPath(dp);
-      }
-    } else if (folderPath) {
-      await validateDataPath(folderPath);
-    } else if (dataPath) {
-      await validateDataPath(dataPath);
-    }
+    const { dataPath, folderPath, dataPaths, pulled, pulls, multiSource, implicitDefault, defaultSourceIds } = await resolveRunInput(req);
+    await validateRunInput({ dataPath, folderPath, dataPaths });
 
     // Both ownership columns: user_id drives the run-management filters
     // (listRunsForUser/requireRun), owner_user_id drives tenancy (canView).
-    const result = createDiagnosisRun({ ...req.body, executeImmediately: false, userId: req.user?.id ?? null, ownerUserId: req.user });
-    res.json({ success: true, data: result });
+    const { sourceId, sourceIds, sources, sourceParams, sourceRange, sourceFilename, ...runParams } = req.body || {};
+    // Multi-source stability analysis defaults to the gated time-axis merge so
+    // extra sources are not silently ignored by single-primary selection.
+    const preprocessingMode = runParams.preprocessingMode
+      ?? (multiSource && runParams.analysisIntent === 'stability-report' ? 'integrate_merge' : undefined);
+    const result = createDiagnosisRun({
+      ...runParams, ...(preprocessingMode ? { preprocessingMode } : {}),
+      dataPath, folderPath, dataPaths, executeImmediately: false,
+      userId: req.user?.id ?? null, ownerUserId: req.user,
+    });
+    linkPullAudit(pulls, result.runId);
+    res.json({
+      success: true,
+      data: {
+        ...result,
+        ...sourcePullFields(pulls),
+        ...sourceDefaultFields(implicitDefault, defaultSourceIds),
+      },
+    });
   } catch (err) {
-    sendError(res, err, { fallbackCode: 'DIAGNOSIS_START_FAILED' });
+    sendStartError(res, err, 'DIAGNOSIS_START_FAILED');
   }
 });
 
@@ -288,6 +410,25 @@ router.post('/answer/:runId', (req, res) => {
   res.json({ success: true, data: { runId, questionId, answered: true } });
 });
 
+// Unified native HIL response (OMP extension_ui_request ask/form/confirm/select/
+// input/editor, Claude AskUserQuestion / canUseTool approval, ACP/Codex/OpenCode
+// permission requests). Body: { hilId?, response: {...} } or the response fields
+// directly; { cancelled: true } cancels the pending native prompt.
+router.post('/hil/:runId', (req, res) => {
+  const { runId } = req.params;
+  const answered = submitRunHil(runId, req.body || {}, req.user);
+  if (!answered) {
+    return res.status(404).json({ success: false, code: 'HIL_NOT_FOUND', error: 'No pending HIL request for this run' });
+  }
+  res.json({ success: true, data: { runId, hilId: answered.hilId, status: answered.status, answered: true } });
+});
+
+router.get('/hil/:runId', (req, res) => {
+  const run = getRunStatus(req.params.runId, req.user);
+  if (!run) return res.status(404).json({ success: false, error: 'Run not found' });
+  res.json({ success: true, data: { runId: req.params.runId, pendingHil: getRunPendingHil(req.params.runId, req.user) } });
+});
+
 // Get run status
 router.get('/status/:runId', (req, res) => {
   const run = getRunStatus(req.params.runId, req.user);
@@ -325,20 +466,22 @@ router.post('/enhance/:runId', async (req, res) => {
 // Start a diagnosis as a managed async task: acknowledge immediately.
 router.post('/tasks', startRateLimit, async (req, res) => {
   try {
-    const { dataPath, folderPath, dataPaths, harness } = req.body;
-    await assertRunHarnessUsable(harness);
-    if (dataPaths && Array.isArray(dataPaths) && dataPaths.length > 0) {
-      for (const dp of dataPaths) await validateDataPath(dp);
-    } else if (folderPath) {
-      await validateDataPath(folderPath);
-    } else if (dataPath) {
-      await validateDataPath(dataPath);
-    }
-    const created = createDiagnosisRun({ ...req.body, executeImmediately: true, userId: req.user?.id ?? null, ownerUserId: req.user });
+    await assertRunHarnessUsable(req.body?.harness);
+    const { dataPath, folderPath, dataPaths, pulled, pulls, multiSource, implicitDefault, defaultSourceIds } = await resolveRunInput(req);
+    await validateRunInput({ dataPath, folderPath, dataPaths });
+    const { sourceId, sourceIds, sources, sourceParams, sourceRange, sourceFilename, ...runParams } = req.body || {};
+    const preprocessingMode = runParams.preprocessingMode
+      ?? (multiSource && runParams.analysisIntent === 'stability-report' ? 'integrate_merge' : undefined);
+    const created = createDiagnosisRun({
+      ...runParams, ...(preprocessingMode ? { preprocessingMode } : {}),
+      dataPath, folderPath, dataPaths, executeImmediately: true,
+      userId: req.user?.id ?? null, ownerUserId: req.user,
+    });
     const taskId = created.runId ?? created.id ?? '';
     if (!taskId) {
       return res.status(500).json({ success: false, code: 'TASK_CREATE_FAILED', error: 'createDiagnosisRun 未返回 runId' });
     }
+    linkPullAudit(pulls, taskId);
     // 如实回执：triggerDiagnosis 返回真实准入结果 —— 容量已满时 run 进入
     // 'queued'，ack 必须说 queued（旧实现硬编码 'running'，调用方会以为诊断
     // 已在执行）。拉起异常时同样以 run 行状态为准，不编造。
@@ -356,10 +499,12 @@ router.post('/tasks', startRateLimit, async (req, res) => {
         task_id: taskId,
         status: admission.status ?? 'running',
         poll: 'GET /api/diagnosis/tasks/' + taskId,
+        ...sourcePullFields(pulls),
+        ...sourceDefaultFields(implicitDefault, defaultSourceIds),
       },
     });
   } catch (err) {
-    sendError(res, err, { fallbackCode: 'DIAGNOSIS_TASK_FAILED' });
+    sendStartError(res, err, 'DIAGNOSIS_TASK_FAILED');
   }
 });
 

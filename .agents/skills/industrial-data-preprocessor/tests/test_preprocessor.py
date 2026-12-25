@@ -490,12 +490,12 @@ def test_cli_integrate_merge_mutex() -> None:
     script = str(_SCRIPTS / "data_preprocessor.py")
     both = subprocess.run([sys.executable, script, "--data-path", str(data), "--output", str(out),
                            "--integrate-merge", "--stability-single-primary"],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding='utf-8', errors='replace')
     check("t15-mutex-exit2", both.returncode == 2,
           f"rc={both.returncode} err={(both.stderr or '')[:200]}")
     check("t15-mutex-usage", "usage" in (both.stderr or "").lower(), str((both.stderr or "")[:200]))
     single = subprocess.run([sys.executable, script, "--data-path", str(data), "--output", str(d / "out2"),
-                             "--integrate-merge"], capture_output=True, text=True)
+                             "--integrate-merge"], capture_output=True, text=True, encoding='utf-8', errors='replace')
     check("t15-integrate-exit0", single.returncode == 0,
           f"rc={single.returncode} err={(single.stderr or '')[:200]}")
 
@@ -532,7 +532,7 @@ def test_integrate_merge_strict_exits() -> None:
     }).to_csv(data / "c_partner.csv", index=False)
     proc = subprocess.run([sys.executable, str(_SCRIPTS / "data_preprocessor.py"),
                            "--data-path", str(data), "--output", str(out), "--integrate-merge"],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding='utf-8', errors='replace')
     check("t16b-exit2", proc.returncode == 2,
           f"rc={proc.returncode} err={(proc.stderr or '')[:300]}")
     report = json.loads((out / "preprocessing_report.json").read_text(encoding="utf-8"))

@@ -181,7 +181,9 @@ Key constraints:
 - Overwrite skeleton_pre_vlm if present — final output MUST have analysis_provenance.source_agent = "vlm-visual-analyzer"
 - Output visual_analysis.json and image_captions.json to RUN_DIR/03_figures/
 - At least 2 key visual observations MUST contain non-empty ontology_context
-- Fallback: if VLM_ENABLED=false or API unavailable, write metadata-only skeleton with observation_mode: "metadata_fallback"
+- Fallback: if VLM_ENABLED=false or API unavailable, write metadata-only skeleton with observation_mode: "metadata_fallback". Provenance contract (enforced by the quality gate):
+  - VLM never dispatched → `vlm_dispatched: false`, `analysis_provenance.source_agent: "data-processor"`;
+  - VLM dispatched but failed (e.g. VISION_API_KEY missing) → `vlm_dispatched: true`, `vlm_failure_reason: "<why>"`, `analysis_provenance.source_agent: "vlm-visual-analyzer"` (never pretend the VLM did not run).
 `
 })
 ```

@@ -36,7 +36,7 @@
         </button>
       </div>
 
-      <nav class="app-nav" aria-label="Primary">
+      <nav class="app-nav" :aria-label="$t('sidebar.primaryNav')">
         <button
           v-for="tab in visibleTabs"
           :key="tab.key"
@@ -195,6 +195,10 @@
           <LineMemoryPanel @open-report="onOpenReport" @open-run="onOpenRun" />
         </div>
 
+        <div v-else-if="currentTab === 'lineapi'" class="app-view-frame">
+          <LineApiToolsPage />
+        </div>
+
         <div v-else-if="currentTab === 'history'" class="app-view-frame">
           <HistoryList
             @open-report="onOpenReport"
@@ -222,17 +226,14 @@
   </div>
 
   <!-- F1 兜底：子树（含异步加载的视图 chunk）渲染出错时，给出可操作的兜底，
-       绝不留白屏。文案刻意不走 i18n —— i18n 本身出错时它还要能显示。 -->
+       绝不留白屏。文案优先走 i18n；i18n 本身失效时由 main.js 的静态兜底接管。 -->
   <div v-if="fatalError" class="app-fatal" role="alert">
     <div class="app-fatal-card">
-      <div class="app-fatal-kicker">UI ERROR</div>
-      <p class="app-fatal-message">
-        界面渲染出错，受影响的部分已中止。<br>
-        Something went wrong while rendering the UI.
-      </p>
+      <div class="app-fatal-kicker">{{ $t('app.fatalKicker') }}</div>
+      <p class="app-fatal-message">{{ $t('app.fatalMessage') }}</p>
       <pre v-if="fatalError.detail" class="app-fatal-detail">{{ fatalError.detail }}</pre>
       <button class="app-fatal-reload" type="button" @click="reloadPage">
-        重新加载 · Reload
+        {{ $t('app.fatalReload') }}
       </button>
     </div>
   </div>
@@ -264,6 +265,7 @@ const ResultsLibrary = defineAsyncComponent(() => import('./components/results/R
 const ProductionLineView = defineAsyncComponent(() => import('./components/lines/ProductionLineView.vue'));
 const WatchPage = defineAsyncComponent(() => import('./components/watch/WatchPage.vue'));
 const LineMemoryPanel = defineAsyncComponent(() => import('./components/memory/LineMemoryPanel.vue'));
+const LineApiToolsPage = defineAsyncComponent(() => import('./components/lineapi/LineApiToolsPage.vue'));
 const SettingsView = defineAsyncComponent(() => import('./components/settings/SettingsView.vue'));
 
 const { t } = useI18n();
@@ -420,6 +422,7 @@ const tabs = computed(() => [
   { key: 'lines', label: t('tabs.lines.label'), icon: '▦', kicker: t('tabs.lines.kicker'), title: t('tabs.lines.title'), description: t('tabs.lines.description'), caption: t('tabs.lines.caption') },
   { key: 'watch', label: t('tabs.watch.label'), icon: '⏱', kicker: t('tabs.watch.kicker'), title: t('tabs.watch.title'), description: t('tabs.watch.description'), caption: t('tabs.watch.caption') },
   { key: 'memory', label: t('tabs.memory.label'), icon: '◈', kicker: t('tabs.memory.kicker'), title: t('tabs.memory.title'), description: t('tabs.memory.description'), caption: t('tabs.memory.caption') },
+  { key: 'lineapi', label: t('tabs.lineapi.label'), icon: '⛓', kicker: t('tabs.lineapi.kicker'), title: t('tabs.lineapi.title'), description: t('tabs.lineapi.description'), caption: t('tabs.lineapi.caption') },
   { key: 'ontology', label: t('tabs.ontology.label'), icon: '⬡', kicker: t('tabs.ontology.kicker'), title: t('tabs.ontology.title'), description: t('tabs.ontology.description'), caption: t('tabs.ontology.caption') },
   { key: 'history', label: t('tabs.history.label'), icon: '◌', kicker: t('tabs.history.kicker'), title: t('tabs.history.title'), description: t('tabs.history.description'), caption: t('tabs.history.caption') },
   { key: 'settings', label: t('tabs.settings.label'), icon: '⚙', kicker: t('tabs.settings.kicker'), title: t('tabs.settings.title'), description: t('tabs.settings.description'), caption: t('tabs.settings.caption') },

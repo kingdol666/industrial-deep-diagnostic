@@ -10,10 +10,11 @@
 //  - 投影在服务端完成：图/度量/差异都是纯函数 → 可在 node:test 里直接断言（E2E 可验证）。
 //  - 不猜测语义：无法解析的引用如实进入 `unresolved` / `issues`，不静默丢弃。
 
-import { readdirSync, readFileSync, existsSync, statSync } from 'fs';
+import { readdirSync, readFileSync, existsSync, statSync, writeFileSync, mkdirSync } from 'fs';
 import { createHash } from 'crypto';
 import { join, dirname, basename, resolve, relative, isAbsolute } from 'path';
 import { PROJECT_ROOT } from '../../../../config/loader.mjs';
+import { db } from '../db/database.mjs';
 import logger from '../utils/logger.mjs';
 import { resolveInside, isInside, PathViolationError } from '../utils/pathGuard.mjs';
 import {
@@ -24,6 +25,40 @@ import {
 } from '../../../../.claude/shared/scripts/ontology_store.mjs';
 
 const RUNS_DIR = join(PROJECT_ROOT, 'workspace', 'diagnostic-runs');
+
+// ────────────────────── Line visibility (HTTP read surface) ──────────────────
+// The agent tool (`idd_ontology`) already enforces sceneVisibleToLine per run
+// line, but the console/HTTP reads did not: any authenticated user could read
+// another line's owned ontology. Same rule as the tool: unowned (legacy)
+// scenes stay visible to everyone; owned scenes are visible only to members of
+// the owning line. Admins see everything. Legacy schemas without the ownership
+// or membership tables fail open (backward compatible, never 500).
+function ownershipRows() {
+  try { return db.prepare('SELECT scene_key, line_id FROM ontology_scene_lines').all(); } catch { return null; }
+}
+function memberLineIds(actorId) {
+  try {
+    return new Set(db.prepare('SELECT line_id FROM production_line_members WHERE user_id = ?').all(actorId).map((r) => r.line_id));
+  } catch { return null; }
+}
+
+/** Predicate `(sceneKey) => boolean` describing what `actor` may read over HTTP. */
+export function sceneVisibility(actor) {
+  // No identity (AUTH_ENABLED=0 dev mode) → the read surface stays as open as
+  // it was before tenancy existed; with auth on, req.user is always present.
+  if (!actor) return () => true;
+  if (actor.role === 'admin') return () => true;
+  const rows = ownershipRows();
+  if (!rows || rows.length === 0) return () => true;
+  const mine = memberLineIds(actor.id);
+  if (mine === null) return () => true;
+  const owners = new Map();
+  for (const r of rows) owners.set(r.scene_key, r.line_id);
+  return (sceneKey) => {
+    const owner = owners.get(String(sceneKey || ''));
+    return !owner || mine.has(owner);
+  };
+}
 
 // ────────────────────────── 错误 ──────────────────────────
 
@@ -130,12 +165,14 @@ function indexNeedsBackfill(idx) {
 }
 
 /** 列表：按 scene 聚合，含每版本条目 + 落盘健康状态。 */
-export function listAssets({ scene, quality, q } = {}) {
+export function listAssets({ scene, quality, q, actor } = {}) {
   const idx = backfillIndex();
   const scenes = new Map();
   const needle = q ? String(q).toLowerCase() : null;
+  const visible = actor ? sceneVisibility(actor) : null;
 
   for (const e of idx.entries) {
+    if (visible && !visible(e.scene_key)) continue;
     if (scene && e.scene_key !== scene) continue;
     if (quality && e.quality !== quality) continue;
     const abs = join(STORE_DIR, e.path);
@@ -1307,15 +1344,49 @@ export function saveAsset({
 
 // ────────────────────────── run 目录候选（Agent 构建的本体） ──────────────────────────
 
+// Persistent candidate index: the run-dir scan used to stat + read + sha256 +
+// parse + validate EVERY run dir on every call (2684 dirs ≈ 14.5 s, crossing
+// the 30 s e2e timeout under load). The index keeps the parsed projection per
+// run name and only re-parses entries whose (mtime, size) changed. It is a
+// pure cache of run-dir files — store status (`in_store`) is always recomputed
+// live from the store index, so adopting/cloning needs no invalidation here.
+const CANDIDATES_INDEX_PATH = join(PROJECT_ROOT, 'data', 'ontology_candidates_index.json');
+const CANDIDATES_INDEX_VERSION = 1;
+let candidatesIndex = null;
+
+function loadCandidatesIndex() {
+  if (candidatesIndex) return candidatesIndex;
+  try {
+    const j = JSON.parse(readFileSync(CANDIDATES_INDEX_PATH, 'utf-8'));
+    if (j && j.version === CANDIDATES_INDEX_VERSION && j.entries && typeof j.entries === 'object') {
+      candidatesIndex = j;
+      return candidatesIndex;
+    }
+  } catch { /* absent / unreadable → rebuild (fail-open, never blocks the API) */ }
+  candidatesIndex = { version: CANDIDATES_INDEX_VERSION, entries: {} };
+  return candidatesIndex;
+}
+
+function saveCandidatesIndex() {
+  try {
+    mkdirSync(dirname(CANDIDATES_INDEX_PATH), { recursive: true });
+    writeFileSync(CANDIDATES_INDEX_PATH, JSON.stringify(candidatesIndex, null, 2) + '\n');
+  } catch (e) {
+    logger.warn(`candidates index write failed: ${e.message}`, { context: 'Ontology' });
+  }
+}
+
 /**
  * 发现「已构建但未入库/已入库」的 run 目录本体。
  * 这是 Agent(skill) 产物进入前端的桥：context-builder 写 RUN_DIR/01_ontology/ontology.json，
  * 正常路径会 publish 入 store；publish 失败或历史遗留的 run 仍在此被看见并可一键采纳。
  */
-export function listCandidates({ limit = 200, includeInStore = true } = {}) {
+export function listCandidates({ limit = 200, includeInStore = true, actor = null } = {}) {
+  const startedAt = Date.now();
   if (!existsSync(RUNS_DIR)) {
     return { runs_dir: RUNS_DIR, candidates: [], total: 0 };
   }
+  const visible = actor ? sceneVisibility(actor) : null;
   let idx;
   try {
     idx = readIndex();
@@ -1331,43 +1402,94 @@ export function listCandidates({ limit = 200, includeInStore = true } = {}) {
     } catch { /* ignore */ }
   }
 
+  const index = loadCandidatesIndex();
+  const entries = index.entries;
+  let dirty = false;
+  let scanned = 0;
+  let cached = 0;
+  const scannedRuns = [];
+
   const dirs = readdirSync(RUNS_DIR, { withFileTypes: true })
     .filter((d) => d.isDirectory())
     .map((d) => d.name);
 
-  const candidates = [];
+  const present = new Set();
   for (const name of dirs) {
     const runDir = join(RUNS_DIR, name);
     const ontologyPath = join(runDir, '01_ontology', 'ontology.json');
     if (!existsSync(ontologyPath)) continue;
     const stat = statSync(ontologyPath);
+    const manifestPath = join(runDir, 'run_manifest.json');
+    let manifestKey = '';
+    try {
+      if (existsSync(manifestPath)) {
+        const ms = statSync(manifestPath);
+        manifestKey = `${ms.mtimeMs}:${ms.size}`;
+      }
+    } catch { /* manifest optional */ }
+    present.add(name);
+
+    const prev = entries[name];
+    if (prev && prev.ontology_mtime_ms === stat.mtimeMs && prev.ontology_size === stat.size
+        && prev.manifest_key === manifestKey) {
+      cached += 1;
+      continue;
+    }
+    scanned += 1;
+    scannedRuns.push(name);
     let ontology = null;
     let parseError = null;
     try { ontology = JSON.parse(readFileSync(ontologyPath, 'utf-8')); } catch (e) { parseError = e.message; }
-    const manifest = tryReadJson(join(runDir, 'run_manifest.json'));
-    const inStore = storeByHash.get(hashOf(ontologyPath));
+    const manifest = tryReadJson(manifestPath);
     // scene_key 必须是文件系统/URL 安全的 ASCII；本体内 scene.name 可能是中文描述，
     // 此时回退到 run 目录名（去时间戳前缀与 _rN 后缀），原始名保留在 scene_name。
     const fromRunName = name.replace(/^\d{10,}_/, '').replace(/_r\d+$/, '') || name;
-    const proposedScene = deriveSceneKey(ontology?.scene?.name) || deriveSceneKey(fromRunName) || 'scene';
-    const candidate = {
-      run_dir: runDir,
-      run_name: name,
-      run_id: manifest?.run_id || name,
-      display_name: manifest?.name || manifest?.scene_name || name,
-      ontology_path: ontologyPath,
-      bytes: stat.size,
-      mtime: stat.mtime.toISOString(),
+    entries[name] = {
+      ontology_mtime_ms: stat.mtimeMs,
+      ontology_size: stat.size,
+      manifest_key: manifestKey,
+      sha256: hashOf(ontologyPath),
       scene_name: ontology?.scene?.name || null,
-      proposed_scene: proposedScene,
-      scene_key_from_run: deriveSceneKey(fromRunName),
       process_type: ontology?.scene?.process_type || null,
+      proposed_scene: deriveSceneKey(ontology?.scene?.name) || deriveSceneKey(fromRunName) || 'scene',
+      scene_key_from_run: deriveSceneKey(fromRunName),
       parse_error: parseError,
       validation: parseError ? null : validateOntology(ontologyPath),
       summary: ontology ? summarizeOntology(ontology) : null,
-      in_store: inStore ? { scene_key: inStore.scene_key, version: inStore.version } : null,
-      adoptable: !inStore && !parseError,
+      run_id: manifest?.run_id || name,
+      display_name: manifest?.name || manifest?.scene_name || name,
     };
+    dirty = true;
+  }
+  // Prune run dirs that disappeared (or lost their ontology.json).
+  for (const name of Object.keys(entries)) {
+    if (!present.has(name)) { delete entries[name]; dirty = true; }
+  }
+  if (dirty) saveCandidatesIndex();
+
+  const candidates = [];
+  for (const name of present) {
+    const e = entries[name];
+    const inStore = storeByHash.get(e.sha256);
+    const candidate = {
+      run_dir: join(RUNS_DIR, name),
+      run_name: name,
+      run_id: e.run_id,
+      display_name: e.display_name,
+      ontology_path: join(RUNS_DIR, name, '01_ontology', 'ontology.json'),
+      bytes: e.ontology_size,
+      mtime: new Date(e.ontology_mtime_ms).toISOString(),
+      scene_name: e.scene_name,
+      proposed_scene: e.proposed_scene,
+      scene_key_from_run: e.scene_key_from_run,
+      process_type: e.process_type,
+      parse_error: e.parse_error,
+      validation: e.validation,
+      summary: e.summary,
+      in_store: inStore ? { scene_key: inStore.scene_key, version: inStore.version } : null,
+      adoptable: !inStore && !e.parse_error,
+    };
+    if (visible && (!visible(candidate.proposed_scene) || !visible(candidate.scene_key_from_run))) continue;
     if (!includeInStore && candidate.in_store) continue;
     candidates.push(candidate);
   }
@@ -1377,6 +1499,7 @@ export function listCandidates({ limit = 200, includeInStore = true } = {}) {
     total: candidates.length,
     adoptable: candidates.filter((c) => c.adoptable).length,
     candidates: candidates.slice(0, limit),
+    index: { cached, scanned, scanned_runs: scannedRuns, ms: Date.now() - startedAt },
   };
 }
 
@@ -1566,8 +1689,8 @@ export function cloneAsset({ sceneKey, version, targetScene, title, tags }) {
 }
 // ────────────────────────── 统计总览 ──────────────────────────
 
-export function storeOverview() {
-  const listing = listAssets();
+export function storeOverview({ actor } = {}) {
+  const listing = listAssets({ actor });
   const scenes = listing.assets;
   const totals = {
     scenes: listing.scene_count,

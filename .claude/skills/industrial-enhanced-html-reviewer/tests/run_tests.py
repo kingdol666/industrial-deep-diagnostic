@@ -37,7 +37,7 @@ def record(case, ok, detail=""):
 
 def run_gate(*args, **kw):
     return subprocess.run(["node", str(GATE), *args, "--python", sys.executable],
-                          capture_output=True, text=True, timeout=180, shell=False, **kw)
+                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180, shell=False, **kw)
 
 
 def make_run(name):
@@ -76,7 +76,7 @@ def knowledge_fixture() -> dict:
 def build(enh) -> subprocess.CompletedProcess:
     (enh / "enhanced_knowledge.json").write_text(json.dumps(knowledge_fixture(), ensure_ascii=False), encoding="utf-8")
     return subprocess.run([sys.executable, str(BUILDER), "--knowledge", str(enh / "enhanced_knowledge.json"),
-                           "--output", str(enh / "enhanced-analysis.html")], capture_output=True, text=True)
+                           "--output", str(enh / "enhanced-analysis.html")], capture_output=True, text=True, encoding='utf-8', errors='replace')
 
 
 # ── case 1: real builder artifacts → gate runs reviewer → verdict pass → exit 0 ──

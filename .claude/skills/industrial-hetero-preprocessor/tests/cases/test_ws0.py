@@ -29,7 +29,7 @@ from heterocore import time_ingest as ting  # noqa: E402
 
 def _run(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
     """Run a fixed argument-list command (never a shell string)."""
-    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True,
+    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, encoding='utf-8', errors='replace',
                           shell=False, cwd=cwd, timeout=180)
 
 

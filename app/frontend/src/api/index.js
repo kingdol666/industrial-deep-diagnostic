@@ -24,14 +24,17 @@ function handleUnauthorized() {
   window.dispatchEvent(new CustomEvent('auth:unauthorized'));
 }
 
-/** API 错误：携带服务端 code / status / details，供调用方做分支处理（如 409 版本冲突）。 */
+/** API 错误：携带服务端 code / status / details / hint，供调用方做分支处理（如 409 版本冲突）。 */
 export class ApiError extends Error {
-  constructor(message, { status, code, details } = {}) {
+  constructor(message, { status, code, details, hint, retryable } = {}) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.details = details;
+    // Typed service errors (line API): how serious, and how to correct it.
+    this.hint = hint;
+    this.retryable = retryable;
   }
 }
 
@@ -69,6 +72,7 @@ async function requestEnvelope(path, options = {}) {
   if (!data.success) {
     throw new ApiError(data.error || 'Request failed', {
       status: res.status, code: data.code, details: data.details,
+      hint: data.hint, retryable: data.retryable,
     });
   }
   return data;
@@ -168,6 +172,22 @@ export const api = {
   searchRunKnowledge: (id, query) => jsonRequest(`${runKnowledgePath(id)}/search`, 'POST', { query }),
   getRunKnowledgeItem: (id, refId) => request(`${runKnowledgePath(id)}/items/${encodeURIComponent(refId)}`),
   listRunRetrievals: (id) => request(`${runKnowledgePath(id)}/retrievals`),
+
+  // ── 产线 API 工具（注册 / 试调用 / 正式拉取 / 调用记录 / 数据缓存清理）──
+  // 工具 id 即数据源 id。写操作需要登录会话（API Token 只读可拉取）。
+  // 失败响应统一为 { success:false, code, error, retryable?, hint?, details? }。
+  listLineApiTools: (lineId) => request(`/lines/${encodeURIComponent(lineId)}/api-tools`),
+  getLineApiTool: (lineId, toolId) => request(`/lines/${encodeURIComponent(lineId)}/api-tools/${encodeURIComponent(toolId)}`),
+  createLineApiTool: (lineId, body) => jsonRequest(`/lines/${encodeURIComponent(lineId)}/api-tools`, 'POST', body),
+  updateLineApiTool: (lineId, toolId, patch) => jsonRequest(`/lines/${encodeURIComponent(lineId)}/api-tools/${encodeURIComponent(toolId)}`, 'PATCH', patch),
+  deleteLineApiTool: (lineId, toolId) => request(`/lines/${encodeURIComponent(lineId)}/api-tools/${encodeURIComponent(toolId)}`, { method: 'DELETE' }),
+  testLineApiTool: (lineId, toolId, body = {}) => jsonRequest(`/lines/${encodeURIComponent(lineId)}/api-tools/${encodeURIComponent(toolId)}/test`, 'POST', body),
+  pullLineApiTool: (lineId, toolId, body = {}) => jsonRequest(`/lines/${encodeURIComponent(lineId)}/api-tools/${encodeURIComponent(toolId)}/pull`, 'POST', body),
+  listLineApiCalls: (lineId, toolId, limit) => request(`/lines/${encodeURIComponent(lineId)}/api-tools/${encodeURIComponent(toolId)}/calls${buildQuery({ limit })}`),
+  getLineApiCache: (lineId) => request(`/lines/${encodeURIComponent(lineId)}/api-tools/cache`),
+  sweepLineApiCache: (lineId, body = {}) => jsonRequest(`/lines/${encodeURIComponent(lineId)}/api-tools/cache/sweep`, 'POST', body),
+  // Named data sources visible to the caller (console workbench "online data"): { sources }.
+  listDataSources: () => request('/external/v1/data/sources'),
 
   // Diagnosis
   startDiagnosis: (params) =>
@@ -302,6 +322,20 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ questionId, toolUseId, answers }),
     }),
+  // Unified native HIL (OMP extension_ui_request / Claude AskUserQuestion &
+  // permissions / ACP/Codex/OpenCode approvals) — run and standalone chat.
+  submitRunHil: (runId, hilId, response) =>
+    request(`/diagnosis/hil/${runId}`, {
+      method: 'POST',
+      body: JSON.stringify({ hilId, response }),
+    }),
+  getRunPendingHil: (runId) => request(`/diagnosis/hil/${runId}`),
+  submitChatHil: (chatId, hilId, response) =>
+    request(`/chat/hil/${chatId}`, {
+      method: 'POST',
+      body: JSON.stringify({ hilId, response }),
+    }),
+  getChatPendingHil: (chatId) => request(`/chat/hil/${chatId}`),
 
   // ── History（服务端过滤 + 软删/回收站 + 分类）──
   // Returns { runs, total, limit, offset }; `include_deleted=true` opens the

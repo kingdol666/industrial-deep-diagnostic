@@ -105,6 +105,19 @@ describe('CORS allowlist — buildCorsOptions', () => {
     assert.equal(await ask(options, 'http://localhost:5180'), false, 'env replaces the config list, not extends it');
   });
 
+  test('configured frontend port origins are included automatically (non-default Vite port)', async () => {
+    const origins = resolveAllowedOrigins({
+      env: {}, config: { server: { cors_origins: DEV_ORIGINS }, frontend: { port: 5181 } },
+    });
+    assert.ok(origins.includes('http://localhost:5181'));
+    assert.ok(origins.includes('http://127.0.0.1:5181'));
+    assert.ok(origins.includes('http://localhost:5180'), 'configured origins remain');
+    const options = buildCorsOptions({
+      env: {}, config: { server: { cors_origins: DEV_ORIGINS }, frontend: { port: 5181 } },
+    });
+    assert.equal(await ask(options, 'http://127.0.0.1:5181'), true);
+  });
+
   test('config/default.yaml ships the Vite dev origins', async () => {
     const { config } = await import('../../../config/loader.mjs');
     assert.deepEqual(config.server.cors_origins, DEV_ORIGINS);

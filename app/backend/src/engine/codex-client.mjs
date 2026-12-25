@@ -93,7 +93,7 @@ function knowledgeMcpOverride(url, token) {
 }
 
 // ── Query wrapper ──
-function createCodexQuery({ turnKey, prompt, model = null, approvalPolicy = null, timeoutMinutes = 0, knowledgeTransport = null }) {
+function createCodexQuery({ turnKey, prompt, model = null, approvalPolicy = null, timeoutMinutes = 0, knowledgeTransport = null, hil = null }) {
   const engCfg = config.harness?.engines?.codex || {};
   let args = engCfg.server_args || ['app-server'];
   let env;
@@ -162,9 +162,35 @@ function createCodexQuery({ turnKey, prompt, model = null, approvalPolicy = null
   const rpc = createStdioJsonRpc(proc, {
     label: 'codex:app-server',
     requestTimeoutMs: 30000,
-    onRequest: async (method) => {
+    onRequest: async (method, params) => {
       if (/approval/i.test(method)) {
         const autoApprove = engCfg.auto_approve !== false;
+        if (!autoApprove && hil && typeof hil.request === 'function') {
+          emit({ type: 'system', subtype: 'permission_request', data: { engine: 'codex', method, autoApprove: false, hil: true } });
+          timeoutGuard.pause?.();
+          let settled;
+          try {
+            settled = await hil.request({
+              harness: 'codex',
+              nativeMethod: method,
+              nativeId: params?.requestId || params?.id || params?.itemId || null,
+              toolUseId: params?.toolCallId || params?.itemId || null,
+              kind: 'approval',
+              payload: {
+                title: String(params?.item?.command || params?.command || params?.title || `Codex approval: ${method}`),
+                message: String(params?.reason || params?.message || ''),
+                toolName: String(params?.toolName || params?.item?.type || method),
+                approval: true,
+                input: params ?? {},
+                nativeMethod: method,
+              },
+            });
+          } finally {
+            timeoutGuard.resume?.();
+          }
+          const approved = settled?.status === 'answered' && settled.response?.approved !== false && !settled.response?.cancelled;
+          return { decision: approved ? 'accept' : 'decline' };
+        }
         logger.info(`[codex] ${method} → ${autoApprove ? 'accept (auto_approve)' : 'decline (fail-closed)'}`, { context: 'Codex', turnKey });
         emit({ type: 'system', subtype: 'permission_request', data: { engine: 'codex', method, autoApprove } });
         return { decision: autoApprove ? 'accept' : 'decline' };
@@ -289,7 +315,7 @@ export function startDiagnosis({
   ontology = null, enhancement = null,
   model = null, permissionMode = null,
   analysisIntent = 'deep-diagnosis', preprocessingMode = null,
-  lineMemory = null, knowledgeTransport = null,
+  lineMemory = null, knowledgeTransport = null, hil = null,
 }) {
   void maxTurns; void sessionId; // codex threads don't resume cross-process here
   const engCfg = config.harness?.engines?.codex || {};
@@ -304,6 +330,7 @@ export function startDiagnosis({
     approvalPolicy: permissionMode || engCfg.approval_policy || undefined,
     timeoutMinutes,
     knowledgeTransport,
+    hil,
   });
   activeQueries.set(runId, query);
   return { query, dataPaths: built.dataPaths, prompt: built.prompt, getSessionId: () => query.sessionId, runId, isResume: false };
@@ -318,11 +345,12 @@ export function startSessionChat({ runId, sessionId, message }) {
 
 // Raw-prompt conversational turn (standalone chat) — one app-server turn,
 // no industrial prompt wrapper.
-export function startChatTurn({ runId, prompt, model = null }) {
+export function startChatTurn({ runId, prompt, model = null, hil = null }) {
   const query = createCodexQuery({
     turnKey: runId,
     prompt: String(prompt || '').trim(),
     model: model || undefined,
+    hil,
   });
   activeQueries.set(runId, query);
   return { query, runId, getSessionId: () => query.sessionId };

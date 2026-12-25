@@ -122,19 +122,19 @@ def run_tune(run_dir, metric, extra=()):
     return subprocess.run(
         [sys.executable, str(SCRIPTS / "tune_stats.py"), "attribute",
          "--run-dir", str(run_dir), "--metric", metric, *extra],
-        capture_output=True, text=True, timeout=600, shell=False)
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600, shell=False)
 
 
 def run_py(script, *args):
     return subprocess.run(
         [sys.executable, str(SCRIPTS / script), *args],
-        capture_output=True, text=True, timeout=600, shell=False)
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600, shell=False)
 
 
 def run_node(script, *args):
     return subprocess.run(
         ["node", str(SCRIPTS / script), *args],
-        capture_output=True, text=True, timeout=300, shell=False)
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300, shell=False)
 
 
 def run_build(run_dir, *extra):
@@ -145,7 +145,7 @@ def run_gate(run_dir, *extra):
     return subprocess.run(
         ["node", str(SCRIPTS / "quality_gate.mjs"), str(run_dir),
          "--skill-path", str(SKILL), "--shared-path", str(SHARED), *extra],
-        capture_output=True, text=True, timeout=300, shell=False)
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300, shell=False)
 
 
 def read(run_dir, rel):

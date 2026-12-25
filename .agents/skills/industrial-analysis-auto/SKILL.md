@@ -130,6 +130,15 @@ SINGLE_READ: the essentials are already inlined here — read SKILL.md at most o
 REUSE_MANDATE: statistics already in 02_processed/* are cited as [reused], never recomputed
 ```
 
+**Event-log proof is part of the dispatch contract (MANDATORY)** — `pipeline-log-check.mjs` fails with `AGENT_START_MISSING` / `AGENT_COMPLETE_MISSING` when a dispatched agent's events are absent (run 9257ab5a: reporter and report-reviewer were dispatched without them). Put these two lines at the TOP of every `Agent({...})` prompt so the sub-agent cannot miss them, and the orchestrator itself writes them if the sub-agent has already finished without logging:
+
+```
+FIRST: node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" --event agent_start --agent <agent> --step <step>
+LAST:  node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" --event agent_complete --agent <agent> --step <step> --files <comma-separated outputs>
+```
+
+(Fast-reuse ontology path: when `ontology_store.mjs reuse` ran, the script writes `01_ontology/ontology_reuse.json` and no context-builder is dispatched — no context-builder events are expected.)
+
 ```javascript
 // Step 2+2.5: Ontology Builder
 Agent({
@@ -508,6 +517,8 @@ node "$SKILL_PATH/scripts/pipeline-finalize.mjs" "$RUN_DIR" "$SKILL_PATH"
 
 Present: executive summary + key findings + diagnosis type + confidence + recommendations + optimizer highlights + workspace/HTML paths.
 
+**Experience proposal (non-blocking, only when `idd_memory` is available)** — deep-diagnosis conclusions are LLM-authored, so they never enter automatic observation writeback; they reach line memory only through the human gate. Before finishing, call `memory_propose` for 1–3 high-confidence conclusions of this run (each with `evidence_refs` as run-relative paths, e.g. `04_diagnostics/diagnosis.json`). Pending proposals are NOT retrievable until a human approves them; a failed propose must never block the run.
+
 ### Step 9.5: Experience Distill (non-blocking, deterministic, zero-LLM)
 
 After finalize, distill this run's reusable experience and write it to the RAG
@@ -594,6 +605,10 @@ If the same Step exceeds its budget 2x consecutively → record a `step_overbudg
 ### Token & Wait Discipline (plan v5 F2/F3 — execution efficiency discipline)
 
 - **hub wait governance (F2)**: while a sub-agent runs, **each iteration** of the hub wait loop first checks `test -f <key artifact>` — the moment the artifact is ready, break and move downstream; **do not wait the full 300s before checking**. The wait target must be **an artifact written by the sub-agent** (Step 2: `01_ontology/ontology.json`; Step 3: `02_processed/feature_summary.json` or `03_figures/plot_manifest.json` — `data_analysis_conclusion.json` is written by the main-agent finalize and must not be used as a wait target).
+- **subagent stall rule (F2d)**: a `wait` result that reports the sub-agent as `no output since launch` (or the same status for ≥10 minutes) means the sub-agent is stalled, not busy. Do **not** keep polling: **stop that sub-agent task** (it is a failed dispatch, not a result), then **re-dispatch once** with a tighter scope; if it stalls again, record the skip and degrade:
+  - Step 8 html-visualizer stalled → write `00_input/html_opt_out` + `execution_policy.audit.skipped_stages` (`{stage:'html_visualizer', reason:'subagent_stalled'}`), state the degradation in `report.md`, and continue to Step 9 (the backend also aborts runs with no progress for `engine.stall_abort_minutes`, default 30 min — a stalled sub-agent left waiting turns the whole run into `RUN_STALLED`).
+  - other sub-agents stalled → follow that step's CP fail rule (never silently skip a step).
+  `wait` polls are not progress: the backend stall watchdog ignores them when measuring idleness.
 - **dispatch latency budget (F2b)**: checkpoint passed → dispatch the next agent immediately in the same turn; never idle a full wait cycle after an artifact is ready. Measured orchestration idle totaled ~65 min in run 202609300452274 — budget <30 s per dispatch gap.
 - **parallel dispatch (F2c)**: Step 5a (judge) + Step 5b (pre-audit) go out as **two Agent calls in one message**; so do Step 2 + Step 2P. Serial dispatch of known-parallel steps is a discipline violation.
 - **SKILL.md single-read (F3.1)**: read the full SKILL.md text only once, on first access; read the corresponding reference file for subsequent protocol details; re-reading the full text is forbidden (the claude engine already injects the first 8K chars into the system prompt, so a second read is pure waste).

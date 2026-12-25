@@ -79,7 +79,7 @@ _DETECTOR = {
 
 def _run(cmd: list, cwd: str | None = None, timeout: int = 300) -> subprocess.CompletedProcess:
     """Run a fixed argument-list command (never a shell string)."""
-    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True,
+    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, encoding='utf-8', errors='replace',
                           shell=False, cwd=cwd, timeout=timeout)
 
 

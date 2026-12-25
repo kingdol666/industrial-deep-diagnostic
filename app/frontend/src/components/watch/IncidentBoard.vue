@@ -30,7 +30,7 @@
                 <span class="status" :class="decision.status">{{ decision.status }}</span>
                 <b>{{ decision.intent }}</b>
                 <small>{{ decision.reason }}</small>
-                <small v-if="decision.dispatched_run_id">run: <code>{{ decision.dispatched_run_id }}</code></small>
+                <small v-if="decision.dispatched_run_id">{{ $t('lines.watch.incidents.run') }}: <code>{{ decision.dispatched_run_id }}</code></small>
                 <details>
                   <summary>{{ $t('lines.watch.incidents.why') }}</summary>
                   <ol class="trace">
@@ -158,28 +158,28 @@ watch(() => [props.lineId, props.refreshKey], load, { immediate: true });
 .incident-board { display: flex; flex-direction: column; gap: 0.6rem; }
 .board-head { display: flex; justify-content: space-between; align-items: center; }
 .lanes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.6rem; }
-.lane { background: var(--surface-2, #f8fafc); border: 1px solid var(--border, #e5e7eb); border-radius: 10px; padding: 0.5rem; }
+.lane { background: var(--surface2); border: 1px solid var(--border, #e5e7eb); border-radius: 10px; padding: 0.5rem; }
 .lane h4 { margin: 0 0 0.4rem; font-size: 0.82rem; display: flex; justify-content: space-between; }
-.count { color: var(--muted, #6b7280); }
+.count { color: var(--text3); }
 .incident-card { background: var(--surface, #fff); border: 1px solid var(--border, #e5e7eb); border-radius: 8px; margin-bottom: 0.45rem; padding: 0.45rem; }
 .card-toggle { display: flex; gap: 0.4rem; align-items: center; width: 100%; text-align: left; background: none; border: 0; cursor: pointer; font: inherit; }
 .card-toggle strong { flex: 1; font-size: 0.82rem; word-break: break-all; }
-.card-toggle code { font-size: 0.7rem; color: var(--muted, #6b7280); }
+.card-toggle code { font-size: 0.7rem; color: var(--text3); }
 .sev { font-size: 0.65rem; padding: 0.1rem 0.35rem; border-radius: 999px; text-transform: uppercase; }
-.sev.high { background: #fee2e2; color: #b91c1c; }
-.sev.warn { background: #fef9c3; color: #92400e; }
-.card-meta { display: flex; gap: 0.6rem; flex-wrap: wrap; font-size: 0.72rem; color: var(--muted, #6b7280); }
+.sev.high { background: var(--red-fill); color: var(--red); }
+.sev.warn { background: var(--accent-soft); color: var(--accent-bright); }
+.card-meta { display: flex; gap: 0.6rem; flex-wrap: wrap; font-size: 0.72rem; color: var(--text3); }
 .card-detail { margin-top: 0.4rem; border-top: 1px dashed var(--border, #e5e7eb); padding-top: 0.4rem; font-size: 0.78rem; }
 .chain { margin: 0.2rem 0 0; padding-left: 1rem; display: flex; flex-direction: column; gap: 0.35rem; }
 .chain li { display: flex; flex-direction: column; gap: 0.1rem; }
 .status { font-size: 0.68rem; font-weight: 600; }
-.status.pending { color: #2563eb; }
-.status.dispatched { color: #15803d; }
-.status.suppressed { color: #92400e; }
-.status.failed { color: #b91c1c; }
-.status.skipped { color: #6b7280; }
-.trace { margin: 0.2rem 0; padding-left: 1rem; color: var(--muted, #6b7280); }
+.status.pending { color: var(--accent-bright); }
+.status.dispatched { color: var(--green); }
+.status.suppressed { color: var(--accent); }
+.status.failed { color: var(--red); }
+.status.skipped { color: var(--text3); }
+.trace { margin: 0.2rem 0; padding-left: 1rem; color: var(--text3); }
 .card-actions { display: flex; gap: 0.4rem; margin-top: 0.4rem; }
-.hint { color: var(--muted, #6b7280); font-size: 0.8rem; }
-.error { color: #b91c1c; font-size: 0.8rem; }
+.hint { color: var(--text3); font-size: 0.8rem; }
+.error { color: var(--red); font-size: 0.8rem; }
 </style>

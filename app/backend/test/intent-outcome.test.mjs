@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 
 const {
-  extractIntentOutcome, deriveRunOutcome, enrichRunOutcome,
+  extractIntentOutcome, deriveRunOutcome, enrichRunOutcome, effectiveIntent, readAutoRouteDecision,
 } = await import('../src/services/intent-outcome.service.mjs');
 
 const ROOT = mkdtempSync(join(import.meta.dirname, '.tmp-outcome-'));
@@ -47,6 +47,27 @@ describe('extractIntentOutcome — per-intent artifact contracts', () => {
   test('stability-report without a grade keeps an honest null verdict', () => {
     const dir = runDir({ 'line_report/stability_report.json': { conclusion: { score: null } } });
     assert.deepEqual(extractIntentOutcome(dir, 'stability-report'), { score: null, verdict: null, source: null });
+  });
+
+  test('auto delegates to the selected specialist intent via auto_route_decision.json', () => {
+    const dir = runDir({
+      'auto_route_decision.json': { contract_version: 'auto-route/1.0', selected_intent: 'stability-report' },
+      'line_report/stability_report.json': { conclusion: { score: 42.1, grade: 'D', label: '不稳定' } },
+    });
+    assert.equal(effectiveIntent(dir, 'auto'), 'stability-report');
+    assert.equal(readAutoRouteDecision(dir)?.selected_intent, 'stability-report');
+    const out = extractIntentOutcome(dir, 'auto');
+    assert.equal(out.score, 42.1);
+    assert.equal(out.verdict, 'D · 不稳定');
+    assert.match(out.source, /auto_route_decision\.json→stability-report:/);
+    // Non-auto intents are untouched.
+    assert.equal(effectiveIntent(dir, 'quick-screen'), 'quick-screen');
+  });
+
+  test('auto without a route decision stays honest (no outcome invented)', () => {
+    const dir = runDir({ 'line_report/stability_report.json': { conclusion: { score: 50, grade: 'C' } } });
+    assert.equal(effectiveIntent(dir, 'auto'), 'auto');
+    assert.deepEqual(extractIntentOutcome(dir, 'auto'), { score: null, verdict: null, source: null });
   });
 
   test('quick-screen reads alert status + alert count', () => {

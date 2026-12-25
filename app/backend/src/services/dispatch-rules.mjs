@@ -6,7 +6,11 @@
 // can always answer "why was it routed there" (plan I2).
 import { createHash } from 'node:crypto';
 
-const SEVERITY_RANK = { warn: 1, high: 2 };
+// Sentinel emits info/warn/high for drift projection and `critical` for
+// WINDOW_OUT_OF_RANGE; an unranked severity would sort below warn and could
+// never satisfy a `>= high` gate.
+const SEVERITY_RANK = { info: 0, warn: 1, high: 2, critical: 3 };
+export { SEVERITY_RANK };
 
 function sha1(text) {
   return createHash('sha1').update(text).digest('hex');
@@ -36,7 +40,7 @@ export function directionOf(alert) {
   return '';
 }
 
-function severityAtLeast(alert, min) {
+export function severityAtLeast(alert, min) {
   return (SEVERITY_RANK[alert?.severity] ?? 0) >= (SEVERITY_RANK[min] ?? 0);
 }
 
@@ -44,7 +48,7 @@ function severityAtLeast(alert, min) {
 export const DEFAULT_ROUTES = Object.freeze([
   {
     id: 'R1',
-    when: (a) => a?.check_type === 'multivariate' && a?.severity === 'high',
+    when: (a) => a?.check_type === 'multivariate' && severityAtLeast(a, 'high'),
     intent: 'deep-diagnosis',
     reason: 'R1 多变量联合超限 → 根因分析',
   },
@@ -52,13 +56,15 @@ export const DEFAULT_ROUTES = Object.freeze([
     id: 'R2',
     when: (a) => a?.check_type === 'spc'
       && ['NELSON_R1', 'NELSON_R5', 'NELSON_R6'].includes(a?.rule_name)
-      && a?.severity === 'high',
+      && severityAtLeast(a, 'high'),
     intent: 'quick-screen',
     reason: 'R2 单变量形态告警首发 → 立即加密快筛观察',
   },
   {
     id: 'R4',
-    when: (a) => a?.check_type === 'projection',
+    // The sentinel contract emits check_type `window_projection` (never
+    // `projection`); info-level projections stay on the board via R5.
+    when: (a) => a?.check_type === 'window_projection' && severityAtLeast(a, 'warn'),
     intent: 'improvement-advisory',
     reason: 'R4 漂移投影触限 → 提前处方',
   },

@@ -40,6 +40,7 @@ function ensureRunSnapshot(runId) {
       isSubscribed: false,
       currentQuestion: null,
       hitlRequest: null,
+      pendingHil: null,
       lastEventSeq: -1,
       lastSyncAt: null,
       // The snapshot carries only the newest N events; these tell the view how
@@ -82,6 +83,7 @@ function applyRunPatch(snapshot, patch = {}) {
 function rebuildDerivedState(snapshot) {
   snapshot.currentQuestion = null;
   snapshot.hitlRequest = null;
+  snapshot.pendingHil = null;
   snapshot.lastEventSeq = -1;
 
   for (const event of snapshot.events) {
@@ -90,6 +92,10 @@ function rebuildDerivedState(snapshot) {
     if (event?.type === 'question_result') snapshot.currentQuestion = null;
     if (event?.type === 'hitl_request') snapshot.hitlRequest = event.data || null;
     if (event?.type === 'hitl_result') snapshot.hitlRequest = null;
+    if (event?.type === 'hil_request') snapshot.pendingHil = event.data || null;
+    if (event?.type === 'hil_result') {
+      if (!snapshot.pendingHil || snapshot.pendingHil.hilId === event.data?.hilId) snapshot.pendingHil = null;
+    }
     if (event?.type === 'status' && event.data?.status) {
       snapshot.liveStatus = event.data.status;
       applyRunPatch(snapshot, {
@@ -105,6 +111,7 @@ function rebuildDerivedState(snapshot) {
       if (isTerminalRunStatus(event.data.status)) {
         snapshot.currentQuestion = null;
         snapshot.hitlRequest = null;
+        snapshot.pendingHil = null;
       }
     }
     if (event?.type === 'complete' && event.data?.status) {
@@ -122,6 +129,7 @@ function rebuildDerivedState(snapshot) {
       if (isTerminalRunStatus(event.data.status)) {
         snapshot.currentQuestion = null;
         snapshot.hitlRequest = null;
+        snapshot.pendingHil = null;
       }
     }
     if (event?.type === 'error') {
@@ -134,6 +142,7 @@ function rebuildDerivedState(snapshot) {
       snapshot.hasActiveEngineRun = false;
       snapshot.currentQuestion = null;
       snapshot.hitlRequest = null;
+      snapshot.pendingHil = null;
     }
   }
 
@@ -164,6 +173,9 @@ function setSnapshotFromPayload(runId, payload) {
   snapshot.lastSyncAt = payload.sentAt || new Date().toISOString();
   snapshot.isHydrating = false;
   rebuildDerivedState(snapshot);
+  if (payload.pendingHil) {
+    snapshot.pendingHil = payload.pendingHil;
+  }
   if (!snapshot.currentQuestion && payload.currentQuestion) {
     snapshot.currentQuestion = payload.currentQuestion;
   }
@@ -188,6 +200,10 @@ function appendEvent(runId, event) {
   if (event.type === 'question_result') snapshot.currentQuestion = null;
   if (event.type === 'hitl_request') snapshot.hitlRequest = event.data || null;
   if (event.type === 'hitl_result') snapshot.hitlRequest = null;
+  if (event.type === 'hil_request') snapshot.pendingHil = event.data || null;
+  if (event.type === 'hil_result') {
+    if (!snapshot.pendingHil || snapshot.pendingHil.hilId === event.data?.hilId) snapshot.pendingHil = null;
+  }
   if (event.type === 'status' && event.data?.status) {
     snapshot.liveStatus = event.data.status;
     applyRunPatch(snapshot, {
@@ -203,6 +219,7 @@ function appendEvent(runId, event) {
     if (isTerminalRunStatus(event.data.status)) {
       snapshot.currentQuestion = null;
       snapshot.hitlRequest = null;
+      snapshot.pendingHil = null;
     }
   }
   if (event.type === 'complete' && event.data?.status) {
@@ -220,6 +237,7 @@ function appendEvent(runId, event) {
     if (isTerminalRunStatus(event.data.status)) {
       snapshot.currentQuestion = null;
       snapshot.hitlRequest = null;
+      snapshot.pendingHil = null;
     }
   }
   if (event.type === 'error') {
@@ -232,6 +250,7 @@ function appendEvent(runId, event) {
     snapshot.hasActiveEngineRun = false;
     snapshot.currentQuestion = null;
     snapshot.hitlRequest = null;
+    snapshot.pendingHil = null;
   }
 }
 

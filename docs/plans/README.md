@@ -13,6 +13,7 @@
 | **平台抓数全场景实测**（异常/波动/DOE/异构/本体/检索） | 可重跑 | AgentWorkShop 抓数格式 + 三类任务 + E-1H + 100 条断言 | [doe-field-trial-2026-10-17.md](doe-field-trial-2026-10-17.md) · [demo/aws-capture-doe/README.md](demo/aws-capture-doe/README.md) |
 | **DOE 泛化语料**（12 行业 × 12 设计/数据形态） | 可重跑 | 全因子/部分因子/CCD/BBD/OA/LHS/观测/设计-only/多响应/约束/单位 | [demo/doe-generality/GENERALITY.md](demo/doe-generality/GENERALITY.md) |
 | **AgentWorkShop 集成审计 + E2E** | 实测 | IDD API 全量盘点 + 插件设计审计 + 真实 OMP/插件探针 + 投产判定 | [agentworkshop-integration-audit-2026-10-17.md](agentworkshop-integration-audit-2026-10-17.md) |
+| **产线 API 工具注册与配置驱动接入** | `draft`（待评审） | 取数引擎 / 工具注册表（YAML + 界面）/ REST / Agent 工具面 / 启动预拉取 / 测试验收 | [line-api-tool-integration-plan-2026-12-20.md](line-api-tool-integration-plan-2026-12-20.md) |
 
 ## 执行约定
 

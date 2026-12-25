@@ -25,8 +25,11 @@
       <span class="chip">{{ health.armed ? $t('lines.watch.health.armed') : (health.paused ? $t('lines.watch.health.paused') : $t('lines.watch.health.idle')) }}</span>
       <span v-if="schedule?.next_run_at"><b>{{ $t('lines.watch.health.nextRun') }}</b> {{ formatTime(schedule.next_run_at) }}</span>
       <span v-if="schedule?.last_status"><b>{{ $t('lines.watch.health.lastStatus') }}</b> {{ schedule.last_status }}</span>
-      <span v-if="schedule?.last_error" class="err"><b>{{ $t('lines.watch.health.lastError') }}</b> {{ schedule.last_error }}</span>
+      <span v-if="schedule?.last_error" class="err"><b>{{ $t('lines.watch.health.lastError') }}</b> {{ reasonLabel(schedule.last_error) }}</span>
       <span v-if="schedule?.cadence_seconds"><b>{{ $t('lines.watch.health.cadence') }}</b> {{ Math.round(schedule.cadence_seconds / 60) }}m</span>
+      <span v-if="health.dataStale" class="err" data-testid="watch-health-empty-windows">
+        <b>{{ $t('lines.watch.health.emptyWindows') }}</b> {{ health.emptyWindows }}
+      </span>
     </div>
 
     <!-- Policy form -->
@@ -139,15 +142,25 @@ const armed = computed(() => Boolean(overview.value?.policy?.enabled));
 const schedule = computed(() => overview.value?.schedule ?? null);
 const health = computed(() => {
   const h = overview.value?.health ?? {};
-  return { armed: Boolean(h.armed), paused: Boolean(h.auto_paused) };
+  return {
+    armed: Boolean(h.armed), paused: Boolean(h.auto_paused),
+    emptyWindows: Number(h.empty_windows) || 0, dataStale: Boolean(h.data_stale),
+  };
 });
+
+/** A schedule's last skip/failure reason: known codes are translated, anything else shows as is. */
+function reasonLabel(code) {
+  const key = `lines.watch.health.reasons.${code}`;
+  const label = t(key);
+  return label === key ? code : label;
+}
 
 const renderedPreview = computed(() => {
   const name = props.lineName || '{{line_name}}';
   const brief = draft.value.task_brief || '';
   const sample = {
     line_name: name, window_from: '2026-12-12T08:00:00+08:00', window_to: '2026-12-12T12:00:00+08:00',
-    window_rows: draft.value.window_rows ?? 240, session_digest: '（示例摘要）', date: new Date().toISOString().slice(0, 10),
+    window_rows: draft.value.window_rows ?? 240, session_digest: t('lines.watch.sampleDigest'), date: new Date().toISOString().slice(0, 10),
   };
   return brief.replace(/\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g,
     (m, key) => (Object.hasOwn(sample, key) ? String(sample[key]) : m)) || t('lines.watch.previewEmpty');
@@ -275,18 +288,18 @@ watch(() => props.lineId, () => {
 
 <style scoped>
 .watch-panel { display: flex; flex-direction: column; gap: 1rem; }
-.hint { color: var(--muted, #6b7280); font-size: 0.82rem; }
-.hint.warn { color: #b45309; }
+.hint { color: var(--text3); font-size: 0.82rem; }
+.hint.warn { color: var(--accent-bright); }
 .head-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
 .watch-health {
   display: flex; gap: 0.9rem; align-items: center; flex-wrap: wrap;
   padding: 0.6rem 0.8rem; border-radius: 10px; border: 1px solid var(--border, #e5e7eb);
-  background: var(--surface-2, #f8fafc); font-size: 0.85rem;
+  background: var(--surface2); font-size: 0.85rem;
 }
-.watch-health.armed { border-color: #16a34a55; background: #f0fdf4; }
-.watch-health.paused { border-color: #dc262655; background: #fef2f2; }
+.watch-health.armed { border-color: var(--green-border); background: var(--green-soft); }
+.watch-health.paused { border-color: var(--red-border); background: var(--red-soft); }
 .watch-health .chip { font-weight: 600; }
-.watch-health .err { color: #b91c1c; }
+.watch-health .err { color: var(--red); }
 .policy-form { display: flex; flex-direction: column; gap: 0.7rem; }
 .policy-form label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; font-weight: 600; }
 .policy-form textarea, .policy-form input, .policy-form select {
@@ -296,11 +309,11 @@ watch(() => props.lineId, () => {
 .field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0.6rem; }
 .var-row { display: flex; gap: 0.35rem; align-items: center; flex-wrap: wrap; font-size: 0.8rem; }
 .preview pre {
-  white-space: pre-wrap; word-break: break-word; background: var(--surface-2, #f8fafc);
+  white-space: pre-wrap; word-break: break-word; background: var(--surface2);
   border: 1px dashed var(--border, #d1d5db); border-radius: 8px; padding: 0.6rem; font-size: 0.8rem;
 }
 .quiet-row { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; font-size: 0.85rem; }
 .quiet-row .inline { flex-direction: row; align-items: center; gap: 0.4rem; display: inline-flex; }
-.notice { color: #15803d; font-size: 0.85rem; }
-.error { color: #b91c1c; font-size: 0.85rem; }
+.notice { color: var(--green); font-size: 0.85rem; }
+.error { color: var(--red); font-size: 0.85rem; }
 </style>

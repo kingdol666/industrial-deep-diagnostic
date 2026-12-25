@@ -133,3 +133,20 @@ test('false-success forks reconcile the schedule row and log the watch cycle (#3
   assert.ok(reconciles >= 2, `both forks call reconcileRunOutcome (found ${reconciles})`);
   assert.ok(appends >= 2, `both forks call appendCycleFromRun (found ${appends})`);
 });
+
+// ── Dispatch-lifecycle guard (2026-12-20 round-6 live): a dispatched child run
+// that dies via either false-success fork used to leave dispatch_decisions stuck
+// at 'dispatched' and the incident at 'analyzing' (live: runs 400090b9 /
+// 515ca77d failed for gateway errors). Both forks must close the dispatch
+// lifecycle via handleDispatchRunCompletion(runId) (decision failed + incident
+// reopened for replay).
+test('false-success forks close the dispatch lifecycle for dispatched runs', async (t) => {
+  setup(t);
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/services/diagnosis.service.mjs', import.meta.url), 'utf8');
+  const gateIdx = src.indexOf('const missingRequired = missingRequiredArtifacts(');
+  assert.ok(gateIdx > 0, 'artifact gate found');
+  const region = src.slice(gateIdx, src.indexOf('reconcileRunOutcome', gateIdx) + 4000);
+  const hooks = (region.match(/handleDispatchRunCompletion\(runId\)/g) || []).length;
+  assert.ok(hooks >= 2, `both false-success forks call handleDispatchRunCompletion (found ${hooks})`);
+});

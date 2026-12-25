@@ -1,17 +1,29 @@
 // Built-in line-data tools — authorized self-fetch for claude/omp runs.
 //
 // Handlers are created per attempt with the host-bound run/actor (same
-// discipline as idd_memory): the model supplies only a source id and flat
-// params. URLs are never accepted; the source must belong to the run's line;
-// fetches are capped per attempt.
+// discipline as idd_memory): the model supplies only a configured source id,
+// its declared params and a time window. URLs are never accepted; the source
+// must belong to the run's line; fetches are capped per attempt.
+//
+// A fetched window lands inside the run that asked for it
+// (`<runDir>/00_input/data/<tool>-<start>_<end>.csv` + sidecars), so the
+// envelope's `data_path` is the CSV the analysis protocol consumes. Without a
+// run directory it lands in the per-user cache and `stage_to_run` brings it in.
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { defineToolModule } from '../define.mjs';
-import { listDataSources, pullDataSource } from '../../services/data-source.service.mjs';
+import { listDataSources, pullDataSource, ingestRoot } from '../../services/data-source.service.mjs';
+import { lineApiFail } from '../../services/line-api/errors.mjs';
+import { isInside } from '../../utils/pathGuard.mjs';
 import { PROJECT_ROOT } from '../../../../../config/loader.mjs';
 
 const MAX_FETCHES_PER_ATTEMPT = 3;
+const WATCH_WINDOW = 'watch_window.csv';
+
+const failUnavailable = () => Object.assign(new Error('执行尝试已结束'), { code: 'LINE_DATA_UNAVAILABLE', status: 404 });
+
+const toPosix = (value) => String(value).replace(/\\/g, '/');
 
 export function createLineDataModule({
   run = null, actor = null, active = () => true, resolveRunDir = null,
@@ -21,55 +33,119 @@ export function createLineDataModule({
   let fetchCount = 0;
 
   const lineSources = () => {
-    if (!lineId) return [];
-    return sources().filter((source) => source.default_line_id === lineId);
+    // Without an authorized actor nothing is listed: the agent must not see a
+    // source it could not pull.
+    if (!lineId || !actor?.id) return [];
+    return sources({ user: actor }).filter((source) => source.default_line_id === lineId && source.enabled !== false);
+  };
+
+  /** The model-facing card of one source: what it returns and what it takes. */
+  const sourceCard = (source) => ({
+    source_id: source.source_id,
+    name: source.name || source.source_id,
+    description: source.description || '',
+    profile: source.profile,
+    returns: source.returns || null,
+    params: source.param_specs
+      || (source.params || []).map((name) => ({ name, in: 'query', type: 'string', required: false })),
+    time_range: source.time_range ?? null,
+    default_intent: source.default_intent ?? null,
+    sample_interval_s: source.sample_interval_s ?? null,
+  });
+
+  /** One line per source for the system-prompt index (list_sources stays authoritative). */
+  const indexLine = (source) => {
+    const bits = [source.profile === 'file' ? 'file' : source.profile];
+    if (source.time_range?.default_hours) bits.push(`default ${source.time_range.default_hours}h`);
+    const window = new Set(source.time_range ? [source.time_range.start_param, source.time_range.end_param] : []);
+    const names = (source.param_specs || [])
+      .filter((param) => !window.has(param.name))
+      .map((param) => `${param.name}${param.required ? '*' : ''}`);
+    if (names.length) bits.push(`params: ${names.join(', ')}`);
+    const description = String(source.description || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    return `- \`${source.source_id}\` — ${source.name || source.source_id}${description ? `: ${description}` : ''} [${bits.join(' · ')}]`;
   };
 
   return defineToolModule({
     id: 'idd_linedata',
     title: '产线数据接入',
-    description: 'Fetch a CONFIGURED production-line window into a managed CSV bundle (data + report_context + manifest) for THIS line. Named sources only — URLs are never accepted. Pass the returned data_path/context to the analysis protocol; do not paste the table into the prompt.',
+    description: 'Fetch a CONFIGURED production-line API into THIS run\'s 00_input/data/ as a CSV bundle (data + report_context + manifest) and get its path. Named sources only — URLs are never accepted. Pass the returned data_path to the analysis protocol; do not paste the table into the prompt.',
     fallbackError: 'LINE_DATA_UNAVAILABLE',
-    prompt: () => 'Data discipline: call `list_sources` once, then `fetch_window` with a configured source id (at most 3 fetches). Use `stage_to_run` to place the bundle into this run\'s 00_input before running the screening protocol. Never invent a URL or a source id.',
+    // The engine's typed failures are model-safe by contract (no secrets) and
+    // carry the hint the agent needs to correct its next call.
+    safeErrorCodes: /^(LINEAPI|DATA_SOURCE)_[A-Z0-9_]+$/,
+    prompt: () => {
+      const lines = [
+        'Data discipline: fetch_window lands the window inside this run (`00_input/data/`) and returns `data_path` — use that path as the analysis input. Call `list_sources` for parameters; pass at most 3 fetches per attempt; give `range` only when the question names a window. Never invent a URL or a source id.',
+      ];
+      // The index is a convenience: a registry problem must never block a spawn.
+      let list = null;
+      try { list = lineSources(); } catch { list = null; }
+      if (!lineId || !actor?.id) {
+        lines.push('This run has no authorized production line: no line data source is available — work with the files already in 00_input.');
+      } else if (list?.length) {
+        lines.push('Line data sources of this line (* = required param):', ...list.map(indexLine));
+      } else {
+        lines.push('No line data source is configured for this line — do not invent one; work with the files already in 00_input.');
+      }
+      return lines.join('\n');
+    },
     tools: [
       {
         name: 'list_sources',
         title: '列出可用数据源',
-        description: 'List the configured line data sources for THIS line (metadata only — no URLs or credentials).',
+        description: 'List the configured line data sources for THIS line with their typed parameters, window support and return shape (metadata only — no URLs or credentials).',
         input: {},
         inputHint: 'no arguments',
-        handler: () => ({ sources: lineSources(), line_id: lineId }),
+        handler: () => ({
+          ok: true,
+          line_id: lineId,
+          max_fetches: MAX_FETCHES_PER_ATTEMPT,
+          sources: lineSources().map(sourceCard),
+        }),
       },
       {
         name: 'fetch_window',
-        title: '拉取产线窗口',
-        description: 'Pull one window from a configured source into a managed bundle; returns data_path, rows, sha256 and validation. The source must belong to this run\'s line.',
+        title: '拉取产线数据',
+        description: 'Pull one window from a configured source into this run\'s 00_input/data/ and return the CSV path (data_path), rows, time range, sha256 and validation. The source must belong to this run\'s line. On failure the reply is { ok:false, code, message, retryable, hint }.',
         input: {
           source_id: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,40}$/).describe('Configured source id (see list_sources)'),
           params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional()
-            .describe('Flat query params, e.g. window / from / to'),
+            .describe('Declared params of this source (see list_sources); the window params are filled from `range`'),
+          range: z.object({
+            hours: z.number().positive().max(720).optional(),
+            start: z.string().min(4).optional(),
+            end: z.string().min(4).optional(),
+          }).optional().describe('Window: { hours } back from now, or { start, end }. Omit for the source default window.'),
         },
-        inputHint: 'source_id: string, params?: object',
+        inputHint: 'source_id: string, params?: object, range?: { hours | start, end }',
         readOnly: false,
-        handler: async ({ source_id, params }) => {
-          if (!actor?.id) throw Object.assign(new Error('执行尝试已结束'), { code: 'LINE_DATA_UNAVAILABLE', status: 404 });
-          if (!active()) throw Object.assign(new Error('执行尝试已结束'), { code: 'LINE_DATA_UNAVAILABLE', status: 404 });
-          const source = lineSources().find((entry) => entry.source_id === source_id);
-          if (!source) {
-            throw Object.assign(new Error('数据源不存在或不属于本产线'), { code: 'DATA_SOURCE_UNKNOWN', status: 404 });
+        handler: async ({ source_id, params, range }) => {
+          if (!active()) throw failUnavailable();
+          if (!actor?.id) {
+            throw lineApiFail('LINEAPI_UNAUTHORIZED', '本作业未获得产线数据源授权（需绑定产线的作业）');
+          }
+          if (!lineSources().some((entry) => entry.source_id === source_id)) {
+            throw lineApiFail('LINEAPI_TOOL_UNKNOWN', `数据源不存在、已停用或不属于本产线: ${source_id}`);
           }
           if (fetchCount >= MAX_FETCHES_PER_ATTEMPT) {
-            throw Object.assign(new Error(`每次执行最多拉取 ${MAX_FETCHES_PER_ATTEMPT} 次`), { code: 'LINE_DATA_BUDGET_EXCEEDED', status: 429 });
+            throw lineApiFail('LINEAPI_BUDGET_EXCEEDED', `每次执行最多拉取 ${MAX_FETCHES_PER_ATTEMPT} 次`);
           }
           fetchCount += 1;
-          const pulled = await pull({ user: actor, sourceId: source_id, params });
+          const runDir = typeof resolveRunDir === 'function' ? resolveRunDir() : null;
+          const pulled = await pull({
+            user: actor, sourceId: source_id, params, range,
+            purpose: 'agent', runId: run?.run_id ?? null,
+            // Inside the run whenever the run already has its directory.
+            ...(runDir ? { target: { kind: 'run', runDir } } : {}),
+          });
           return { ...pulled, line_id: lineId, fetch_number: fetchCount, max_fetches: MAX_FETCHES_PER_ATTEMPT };
         },
       },
       {
         name: 'stage_to_run',
         title: '放入运行目录',
-        description: 'Copy a fetched bundle (data.csv + report_context.json) into this run\'s 00_input so the screening protocol consumes it. Returns the staged paths.',
+        description: 'Make a fetched window the run\'s fixed screening input: copies the CSV (and its report_context) to 00_input/watch_window.csv. Needed only by the watch quick-screen; a deep analysis reads data_path directly.',
         input: {
           data_path: z.string().trim().min(1).max(400).describe('data_path returned by fetch_window'),
         },
@@ -77,23 +153,33 @@ export function createLineDataModule({
         readOnly: false,
         handler: ({ data_path }) => {
           const runDir = typeof resolveRunDir === 'function' ? resolveRunDir() : null;
-          if (!runDir) throw Object.assign(new Error('运行目录尚不可用'), { code: 'LINE_DATA_RUN_DIR_UNAVAILABLE', status: 409 });
-          const sourceFile = join(PROJECT_ROOT, data_path);
-          if (!existsSync(sourceFile)) {
-            throw Object.assign(new Error('文件不存在'), { code: 'LINE_DATA_FILE_MISSING', status: 404 });
-          }
+          if (!runDir) throw lineApiFail('LINEAPI_WRITE_FAILED', '运行目录尚不可用');
+          const badPath = () => lineApiFail('LINEAPI_PARAM_INVALID', '文件不存在', { param: 'data_path', expected: 'fetch_window 返回的 data_path' });
+          // Only a landed dataset of this deployment: project-relative, and
+          // inside the data cache or already inside this run's 00_input.
+          const rel = toPosix(data_path);
+          if (isAbsolute(data_path) || /^[A-Za-z]:/.test(rel) || rel.split('/').includes('..')) throw badPath();
+          const sourceFile = join(PROJECT_ROOT, rel);
           const inputDir = join(runDir, '00_input');
+          if (!isInside(ingestRoot(), sourceFile) && !isInside(inputDir, sourceFile)) throw badPath();
+          if (!existsSync(sourceFile)) throw badPath();
+
           mkdirSync(inputDir, { recursive: true });
-          const targetCsv = join(inputDir, 'watch_window.csv');
-          copyFileSync(sourceFile, targetCsv);
-          const contextSource = String(data_path).replace(/\.csv$/i, '.report_context.json');
-          const contextFile = join(PROJECT_ROOT, contextSource);
-          let stagedContext = null;
-          if (existsSync(contextFile)) {
-            stagedContext = join(inputDir, 'report_context.json');
-            copyFileSync(contextFile, stagedContext);
+          const targetCsv = join(inputDir, WATCH_WINDOW);
+          if (toPosix(sourceFile) !== toPosix(targetCsv)) copyFileSync(sourceFile, targetCsv);
+          const contextFile = `${sourceFile.replace(/\.csv$/i, '')}.report_context.json`;
+          const targetContext = join(inputDir, 'report_context.json');
+          let stagedContext = existsSync(targetContext) ? targetContext : null;
+          if (!stagedContext && existsSync(contextFile)) {
+            copyFileSync(contextFile, targetContext);
+            stagedContext = targetContext;
           }
-          return { staged_csv: '00_input/watch_window.csv', staged_context: stagedContext ? '00_input/report_context.json' : null };
+          return {
+            ok: true,
+            staged_csv: `00_input/${WATCH_WINDOW}`,
+            staged_context: stagedContext ? '00_input/report_context.json' : null,
+            in_run: isInside(inputDir, sourceFile),
+          };
         },
       },
     ],

@@ -575,6 +575,14 @@
      }
     }
    }
+  },
+  "vlm_dispatched": {
+   "type": "boolean",
+   "description": "Whether a vlm-visual-analyzer sub-agent was dispatched for this run. true + vlm_failure_reason is the dispatched-but-failed fallback signature (source_agent vlm-visual-analyzer); false means the VLM never ran (metadata fallback authored by data-processor)."
+  },
+  "vlm_failure_reason": {
+   "type": "string",
+   "description": "Why a dispatched VLM failed and fell back to metadata inference (e.g. VISION_API_KEY missing). Required when vlm_dispatched is true."
   }
  }
 }

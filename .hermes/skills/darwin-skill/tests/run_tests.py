@@ -63,7 +63,7 @@ def require(cond: bool, case: str, detail: str = "") -> None:
 
 def gate(*extra: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["node", str(GATE), *extra], capture_output=True, text=True, timeout=60, shell=False)
+        ["node", str(GATE), *extra], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60, shell=False)
 
 
 def gate_json(r: subprocess.CompletedProcess) -> dict:

@@ -22,6 +22,7 @@ import {
   sendChatMessage,
   stopChat,
   subscribeChatEvents,
+  getChatPendingHil,
 } from '../services/chat.service.mjs';
 import { websocket as wsConfig } from '../../../../config/loader.mjs';
 import logger from '../utils/logger.mjs';
@@ -266,6 +267,8 @@ function mapChatEventForWS(eventType, data) {
   if (eventType === 'chat_init') {
     return { type: 'system', subtype: 'init', data };
   }
+  if (eventType === 'hil_request') return { type: 'hil_request', data };
+  if (eventType === 'hil_result') return { type: 'hil_result', data };
   return { type: 'stream_event', subtype: eventType, data };
 }
 
@@ -358,6 +361,13 @@ function mapChatMessageRowToWS(row, seq) {
       };
     }
   }
+  if (row.event_type === 'hil_request' || row.event_type === 'hil_result') {
+    try {
+      return { type: row.event_type, data: JSON.parse(row.content || '{}'), _seq: seq };
+    } catch {
+      return { type: row.event_type, data: {}, _seq: seq };
+    }
+  }
   if (row.event_type === 'stream_event' || row.event_type === 'raw') {
     try {
       return {
@@ -405,6 +415,7 @@ function buildChatSnapshot(chatId, viewer) {
         updatedAt: history.session.updatedAt || null,
       },
       events: (history.messages || []).map((row, index) => mapChatMessageRowToWS(row, index + 1)),
+      pendingHil: getChatPendingHil(chatId, viewer),
     };
   }
 
@@ -474,6 +485,7 @@ function sendRunSnapshot(ws, runId, viewer) {
       liveStatus: snapshot.liveStatus,
       hasActiveEngineRun: snapshot.hasActiveEngineRun,
       currentQuestion: snapshot.currentQuestion || null,
+      pendingHil: snapshot.pendingHil || null,
       events: snapshot.events,
       events_total: snapshot.events_total,
       events_truncated: snapshot.events_truncated,

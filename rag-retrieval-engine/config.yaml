@@ -1,7 +1,12 @@
 # RAG Retrieval Engine Configuration
 
 server:
-  host: "0.0.0.0"
+  # Loopback by default: the backend spawns this engine in-process-adjacent
+  # (rag.autostart) and talks to it over 127.0.0.1, so binding every interface
+  # only exposed /index and /accumulate to the network — with api_key empty
+  # that meant unauthenticated writes. Set an explicit host (plus api_key) only
+  # when the engine must be reached from another machine.
+  host: "127.0.0.1"
   port: 8764
   workers: 1
   reload: false

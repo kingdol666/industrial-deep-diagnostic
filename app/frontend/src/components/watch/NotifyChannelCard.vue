@@ -116,15 +116,15 @@ async function remove(channel) {
 .channel-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.35rem; }
 .channel-list li { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; font-size: 0.78rem; }
 .channel-list code { word-break: break-all; }
-.events { color: var(--muted, #6b7280); font-size: 0.7rem; }
-.enabled { color: #15803d; font-size: 0.7rem; }
+.events { color: var(--text3); font-size: 0.7rem; }
+.enabled { color: var(--green); font-size: 0.7rem; }
 .enabled.off { color: #9ca3af; }
 .notify-form { display: flex; flex-direction: column; gap: 0.5rem; }
 .notify-form label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.8rem; font-weight: 600; }
 .notify-form input { font: inherit; font-weight: 400; padding: 0.4rem 0.5rem; border-radius: 8px; border: 1px solid var(--border, #d1d5db); }
 .notify-form fieldset { border: 1px solid var(--border, #e5e7eb); border-radius: 8px; display: flex; gap: 0.8rem; flex-wrap: wrap; }
 .notify-form .inline { flex-direction: row; align-items: center; display: inline-flex; gap: 0.3rem; font-weight: 400; }
-.hint { color: var(--muted, #6b7280); font-size: 0.8rem; }
-.notice { color: #15803d; font-size: 0.8rem; }
-.error { color: #b91c1c; font-size: 0.8rem; }
+.hint { color: var(--text3); font-size: 0.8rem; }
+.notice { color: var(--green); font-size: 0.8rem; }
+.error { color: var(--red); font-size: 0.8rem; }
 </style>

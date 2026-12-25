@@ -43,7 +43,9 @@ checks.push({
 // Schema contract: confidence_breakdown is an OBJECT keyed by hypothesis id
 // ({"H1": {...}, "H2": {...}}). Accept both shapes defensively.
 const rawBreakdown = confidence.confidence_breakdown || {};
-const breakdowns = Array.isArray(rawBreakdown) ? rawBreakdown : Object.values(rawBreakdown);
+const breakdowns = Array.isArray(rawBreakdown)
+  ? rawBreakdown
+  : Object.entries(rawBreakdown).map(([id, value]) => ({ hypothesis_id: id, ...value }));
 const breakdownOk = breakdowns.length >= 1;
 checks.push({
   check: 'CONFIDENCE_BREAKDOWN_COUNT',
@@ -112,7 +114,10 @@ const ceilings = confidence.confidence_ceilings_applied || [];
 const ceilingChecks = [];
 for (const h of breakdowns) {
   const hId = h.hypothesis_id || h.id || '';
-  const relatedCeiling = ceilings.find(c => c.hypothesis_ids?.includes(hId));
+  // Schema contract is the singular `hypothesis_id`; the plural form is only
+  // tolerated so older artifacts still get checked instead of silently skipped.
+  const relatedCeiling = ceilings.find(c => c.hypothesis_id === hId
+    || (Array.isArray(c.hypothesis_ids) && c.hypothesis_ids.includes(hId)));
   if (relatedCeiling && relatedCeiling.ceiling !== undefined) {
     const exceeds = (h.confidence_score || 0) > relatedCeiling.ceiling;
     ceilingChecks.push({ hypothesis: hId, ceiling: relatedCeiling.ceiling, score: h.confidence_score, exceeds });

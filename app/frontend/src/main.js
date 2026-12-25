@@ -33,12 +33,17 @@ function showFatalOverlay(err, info) {
     'display:flex', 'flex-direction:column', 'gap:12px',
   ].join(';');
 
+  // Static fallback: i18n may be the thing that failed, so pick the language
+  // from the document/navigator instead of importing the locale files.
+  const zh = /^zh/i.test(document.documentElement.lang || navigator.language || '');
   const kicker = document.createElement('div');
-  kicker.textContent = 'UI ERROR';
+  kicker.textContent = zh ? '界面错误' : 'UI ERROR';
   kicker.style.cssText = 'font-size:9.5px;letter-spacing:0.18em;text-transform:uppercase;color:#d45d3d';
 
   const message = document.createElement('p');
-  message.innerHTML = '界面渲染出错，已中止。<br>Something went wrong while rendering the UI.';
+  message.textContent = zh
+    ? '界面渲染出错，受影响的部分已中止。'
+    : 'Something went wrong while rendering the UI.';
   message.style.cssText = 'margin:0;font-size:11.5px;line-height:1.55;color:#b9b4a4';
 
   const detail = document.createElement('pre');
@@ -53,7 +58,7 @@ function showFatalOverlay(err, info) {
 
   const reload = document.createElement('button');
   reload.type = 'button';
-  reload.textContent = '重新加载 · Reload';
+  reload.textContent = zh ? '重新加载' : 'Reload';
   reload.style.cssText = [
     'align-self:flex-start', 'min-height:34px', 'padding:0 14px',
     'border:1px solid #d9a04a', 'border-radius:3px', 'background:#e8a33d',

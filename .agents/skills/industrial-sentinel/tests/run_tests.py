@@ -1182,6 +1182,93 @@ def case_f13_pipeline_events():
     record("F13_crash_contract", "CRASH:" in src and "return 4" in src, "")
 
 
+# ---------------------------------------------------------------- F14
+
+def case_f14_baseline_fingerprint():
+    """R21 IDD-02 — baseline schema fingerprint compatibility gate.
+
+    Matching prior baseline is reused; a legacy baseline without the
+    fingerprint field (unknown provenance/schema) is refused as prior and
+    rebuilt self; a present-but-mismatched fingerprint (schema drift) is
+    dropped and rebuilt self. A rejected baseline is effectively self, so the
+    rejected-path alert count must match the plain self run on the same window.
+    """
+    print("[F14] baseline fingerprint gate: matching prior reused; legacy / "
+          "schema-mismatch baseline dropped and rebuilt self (R21 IDD-02)")
+    d = case_dir("F14_baseline_fp")
+    history_path = d / "history.csv"
+    jitter_df(14, 300).to_csv(history_path, index=False)
+
+    # 1. Build a canned prior baseline (carries the fingerprint).
+    build = py([str(BUILD_BASELINE), "--history-csv", str(history_path),
+                "--out", str(d / "baseline.json")])
+    require(build.returncode == 0, "F14_abort",
+            f"build_baseline failed: {build.stdout[-200:]}")
+    prior = read(d / "baseline.json")
+    record("F14_baseline_has_fingerprint", "fingerprint" in prior, "")
+
+    # 2. Matching fingerprint -> prior baseline reused.
+    r_match = py([str(SENTINEL), "watch", "--data", str(history_path),
+                  "--baseline", str(d / "baseline.json"),
+                  "--out-dir", str(d / "match")])
+    require(r_match.returncode in (0, 1), "F14_abort",
+            f"watch failed: {r_match.stdout[-200:]}")
+    match_alert = read(d / "match" / "alert.json")
+    record("F14_match_reused_prior", match_alert["baseline"]["mode"] == "prior",
+           str(match_alert["baseline"]))
+
+    # 3. Legacy baseline (fingerprint stripped) -> refused as prior, rebuilt self.
+    legacy = dict(prior)
+    legacy.pop("fingerprint")
+    legacy_path = d / "legacy.json"
+    legacy_path.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+    r_legacy = py([str(SENTINEL), "watch", "--data", str(history_path),
+                   "--baseline", str(legacy_path), "--out-dir", str(d / "legacy")])
+    require(r_legacy.returncode in (0, 1), "F14_abort",
+            f"watch failed: {r_legacy.stdout[-200:]}")
+    legacy_alert = read(d / "legacy" / "alert.json")
+    record("F14_legacy_dropped_self", legacy_alert["baseline"]["mode"] == "self",
+           str(legacy_alert["baseline"]))
+    record("F14_legacy_reason_recorded",
+           bool(legacy_alert["baseline"].get("fingerprint_rejected")),
+           str(legacy_alert["baseline"]))
+
+    # 4. Schema mismatch: the watch window carries an extra parameter column
+    #    the baseline never registered -> fingerprint drift, dropped to self.
+    watch_df = jitter_df(14, 300, cols=("temp", "press", "extra"),
+                         centers=(50.0, 10.0, 20.0), amps=(0.04, 0.015, 0.02))
+    watch_path = d / "watch.csv"
+    watch_df.to_csv(watch_path, index=False)
+    tampered_path = d / "tampered.json"
+    tampered_path.write_text(json.dumps(prior, ensure_ascii=False), encoding="utf-8")
+    r_tamper = py([str(SENTINEL), "watch", "--data", str(watch_path),
+                   "--baseline", str(tampered_path), "--out-dir", str(d / "tampered")])
+    require(r_tamper.returncode in (0, 1), "F14_abort",
+            f"watch failed: {r_tamper.stdout[-200:]}")
+    tamper_alert = read(d / "tampered" / "alert.json")
+    record("F14_mismatch_dropped_self", tamper_alert["baseline"]["mode"] == "self",
+           str(tamper_alert["baseline"]))
+    record("F14_mismatch_names_column",
+           "numeric_columns" in (tamper_alert["baseline"].get("fingerprint_rejected") or ""),
+           str(tamper_alert["baseline"]))
+
+    # 5. Parity: a rejected baseline is effectively self -> alert count must
+    #    match the plain self run on the same (3-column) window.
+    r_legacy_window = py([str(SENTINEL), "watch", "--data", str(watch_path),
+                          "--baseline", str(legacy_path), "--out-dir", str(d / "legacy2")])
+    require(r_legacy_window.returncode in (0, 1), "F14_abort", "legacy watch failed")
+    legacy_window_alert = read(d / "legacy2" / "alert.json")
+    r_self = py([str(SENTINEL), "watch", "--data", str(watch_path),
+                 "--out-dir", str(d / "self")])
+    require(r_self.returncode in (0, 1), "F14_abort", "self watch failed")
+    self_alert = read(d / "self" / "alert.json")
+    record("F14_rejected_parity_self",
+           len(legacy_window_alert["alerts"]) == len(self_alert["alerts"])
+           == len(tamper_alert["alerts"]),
+           f"legacy={len(legacy_window_alert['alerts'])} self={len(self_alert['alerts'])} "
+           f"tampered={len(tamper_alert['alerts'])}")
+
+
 # ---------------------------------------------------------------- driver
 
 def case_t7_events():
@@ -1297,6 +1384,7 @@ CASES = {
     "F11": case_f11,
     "F12": case_f12,
     "F13": case_f13_pipeline_events,
+    "F14": case_f14_baseline_fingerprint,
     "T7": case_t7_events,
     "tamper": case_tamper,
     "OC": case_outdir_contract,

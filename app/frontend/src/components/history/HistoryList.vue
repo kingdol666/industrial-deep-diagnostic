@@ -559,7 +559,7 @@ async function enhanceRun(run) {
     setTimeout(() => loadHistory(), 1200);
   } catch (err) {
     console.error('Enhancement failed:', err);
-    alert(err.message || 'Enhancement failed');
+    alert(err.message || t('history.enhanceFailed'));
   } finally {
     enhancingRun.value = null;
   }

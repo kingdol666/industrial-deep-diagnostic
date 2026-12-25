@@ -116,7 +116,7 @@ export function mapAcpUpdate(params, emit) {
 // ── Spawns the engine process and performs the ACP handshake + prompt ──
 // `state` is populated synchronously (proc) so close()/killed work before
 // the async handshake completes.
-async function startAcpSession(id, { turnKey, prompt, label, state, emit, result, onEngineSession }) {
+async function startAcpSession(id, { turnKey, prompt, label, state, emit, result, onEngineSession, hil = null }) {
   const engCfg = config.harness?.engines?.[id] || {};
   const methods = engineMethodTable(id);
   const proc = spawnCli(id, engineSpawnArgs(id), { cwd: PROJECT_ROOT });
@@ -146,11 +146,59 @@ async function startAcpSession(id, { turnKey, prompt, label, state, emit, result
     onRequest: async (method, params) => {
       if (method === methods.requestPermission || /permission|approval|confirmation/i.test(method)) {
         const autoApprove = engCfg.auto_approve !== false;
+        const options = Array.isArray(params?.options) ? params.options : [];
+        // Interactive HIL only when auto-approve is explicitly disabled: the
+        // permission prompt is surfaced to the UI and the human's choice is
+        // replied as the native ACP option selection.
+        if (!autoApprove && hil && typeof hil.request === 'function') {
+          emit({ type: 'system', subtype: 'permission_request', data: { engine: id, method, autoApprove: false, hil: true } });
+          const toolCall = params?.toolCall || params?.tool_call || {};
+          const payloadOptions = options.map((o) => ({
+            label: String(o?.name || o?.kind || o?.optionId || 'Allow'),
+            value: String(o?.optionId ?? o?.kind ?? o?.name ?? 'allow'),
+            kind: o?.kind || null,
+            description: '',
+          }));
+          state.timeoutGuard?.pause?.();
+          let settled;
+          try {
+            settled = await hil.request({
+              harness: id,
+              nativeMethod: method,
+              nativeId: params?.requestId || params?.toolCallId || null,
+              toolUseId: params?.toolCallId || toolCall?.toolCallId || null,
+              kind: 'approval',
+              payload: {
+                title: String(toolCall?.title || params?.title || `${id} permission request`),
+                message: String(params?.reason || params?.message || ''),
+                toolName: String(toolCall?.title || toolCall?.name || id),
+                approval: true,
+                options: payloadOptions,
+                input: params ?? {},
+                nativeMethod: method,
+              },
+            });
+          } finally {
+            state.timeoutGuard?.resume?.();
+          }
+          if (!settled || settled.status !== 'answered' || settled.response?.cancelled) {
+            return { outcome: { outcome: 'cancelled' } };
+          }
+          if (settled.response?.approved === false) {
+            return { outcome: { outcome: 'rejected' } };
+          }
+          if (settled.response?.optionId) {
+            const picked = options.find((o) => String(o?.optionId ?? o?.kind ?? o?.name) === String(settled.response.optionId));
+            return { outcome: { outcome: 'selected', optionId: picked?.optionId ?? picked?.kind ?? settled.response.optionId } };
+          }
+          const allowOpt = options.find((o) => /allow|proceed|accept/i.test(o?.kind || o?.name || o?.optionId || ''));
+          if (allowOpt) return { outcome: { outcome: 'selected', optionId: allowOpt.optionId ?? allowOpt.kind } };
+          return { outcome: { outcome: 'selected', optionId: 'allow' }, allow: true };
+        }
         logger.info(`[${id}] ${method} → ${autoApprove ? 'allow (auto_approve)' : 'deny (fail-closed)'}`, { context: 'Acp', turnKey });
         emit({ type: 'system', subtype: 'permission_request', data: { engine: id, method, autoApprove } });
         if (!autoApprove) return { outcome: { outcome: 'rejected' } };
         // Standard ACP: select the first allow-like option; legacy qwen: allow flag.
-        const options = Array.isArray(params?.options) ? params.options : [];
         const allowOpt = options.find((o) => /allow|proceed|accept/i.test(o?.kind || o?.name || o?.optionId || ''));
         if (allowOpt) return { outcome: { outcome: 'selected', optionId: allowOpt.optionId ?? allowOpt.kind } };
         return { outcome: { outcome: 'selected', optionId: 'allow' }, allow: true };
@@ -209,7 +257,7 @@ async function startAcpSession(id, { turnKey, prompt, label, state, emit, result
 }
 
 // ── Query wrapper: standardized async iterable over an ACP session ──
-function createAcpQuery(id, { turnKey, prompt, label, timeoutMinutes = 0 }) {
+function createAcpQuery(id, { turnKey, prompt, label, timeoutMinutes = 0, hil = null }) {
   const queue = [];
   let wake = null;
   let closed = false;
@@ -244,7 +292,7 @@ function createAcpQuery(id, { turnKey, prompt, label, timeoutMinutes = 0 }) {
   };
 
   void startAcpSession(id, {
-    turnKey, prompt, label, state, emit, result,
+    turnKey, prompt, label, state, emit, result, hil,
     onEngineSession: (sid) => { if (sid) sessionId = `${id}:${sid}`; },
   });
 
@@ -259,6 +307,7 @@ function createAcpQuery(id, { turnKey, prompt, label, timeoutMinutes = 0 }) {
     onTimeout: () => result('error_during_execution', `${id}_timeout`),
     child: state.proc,
   });
+  state.timeoutGuard = timeoutGuard;
 
   return {
     engine: id,
@@ -324,6 +373,7 @@ function createAcpEngineClient(id) {
     analysisIntent = 'deep-diagnosis',
     preprocessingMode = null,
     lineMemory = null,
+    hil = null,
   }) {
     void maxTurns; // turn budget enforced by abort + engine limits
     void sessionId; // ACP v1 无跨进程 session resume — follow-ups 走 Continue 全量重放
@@ -335,6 +385,7 @@ function createAcpEngineClient(id) {
       prompt: built.prompt,
       label: `diagnosis:${runId}`,
       timeoutMinutes,
+      hil,
     });
     activeQueries.set(runId, query);
     return { query, dataPaths: built.dataPaths, prompt: built.prompt, getSessionId: () => query.sessionId, runId, isResume: false };
@@ -352,11 +403,12 @@ function createAcpEngineClient(id) {
   // Raw-prompt conversational turn (standalone chat) — one ACP session/prompt
   // single-flight, same shape as the diagnosis turn but without the industrial
   // prompt wrapper.
-  function startChatTurn({ runId, prompt }) {
+  function startChatTurn({ runId, prompt, hil = null }) {
     const query = createAcpQuery(id, {
       turnKey: runId,
       prompt: String(prompt || '').trim(),
       label: `chat:${runId}`,
+      hil,
     });
     activeQueries.set(runId, query);
     return { query, runId, getSessionId: () => query.sessionId };

@@ -97,6 +97,26 @@ test('routing: default table, override priority and escalation are deterministic
   assert.equal(escalated.intent, 'improvement-advisory');
 });
 
+test('routing: window_projection reaches R4 and critical satisfies high gates', () => {
+  // The sentinel contract emits check_type `window_projection`; the old
+  // `projection` literal never matched, so every drift alert fell to R5.
+  const drift = {
+    alert_id: 'ALT-D1', check_type: 'window_projection', rule_name: 'WINDOW_DRIFT_PROJECTION',
+    parameter: 'thickness_um', group: '__ALL__', severity: 'warn', evidence: {},
+  };
+  assert.equal(routeAlert(drift, {}).rule, 'R4');
+  assert.equal(routeAlert(drift, {}).intent, 'improvement-advisory');
+
+  const outOfRange = { ...drift, rule_name: 'WINDOW_OUT_OF_RANGE', severity: 'critical' };
+  assert.equal(routeAlert(outOfRange, {}).rule, 'R4', 'critical drift still dispatches');
+
+  assert.equal(routeAlert({ ...drift, severity: 'info' }, {}).rule, 'R5', 'info stays on the board');
+
+  // critical must satisfy a `>= high` gate (R1/R2 used to require === 'high').
+  assert.equal(routeAlert({ ...MULTI_HIGH, severity: 'critical' }, {}).rule, 'R1');
+  assert.equal(routeAlert({ ...NELSON_HIGH, severity: 'critical' }, {}).rule, 'R2');
+});
+
 test('signature: stable under param reordering, direction-sensitive', () => {
   const a = { ...MULTI_HIGH };
   const b = { ...MULTI_HIGH, evidence: { contributing_params: [...MULTI_HIGH.evidence.contributing_params].reverse() } };
@@ -173,6 +193,29 @@ test('guardrails: R6 known pattern and quiet hours suppress without opening a ti
   const quiet = await evaluateDispatchForRun('WRUN-Q', { searchConfirmed: async () => null });
   assert.equal(quiet.decisions[0].status, 'suppressed');
   assert.ok(quiet.decisions[0].reason.includes('静默窗'));
+});
+
+test('evaluation: a critical drift alert opens an incident at severity_peak=critical and dispatches', async (t) => {
+  setup(t);
+  upsertWatchPolicy(user, LINE, { task_brief: 'brief' });
+  const criticalDrift = {
+    alert_id: 'ALT-C1', check_type: 'window_projection', rule_name: 'WINDOW_OUT_OF_RANGE',
+    parameter: 'thickness_um', group: '__ALL__', severity: 'critical', evidence: {},
+  };
+  makeWatchRun('WRUN-C1', { alerts: [criticalDrift], windowTo: '2026-12-12T00:00:00.000Z' });
+  const first = await evaluateDispatchForRun('WRUN-C1', { searchConfirmed: async () => null });
+  assert.equal(first.incidents[0].action, 'created');
+  assert.equal(first.decisions[0].intent, 'improvement-advisory');
+  assert.equal(first.decisions[0].status, 'pending');
+  assert.equal(getIncident(user, first.incidents[0].incident_id).severity_peak, 'critical');
+
+  // A calmer later window must not downgrade the recorded peak.
+  makeWatchRun('WRUN-C2', {
+    alerts: [{ ...criticalDrift, alert_id: 'ALT-C2', severity: 'warn' }],
+    windowTo: '2026-12-12T01:00:00.000Z',
+  });
+  await evaluateDispatchForRun('WRUN-C2', { searchConfirmed: async () => null });
+  assert.equal(getIncident(user, first.incidents[0].incident_id).severity_peak, 'critical');
 });
 
 test('non-watch scenes are never evaluated', async (t) => {

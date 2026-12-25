@@ -59,7 +59,7 @@ def run_gate(run_dir, pre=False):
     cmd = ["node", str(GATE), "--run-dir", str(run_dir)]
     if pre:
         cmd.append("--pre-audit")
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=120, shell=False)
+    return subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120, shell=False)
 
 
 def parse_verdict(proc, case):

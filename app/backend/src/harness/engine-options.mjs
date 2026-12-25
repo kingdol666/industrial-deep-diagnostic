@@ -64,6 +64,9 @@ export function getEngineOptions(id) {
       for (const a of CLAUDE_MODEL_ALIASES) {
         if (a.id !== def) models.push({ ...a });
       }
+      for (const m of Object.values(config.claude?.intent_models || {})) {
+        if (typeof m === 'string' && m && !models.some((x) => x.id === m)) models.push({ id: m, label: m });
+      }
       return {
         models,
         permissionModes: [
@@ -91,9 +94,19 @@ export function getEngineOptions(id) {
     case 'omp': {
       // omp v18+ 支持 --model（fuzzy match）；模型槽位来自 config.omp.model（配置了才暴露），
       // 与一次性 CLI 家族的 config.harness.engines.<id>.model 模式一致。
+      // `omp.intent_models` 的值也是合法选项（按意图的默认模型）；
+      // `omp.models` 数组声明额外可选项（如本地 LM Studio 模型，云网关预算受限时的备选）。
       const cfgModel = config.omp?.model || config.harness?.engines?.omp?.model || null;
+      const models = [];
+      if (cfgModel) models.push({ id: cfgModel, label: `${cfgModel}（默认）`, default: true });
+      for (const m of Object.values(config.omp?.intent_models || {})) {
+        if (typeof m === 'string' && m && !models.some((x) => x.id === m)) models.push({ id: m, label: m });
+      }
+      for (const m of Array.isArray(config.omp?.models) ? config.omp.models : []) {
+        if (typeof m === 'string' && m && !models.some((x) => x.id === m)) models.push({ id: m, label: m });
+      }
       return {
-        models: cfgModel ? [{ id: cfgModel, label: `${cfgModel}（默认）`, default: true }] : [],
+        models,
         permissionModes: [{ id: 'auto-approve', label: 'auto-approve（--auto-approve 常驻设计）', default: true }],
       };
     }

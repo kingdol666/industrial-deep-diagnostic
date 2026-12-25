@@ -21,6 +21,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, readdirSync, statSync, writ
 import { join, isAbsolute } from 'path';
 import { tmpdir, homedir } from 'os';
 import { adaptOmpAssistantMessage, adaptOmpToolResult } from './blocks/omp-adapter.mjs';
+import { normalizeOmpUiRequest, buildOmpUiResponse } from './hil-protocol.mjs';
 import {
   buildRuntimeProtocol, buildPrompt, resolveAnalysisTarget,
   isDangerousCommand, buildOntologyDirective, buildEnhancementDirective, buildLineMemoryDirective, buildMemoryToolDirective,
@@ -153,8 +154,9 @@ const TOOLS_STATE_ID = 'idd-tools-startup';
 const TOOL_AUTH_PREFIX = 'IDD_TOOL_AUTH_';
 const TOOL_SERVER_NAME = /^idd_[a-z0-9]+$/;
 
-export function validateToolTransport(transport, resume) {
-  if (resume) throw new Error('OMP tool transport does not support session resume');
+export function validateToolTransport(transport, _resume) {
+  // Tool transports are process-level MCP servers; a resumed session spawns a
+  // new OMP process with the same `mcp.json`, so resume is supported.
   if (!transport || !Array.isArray(transport.servers) || transport.servers.length === 0 || transport.servers.length > 8) {
     throw new Error('OMP tool transport requires 1..8 servers');
   }
@@ -215,8 +217,7 @@ export function prepareToolAttempt({ servers }) {
   }
 }
 
-function validateKnowledgeTransport(transport, resume) {
-  if (resume) throw new Error('OMP knowledge transport does not support session resume');
+function validateKnowledgeTransport(transport, _resume) {
   if (typeof transport.url !== 'string' || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/mcp(?![\s\S])/.test(transport.url)) {
     throw new Error('OMP knowledge transport must use the loopback MCP endpoint');
   }
@@ -269,7 +270,9 @@ function prepareKnowledgeAttempt({ url, token }) {
 
 function spawnOmpRpc({ sessionDir, resume = false, label = 'omp', timeoutMinutes = 0, model = null, knowledgeTransport, toolTransport }) {
   const binary = resolveOmpBinary();
-  const args = ['--mode=rpc', '-p'];
+  // rpc-ui enables the host UI bridge (native `ask` tool + extension_ui_request);
+  // the backend answers those frames through the HIL service.
+  const args = ['--mode=rpc-ui', '-p'];
 
   // Run-level model wins (forwarded from the API payload); config.omp.model is
   // the configured default; neither → omp's own default (fuzzy --model, v18+).
@@ -313,13 +316,19 @@ function spawnOmpRpc({ sessionDir, resume = false, label = 'omp', timeoutMinutes
 // Wraps an OMP RPC process as an async iterable of standardized messages
 // (Claude-SDK-compatible shapes), plus a close() handle.
 // Exported for tests (spawned with a directly-owned fake RPC process).
-export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', timeoutMinutes = 0, knowledgeToken, toolNames = null, expectedToolCommands = null, redactTokens = [] }) {
+export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', timeoutMinutes = 0, knowledgeToken, toolNames = null, expectedToolCommands = null, redactTokens = [], hil = null }) {
   const queue = [];
   let wake = null;
   let closed = false;
   let sawReady = false;
   const commandsExpected = Array.isArray(expectedToolCommands) && expectedToolCommands.length > 0;
   let startupVerified = !knowledgeToken && !commandsExpected;
+  let startupPoll = null;
+  let startupMissingLogged = false;
+  let startupAttempts = 0;
+  let startupSawState = false;
+  const STARTUP_POLL_MS = 500;
+  const MAX_STARTUP_POLLS = 8; // ~4s budget for async MCP loading in rpc-ui mode
   let wakeStartup;
   const startup = new Promise((resolve) => { wakeStartup = resolve; });
   let sawAgentEnd = false;
@@ -331,7 +340,35 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
   const secrets = [...redactTokens, ...(knowledgeToken ? [knowledgeToken] : [])].filter(Boolean);
 
   const push = (msg) => { queue.push(msg); if (wake) { wake(); wake = null; } };
-  const end = () => { closed = true; wakeStartup(); if (wake) { wake(); wake = null; } };
+  const stopStartupPoll = () => {
+    if (startupPoll) { clearInterval(startupPoll); startupPoll = null; }
+  };
+  const end = () => { stopStartupPoll(); closed = true; wakeStartup(); if (wake) { wake(); wake = null; } };
+  // `--mode=rpc-ui` emits `ready` before MCP servers finish connecting: a
+  // single get_state right after ready can still lack the MCP tool commands
+  // (they appear a moment later). Poll until the expected surface is present
+  // (or the 30s startup deadline fires) instead of failing on the first frame.
+  const beginStartupPoll = () => {
+    const stateId = knowledgeToken ? KNOWLEDGE_STATE_ID : TOOLS_STATE_ID;
+    const ask = () => {
+      if (closed || startupVerified) return;
+      startupAttempts += 1;
+      if (startupAttempts > MAX_STARTUP_POLLS) {
+        stopStartupPoll();
+        if (startupSawState) {
+          failStartup(knowledgeToken ? 'omp_knowledge_tools_unavailable' : 'omp_tools_unavailable');
+        } else {
+          failStartup(knowledgeToken ? 'omp_knowledge_startup_timeout' : 'omp_tools_startup_timeout');
+        }
+        return;
+      }
+      try { proc.stdin.write(`${JSON.stringify({ type: 'get_state', id: stateId })}\n`); } catch { /* child gone */ }
+    };
+    ask();
+    stopStartupPoll();
+    startupPoll = setInterval(ask, STARTUP_POLL_MS);
+    startupPoll.unref?.();
+  };
 
   const redact = (text) => {
     if (typeof text !== 'string' || secrets.length === 0) return text;
@@ -380,9 +417,68 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
 
   const failStartup = (reason) => {
     if (closed) return;
+    stopStartupPoll();
     emitResult('error_during_execution', reason);
     end();
     killTree(proc);
+  };
+
+  // Native HIL: OMP pauses its agent while an extension_ui_request is pending.
+  // The request is answered asynchronously through the HIL service and the
+  // response frame is written back to the SAME live process (no restart).
+  let pendingHilCount = 0;
+  const sendFrame = (obj) => {
+    if (closed || proc.killed || proc.exitCode !== null) return false;
+    try {
+      proc.stdin.write(`${JSON.stringify(obj)}
+`);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const writeUiResponse = (normalized, nativeId, response) => {
+    const frame = buildOmpUiResponse({ kind: normalized.kind, payload: normalized.payload, nativeId }, response);
+    return sendFrame(frame);
+  };
+  const handleUiRequest = (evt) => {
+    const normalized = normalizeOmpUiRequest(evt);
+    if (!normalized) return; // notify/setStatus/setWidget/... are one-way
+    if (normalized.kind === 'cancel') {
+      try { hil?.cancel?.({ harness: 'omp', nativeId: normalized.payload.targetId }); } catch { /* best effort */ }
+      return;
+    }
+    if (!hil || typeof hil.request !== 'function') {
+      writeUiResponse(normalized, evt.id, { cancelled: true });
+      return;
+    }
+    const request = {
+      harness: 'omp',
+      nativeMethod: evt.method,
+      nativeId: evt.id,
+      toolUseId: evt.toolCallId || null,
+      kind: normalized.kind,
+      payload: normalized.payload,
+    };
+    pendingHilCount += 1;
+    timeoutGuard.pause();
+    Promise.resolve()
+      .then(() => hil.request(request))
+      .then((settled) => {
+        if (!settled || settled.status !== 'answered') {
+          writeUiResponse(normalized, evt.id, { cancelled: true });
+          return;
+        }
+        writeUiResponse(normalized, evt.id, settled.response);
+      })
+      .catch((err) => {
+        logger.warn(`OMP HIL request failed [${label}]: ${err.message}`, { context: 'OmpClient', runKey });
+        writeUiResponse(normalized, evt.id, { cancelled: true });
+      })
+      .finally(() => {
+        pendingHilCount = Math.max(0, pendingHilCount - 1);
+        if (pendingHilCount === 0) timeoutGuard.resume();
+      });
   };
   const handleLine = (line) => {
     if ((knowledgeToken || commandsExpected) && closed) return;
@@ -394,11 +490,8 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
       case 'ready':
         if (sawReady) break;
         sawReady = true;
-        if (knowledgeToken) {
-          proc.stdin.write(`${JSON.stringify({ type: 'get_state', id: KNOWLEDGE_STATE_ID })}\n`);
-        } else if (commandsExpected) {
-          proc.stdin.write(`${JSON.stringify({ type: 'get_state', id: TOOLS_STATE_ID })}\n`);
-        } else wakeStartup();
+        if (knowledgeToken || commandsExpected) beginStartupPoll();
+        else wakeStartup();
         break;
       case 'response':
         if (knowledgeToken && !startupVerified && evt.id === KNOWLEDGE_STATE_ID && evt.command === 'get_state') {
@@ -408,15 +501,20 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
             failStartup('omp_knowledge_model_mismatch');
             break;
           }
+          startupSawState = true;
           const names = new Set((dumpTools ?? []).map(tool => tool.name));
           // Default OMP 18.12.2 exposes MCP via eval's mounted-device catalog,
           // not as native model tools. get_state carries that in systemPrompt.
           const catalog = new Set((systemPrompt ?? []).join('\n').match(/\bmcp__\w+\b/g));
           if (!KNOWLEDGE_TOOLS.every(name => names.has(name) || (names.has('eval') && catalog.has(name)))) {
-            failStartup('omp_knowledge_tools_unavailable');
+            if (!startupMissingLogged) {
+              startupMissingLogged = true;
+              logger.info(`OMP knowledge tools not ready yet [${label}] — polling get_state`, { context: 'OmpClient', runKey });
+            }
             break;
           }
           startupVerified = true;
+          stopStartupPoll();
           wakeStartup();
           break;
         }
@@ -427,15 +525,19 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
           // keeps working.
           const { dumpTools, systemPrompt } = evt.data ?? {};
           if (!evt.success) { failStartup('omp_tools_unavailable'); break; }
+          startupSawState = true;
           const native = new Set((dumpTools ?? []).map(tool => tool.name));
           const prompt = (systemPrompt ?? []).join('\n');
           const missing = expectedToolCommands.filter((name) => !native.has(name) && !prompt.includes(name));
           if (missing.length) {
-            logger.error(`OMP tool commands missing [${label}]: ${missing.join(', ')}`, { context: 'OmpClient', runKey });
-            failStartup('omp_tools_unavailable');
+            if (!startupMissingLogged) {
+              startupMissingLogged = true;
+              logger.info(`OMP tool commands not ready yet [${label}]: ${missing.length} pending — polling get_state`, { context: 'OmpClient', runKey });
+            }
             break;
           }
           startupVerified = true;
+          stopStartupPoll();
           wakeStartup();
           break;
         }
@@ -507,8 +609,11 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
           push({ type: 'system', subtype: 'notice', data: { message: redact(evt.message) } });
         }
         break;
+      case 'extension_ui_request':
+        handleUiRequest(evt);
+        break;
       default:
-        // extension_ui_request / available_commands_update / turn_end / etc.
+        // available_commands_update / turn_end / etc.
         break;
     }
   };
@@ -553,7 +658,11 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
     child: proc,
   });
 
-  if (knowledgeToken || commandsExpected) proc.stdin.on('error', () => failStartup(knowledgeToken ? 'omp_knowledge_rpc_write_failed' : 'omp_tools_rpc_write_failed'));
+  proc.stdin?.on?.('error', () => {
+    if (knowledgeToken || commandsExpected) {
+      failStartup(knowledgeToken ? 'omp_knowledge_rpc_write_failed' : 'omp_tools_rpc_write_failed');
+    }
+  });
 
   return {
     async sendPrompt(message) {
@@ -605,6 +714,7 @@ export function startDiagnosis({
   model = null,
   lineMemory = null, knowledgeTransport = null,
   toolTransport = null, toolCatalog = '',
+  hil = null,
 }) {
   const lang = reportLanguage || config.diagnosis.default_language;
   const ompSession = parseOmpSessionId(sessionId);
@@ -664,6 +774,7 @@ ${buildPrompt(sceneName, userQuestion, promptTarget, lang, followUpMessage)}${bu
     toolNames: toolTransport?.toolNames ? new Set(toolTransport.toolNames) : null,
     expectedToolCommands: toolTransport?.commands ?? null,
     redactTokens: toolTransport?.servers?.map((server) => server.token) ?? [],
+    hil,
   });
 
   query.sendPrompt(prompt).catch(err => {
@@ -684,7 +795,7 @@ ${buildPrompt(sceneName, userQuestion, promptTarget, lang, followUpMessage)}${bu
 }
 
 // ── Session chat: continue the run's OMP session with a follow-up message ──
-export function startSessionChat({ runId, sessionId, message, maxTurns = 1 }) {
+export function startSessionChat({ runId, sessionId, message, maxTurns = 1, hil = null }) {
   const ompSession = parseOmpSessionId(sessionId);
   if (!ompSession) {
     const err = new Error('No valid OMP session ID for selected diagnosis session');
@@ -694,7 +805,7 @@ export function startSessionChat({ runId, sessionId, message, maxTurns = 1 }) {
 
   const sessionDir = runSessionDir(ompSession.id);
   const { proc } = spawnOmpRpc({ sessionDir, resume: true, label: `omp-chat:${runId}` });
-  const query = createOmpQuery(proc, { runKey: runId, maxTurns, label: `omp-chat:${runId}` });
+  const query = createOmpQuery(proc, { runKey: runId, maxTurns, label: `omp-chat:${runId}`, hil });
 
   const text = (message || '').replace(/[\x00-\x08]/g, '').trim();
   query.sendPrompt(text).catch(err => {
@@ -708,10 +819,10 @@ export function startSessionChat({ runId, sessionId, message, maxTurns = 1 }) {
 }
 
 // ── Chat engine (chat.service.mjs OMP branch) ──
-export function startChatQuery({ chatId, prompt, resume = false, maxTurns = 0 }) {
+export function startChatQuery({ chatId, prompt, resume = false, maxTurns = 0, hil = null }) {
   const sessionDir = chatSessionDir(chatId);
   const { proc } = spawnOmpRpc({ sessionDir, resume, label: `omp-webchat:${chatId}` });
-  const query = createOmpQuery(proc, { runKey: chatId, maxTurns, label: `omp-webchat:${chatId}` });
+  const query = createOmpQuery(proc, { runKey: chatId, maxTurns, label: `omp-webchat:${chatId}`, hil });
 
   query.sendPrompt(prompt).catch(err => {
     logger.error(`OMP webchat sendPrompt failed for ${chatId}: ${err.message}`, { context: 'OmpClient', chatId });

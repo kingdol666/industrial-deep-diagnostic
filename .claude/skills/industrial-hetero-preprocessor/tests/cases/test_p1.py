@@ -385,7 +385,7 @@ def case_p5_build_end_to_end():
         py = str(SHARED_PY if SHARED_PY.exists() else sys.executable)
         r = subprocess.run([py, str(SCRIPTS / "build.py"), "--raw-path", str(raw),
                             "--run-dir", str(run_dir)],
-                           capture_output=True, text=True, shell=False, timeout=300)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', shell=False, timeout=300)
         out.append(("build.py exits 0", r.returncode == 0, (r.stdout + r.stderr)[-300:]))
         try:
             payload = json.loads(r.stdout.strip().splitlines()[-1])
@@ -432,7 +432,7 @@ def case_p5_build_end_to_end():
                                                        "cadence_s", "ts_format")})))
 
         g = subprocess.run(["node", str(SCRIPTS / "quality_gate.mjs"), "--run-dir", str(run_dir)],
-                           capture_output=True, text=True, shell=False, timeout=180)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', shell=False, timeout=180)
         out.append(("quality gate exit 0 on the profile-only run", g.returncode == 0,
                     (g.stdout + g.stderr)[-400:]))
     return out

@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync } from 'fs';
 import { join, extname, basename, isAbsolute, resolve } from 'path';
 import { config, PROJECT_ROOT } from '../../../../config/loader.mjs';
 import logger from '../utils/logger.mjs';
+import { buildClaudeCanUseTool } from './hil-protocol.mjs';
 import { loadOmpAgents, buildOmpSystemPrompt, buildOmpChatSystemPrompt } from './omp-engine.mjs';
 import { withTimeout } from './cli-common.mjs';
 import { adaptClaudeEvent } from './blocks/claude-adapter.mjs';
@@ -229,6 +230,14 @@ export const ANALYSIS_INTENTS = {
     htmlStep: 'uv run --project .claude/shared/scripts python .claude/skills/industrial-improvement-advisor/scripts/report_builder.py --advisory "<RUN_DIR>/advisory/advisory_actions.json" --charts "<RUN_DIR>/advisory/charts.json" --out "<RUN_DIR>/advisory"',
     unitRule: true,
   },
+  // Auto mode — a dispatcher skill: deterministically routes the user's
+  // question + data profile to the most suitable specialist skill, then
+  // executes that skill's protocol in the same run directory.
+  'auto': {
+    skill: 'industrial-auto-router',
+    unitRule: true,
+    autoRouter: true,
+  },
 };
 
 export function resolveAnalysisIntent(value) {
@@ -281,19 +290,25 @@ export function buildIntentDirective(intent, sceneName, opts = {}) {
   // Filename-grade normalization: this string lands in a command the agent
   // is told to copy-execute, so it must stay a safe single path segment.
   const safeRunScene = sanitize(sceneName || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'run';
+  // Absolute workspace base: a weak model copying this command verbatim must
+  // not depend on shell env expansion (`$PROJECT_ROOT` used to be empty when
+  // the engine child did not inherit it, creating runs outside the repo).
+  const workspaceBase = join(PROJECT_ROOT, config.data?.workspace_dir || 'workspace/diagnostic-runs')
+    .replace(/\\/g, '/');
   return `
 ## Analysis Intent Directive
 
 - ANALYSIS_INTENT: ${resolved}
 - This run does NOT execute the default 9-stage deep-diagnosis pipeline. Do not run the industrial-analysis-auto pipeline steps, do not dispatch its sub-agent topology, and do not apply its judge/review gates — the pipeline-specific runtime rules above are superseded by this directive.
 - Executing skill: ${spec.skill}. FIRST read .claude/skills/${spec.skill}/SKILL.md in full (plus the references it points to) and follow that protocol as the binding contract of this run.
+${spec.autoRouter ? `- AUTO MODE (skill dispatcher): run the deterministic router first: read .claude/skills/industrial-auto-router/SKILL.md and its references/agent-protocol.md, run scripts/route.py with the user question + data path to write <RUN_DIR>/auto_route_decision.json, then READ the selected skill's SKILL.md from that decision and execute that skill's full protocol in this same RUN_DIR. Do not stop at the routing decision.` : ''}
 - Create the run workspace first, then keep every artifact inside it:
-  node .claude/skills/industrial-analysis-auto/scripts/setup.mjs --name "${safeRunScene}" --mode fast --base-dir "$PROJECT_ROOT/workspace/diagnostic-runs"
+  node .claude/skills/industrial-analysis-auto/scripts/setup.mjs --name "${safeRunScene}" --mode fast --base-dir "${workspaceBase}"
 - Perform the analysis for real on the data files listed above: run the skill's scripts as tools against the actual data, read their real outputs, and iterate on what they return. Every number you report must come from a tool executed during this run — never fabricate, hard-code, or copy example values.
 ${preprocessStep ? `- Folder input (MANDATORY, before the skill analysis): run \`${preprocessStep}\` with <INPUT_FOLDER> set to the folder path shown in ## Data and <RUN_DIR> set to the run workspace. Analyze the canonical primary table it produces; do not merge files or sampling cadences manually.` : ''}
 ${spec.unitRule ? '- Unit rule: only use units declared by report_context / ontology / input columns. If a unit is absent, write "单位未声明 (unit undeclared)" — never infer mm/µm/°C from the product name or experience.' : ''}
 ${spec.htmlStep ? `- HTML report step (MANDATORY, after the analysis, before writing report.md): run \`${spec.htmlStep}\` with <RUN_DIR> set to the run workspace. If uv is unavailable, execute the same script with the shared venv python (.claude/shared/scripts/.venv/Scripts/python.exe on Windows, .venv/bin/python elsewhere). Verify the HTML file path it prints exists before finishing.` : ''}
-- Finish by writing report.md at the root of the run dir: a narrative in the report language that answers the analysis question, citing only artifacts produced in this run.
+- MANDATORY DELIVERABLE: you MUST write report.md at the root of the run dir before finishing — a narrative in the report language that answers the analysis question, citing only artifacts produced in this run. If report.md is missing, the run is marked FAILED even when other artifacts exist. Do not answer only in chat.
 `;
 }
 
@@ -307,6 +322,10 @@ Authoritative skill reference excerpt:
 ${skillContent}`;
 }
 
+// Sidecars that travel with a pulled dataset (provenance for the analysis
+// skills); they are never data files themselves.
+const DATASET_SIDECAR = /\.(report_context|manifest)\.json$/i;
+
 function discoverDataFiles(folderPath) {
   const absolutePath = isAbsolute(folderPath)
     ? folderPath
@@ -314,7 +333,7 @@ function discoverDataFiles(folderPath) {
   const entries = readdirSync(absolutePath);
   const exts = config.data.allowed_extensions;
   return entries
-    .filter(e => exts.includes(extname(e).toLowerCase()))
+    .filter(e => exts.includes(extname(e).toLowerCase()) && !DATASET_SIDECAR.test(e))
     .map(e => join(absolutePath, e))
     .sort();
 }
@@ -497,6 +516,8 @@ export function withQueryTimeout(query, { minutes, runId }) {
       guard.cancel();
       return query.interrupt?.();
     },
+    pauseTimeout() { guard.pause?.(); },
+    resumeTimeout() { guard.resume?.(); },
     streamInput(stream) { return query.streamInput(stream); },
     async *[Symbol.asyncIterator]() {
       const iterator = query[Symbol.asyncIterator]();
@@ -543,6 +564,7 @@ export function startDiagnosis({
   model = null, permissionMode = null,
   memoryServer = null,
   toolServers = null, toolCatalog = '',
+  hil = null,
 }) {
   if (!sdkAvailable || !queryFn) {
     throw new Error('Claude Agent SDK not available. Install with: npm install @anthropic-ai/claude-agent-sdk');
@@ -596,6 +618,17 @@ export function startDiagnosis({
     options.resume = resumeSessionId;
   }
 
+  // Native HIL: Claude asks AskUserQuestion (and permission prompts) through
+  // canUseTool; the callback resolves only after the user answers in the UI,
+  // then returns updatedInput.answers so the CLI continues in the same turn.
+  const waitControl = { pause() {}, resume() {} };
+  if (hil) {
+    options.canUseTool = buildClaudeCanUseTool(hil, {
+      onWaitStart: () => waitControl.pause(),
+      onWaitEnd: () => waitControl.resume(),
+    });
+  }
+
   if (systemPrompt) options.systemPrompt = systemPrompt;
   // In-process SDK MCP servers: one per tool module. `memoryServer` remains as
   // the legacy single-server path for callers that have not migrated.
@@ -610,6 +643,8 @@ export function startDiagnosis({
     yield { type: 'user', message: { role: 'user', content: prompt }, parent_tool_use_id: null, session_id: '' };
   })() : prompt;
   const query = withQueryTimeout(queryFn({ prompt: input, options }), { minutes: timeout, runId });
+  waitControl.pause = () => query.pauseTimeout?.();
+  waitControl.resume = () => query.resumeTimeout?.();
 
   // Register for later reference
   activeQueries.set(runId, query);
@@ -619,7 +654,7 @@ export function startDiagnosis({
   return { query, dataPaths, prompt, getSessionId, runId, isResume: !!resumeSessionId };
 }
 
-export function startSessionChat({ runId, sessionId, message, maxTurns = 1, harness = 'claude', timeoutMinutes = 0 }) {
+export function startSessionChat({ runId, sessionId, message, maxTurns = 1, harness = 'claude', timeoutMinutes = 0, hil = null }) {
   if (!sdkAvailable || !queryFn) {
     throw new Error('Claude Agent SDK not available. Install with: npm install @anthropic-ai/claude-agent-sdk');
   }
@@ -650,12 +685,22 @@ export function startSessionChat({ runId, sessionId, message, maxTurns = 1, harn
     options.systemPrompt = buildOmpChatSystemPrompt();
   }
 
+  const waitControl = { pause() {}, resume() {} };
+  if (hil) {
+    options.canUseTool = buildClaudeCanUseTool(hil, {
+      onWaitStart: () => waitControl.pause(),
+      onWaitEnd: () => waitControl.resume(),
+    });
+  }
+
   // Same turn-timeout guard as startDiagnosis — a hung session turn must end
   // (interrupt + close + standard error result) instead of running forever.
   const query = withQueryTimeout(queryFn({
     prompt: sanitize(message || ''),
     options,
   }), { minutes: timeoutMinutes || config.claude.timeout_minutes, runId });
+  waitControl.pause = () => query.pauseTimeout?.();
+  waitControl.resume = () => query.resumeTimeout?.();
 
   activeQueries.set(runId, query);
   return { query, runId, sessionId: resumeSessionId };

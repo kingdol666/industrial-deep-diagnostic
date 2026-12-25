@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Auto Route Decision",
+  "description": "Deterministic routing decision of the industrial-auto-router skill (auto mode).",
+  "type": "object",
+  "required": [
+    "contract_version", "decision_id", "created_at", "router_version", "question",
+    "selected_intent", "selected_skill", "selected_skill_path", "confidence", "score",
+    "reasons", "alternatives", "secondary", "data_profile"
+  ],
+  "properties": {
+    "contract_version": { "const": "auto-route/1.0" },
+    "decision_id": { "type": "string", "minLength": 6, "maxLength": 40 },
+    "created_at": { "type": "string", "minLength": 10 },
+    "router_version": { "type": "string", "minLength": 3 },
+    "question": { "type": "string", "maxLength": 2000 },
+    "selected_intent": {
+      "type": "string",
+      "enum": [
+        "deep-diagnosis", "stability-report", "quick-screen", "online-diagnosis",
+        "doe-analysis", "experience-mining", "optimizer-campaign", "improvement-advisory"
+      ]
+    },
+    "selected_skill": {
+      "type": "string",
+      "enum": [
+        "industrial-analysis-auto", "industrial-line-stability-report", "industrial-sentinel",
+        "industrial-doe-analyzer", "industrial-tuning-memory", "industrial-optimizer-loop",
+        "industrial-improvement-advisor"
+      ]
+    },
+    "selected_skill_path": { "type": "string", "pattern": "^\\.claude/skills/[a-z0-9-]+/SKILL\\.md$" },
+    "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+    "score": { "type": "number", "minimum": 0 },
+    "reasons": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "alternatives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["intent", "score", "skill"],
+        "properties": {
+          "intent": { "type": "string" },
+          "score": { "type": "number" },
+          "skill": { "type": "string" }
+        }
+      }
+    },
+    "secondary": { "type": "array", "items": { "type": "string" } },
+    "suggested_preprocessing_mode": { "type": ["string", "null"], "enum": ["single_primary", "integrate_merge", null] },
+    "data_profile": {
+      "type": "object",
+      "required": ["kind", "files", "file_count", "rows_total", "columns", "has_time", "online_source"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["timeseries", "table", "unknown"] },
+        "files": { "type": "array" },
+        "file_count": { "type": "number", "minimum": 0 },
+        "rows_total": { "type": "number", "minimum": 0 },
+        "columns": { "type": "number", "minimum": 0 },
+        "numeric_columns": { "type": ["number", "null"] },
+        "has_time": { "type": "boolean" },
+        "time_series_files": { "type": "number", "minimum": 0 },
+        "multi_source": { "type": "boolean" },
+        "design_hint": { "type": "boolean" },
+        "spec_limits_count": { "type": "number", "minimum": 0 },
+        "online_source": { "type": "boolean" },
+        "source_ids": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

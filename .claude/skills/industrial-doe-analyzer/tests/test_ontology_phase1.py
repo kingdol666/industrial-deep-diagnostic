@@ -62,7 +62,7 @@ def node(args, timeout=120, store=None):
         env = dict(os.environ)
         env["ONTOLOGY_STORE_DIR"] = str(store)
     return subprocess.run(["node", *[str(a) for a in args]], capture_output=True,
-                          text=True, timeout=timeout, shell=False, cwd=str(REPO), env=env)
+                          text=True, encoding='utf-8', errors='replace', timeout=timeout, shell=False, cwd=str(REPO), env=env)
 
 
 def validate_doc(schema, doc):
@@ -542,7 +542,7 @@ def case_f22_cli_advisory_only():
     proc = subprocess.run(
         [sys.executable, str(SCRIPTS / "ontology_consistency.py"),
          "--run-dir", str(run), "--consistency-json"],
-        capture_output=True, text=True, timeout=180, shell=False)
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180, shell=False)
     after = (run / "02_analysis" / "effect_table.json").read_bytes()
     out = {}
     try:

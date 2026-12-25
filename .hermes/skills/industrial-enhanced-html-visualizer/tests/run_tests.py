@@ -39,7 +39,7 @@ def record(case, ok, detail=""):
 
 
 def run_gate(*args):
-    return subprocess.run(["node", str(GATE), *args], capture_output=True, text=True, timeout=120, shell=False)
+    return subprocess.run(["node", str(GATE), *args], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120, shell=False)
 
 
 def make_run(name):
@@ -123,7 +123,7 @@ def case_valid():
     # a real builder page (byte-level) also satisfies the gate
     (enh / "k.json").write_text(json.dumps(knowledge_fixture(), ensure_ascii=False), encoding="utf-8")
     proc = subprocess.run([sys.executable, str(BUILDER), "--knowledge", str(enh / "k.json"),
-                           "--output", str(enh / "enhanced-analysis.html")], capture_output=True, text=True)
+                           "--output", str(enh / "enhanced-analysis.html")], capture_output=True, text=True, encoding='utf-8', errors='replace')
     if proc.returncode != 0:
         record("valid.real_builder_roundtrip", False, f"builder rc={proc.returncode} {proc.stderr[-200:]}")
     else:

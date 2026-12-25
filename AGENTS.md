@@ -6,7 +6,7 @@ This file provides guidance to AI coding agents working with code in this reposi
 
 Industrial Deep Diagnostic — an end-to-end industrial deep-diagnosis system that runs 9-stage root-cause analysis plus an E0-E8 enhancement pipeline over sensor and process data. Core architecture:
 
-1. **Skills** (`.claude/skills/`) — 27 standardized skills (discovered by OMP through the `claude` provider) × 17 dedicated agents, with JSON Schema validation + a script toolchain (incl. the standalone `industrial-doe-analyzer`, its thin `industrial-doe-orchestrator` contract, the specialist quartet `industrial-sentinel` / `industrial-tuning-memory` / `industrial-optimizer-loop` / `industrial-line-stability-report`, the graded-advisory engine `industrial-improvement-advisor`, and the E-1H heterogeneous-data stage `industrial-hetero-preprocessor`). There are **no fixed-script HTTP analysis endpoints**: every specialist analysis is a real harness agent run dispatched via `POST /api/diagnosis/start { analysisIntent }` (ids: `deep-diagnosis` / `stability-report` / `quick-screen` / `doe-analysis` / `experience-mining` / `optimizer-campaign` / `improvement-advisory`), streamed live in the frontend (Analysis workbench + Specialist panels) and persisted like any diagnostic run.
+1. **Skills** (`.claude/skills/`) — 28 standardized skills (discovered by OMP through the `claude` provider) × 17 dedicated agents, with JSON Schema validation + a script toolchain (incl. the standalone `industrial-doe-analyzer`, its thin `industrial-doe-orchestrator` contract, the specialist quartet `industrial-sentinel` / `industrial-tuning-memory` / `industrial-optimizer-loop` / `industrial-line-stability-report`, the graded-advisory engine `industrial-improvement-advisor`, the E-1H heterogeneous-data stage `industrial-hetero-preprocessor`, and the Auto-mode dispatcher `industrial-auto-router`). There are **no fixed-script HTTP analysis endpoints**: every specialist analysis is a real harness agent run dispatched via `POST /api/diagnosis/start { analysisIntent }` (ids: `auto` / `deep-diagnosis` / `stability-report` / `quick-screen` / `online-diagnosis` / `doe-analysis` / `experience-mining` / `optimizer-campaign` / `improvement-advisory`), streamed live in the frontend (Analysis workbench + Specialist panels) and persisted like any diagnostic run.
 2. **Web application** — Express.js backend (port 3210) + Vue 3 / Vite frontend (port 5180)
 3. **RAG Retrieval Engine** (`rag-retrieval-engine/`) — ChromaDB + FastAPI microservice (port 8764)
 
@@ -147,7 +147,7 @@ execution contract), `docs/benchmark/reproduction-guide.md` (reproduction + drif
 - **Mandatory anti-spurious-correlation (v6.4–v6.7)**: lag-compensated CCF · production-state detection + steady-state filtering · batch identifier integrity · outlier leverage leave-one-out
 - **Automatic HTML build (non-interactive)**: after CP-8 `ENDORSED`, Steps 8→8.5→9 run back to back automatically by default, with no user prompt
 
-### Skill System (27 skills)
+### Skill System (28 skills)
 
 | Skill | Trigger conditions | Model |
 |-------|---------|:----:|
@@ -176,7 +176,22 @@ execution contract), `docs/benchmark/reproduction-guide.md` (reproduction + drif
 | `industrial-tuning-memory` | tuning experience, 调优经验库, action attribution, playbook retrieval, 经验检索, fault signature, 故障签名, experience feedback (advisory evidence E0-E3; dispatch policy is AWS-side) | default |
 | `industrial-optimizer-loop` | closed-loop optimization, 闭环寻优, parameter tuning campaign, trial design, 布点试验, recipe convergence, 配方收敛 (design/analysis artifacts only — never dispatches parameters) | default |
 | `industrial-improvement-advisor` | 优化建议, 改善建议, 产线改善, 怎么调参数, 优化方案, 提升良率, 降低能耗, improvement advice, actionable tuning guidance, what should we do next (three-gate graded A/B/C advisory: data + mechanism backing, 95%CI gains, verification/rollback clauses; pure advisory — never dispatches) | default |
+| `industrial-auto-router` | auto, 自动模式, 自动诊断, 自动路由, 智能路由, 帮我分析, route diagnosis, dispatch skill (Auto-mode dispatcher: deterministic question + data-profile router → `auto_route_decision.json`, then executes the selected specialist skill's protocol; zero new statistics) | default |
 | `industrial-watch-dispatch` | 值守快筛, 定时诊断, 派单复诊, incident 复诊, unattended watch, watch run, scheduled screening (thin unattended contract: protocol W watch quick-screen + protocol D dispatched re-diagnosis; NO AskUserQuestion; routing stays backend-deterministic) | default |
+
+### Auto mode (`analysisIntent: auto`, 2026-12-24)
+
+`auto` is the default workbench intent and dispatches through `industrial-auto-router`: `route.py`
+zero-LLM deterministic router (question keywords + data profile: time axis / rows / numeric cols /
+design hints / spec limits / multi-time-series files / online source) writes
+`<runDir>/auto_route_decision.json` (`auto-route/1.0`, schema + `quality_gate.mjs`), then the agent
+reads the selected specialist skill's `SKILL.md` and executes its full protocol in the same run dir.
+For multi-time-series data the router sets `suggested_preprocessing_mode: integrate_merge` and the
+stability skill merges on the time axis. Backend resolution is effective-intent based
+(`intent-outcome.service.mjs` `effectiveIntent`): required artifacts, run score/verdict, results-library
+summary and line-memory extraction all read the selected intent from the decision; `report.md` at run
+root remains mandatory (prompt states the run is marked FAILED without it). UI intent cards put Auto
+first; external `/capabilities` lists `auto` (9 intents).
 
 ### Agent Roles (17 agents)
 
@@ -230,11 +245,113 @@ same audit + `on_demand` policy; no resume). Message blocks are canonical `idd-b
 `engine/blocks/`. Developer modules: `config.tools.modules_dir`; contract + OMP capability evidence in
 `docs/native-tool-modules.md`.
 
+### Line-API tools — registered plant APIs (2026-12-20)
+
+Config-driven custom API integration: a person registers a plant HTTP API as a named tool (console
+tab **API 工具** / `lineapi`, a new-syntax YAML entry under `integrations.data_sources.<id>` with a
+`request` key, or the legacy YAML source syntax), and the Agent pulls through it during a run.
+
+- **Registry** (`services/line-api-registry.mjs`): merged read-time view — legacy YAML / contract YAML
+  (`request` key) / UI tools in `line_api_tools` (migration **v19**; audit table `line_api_calls`).
+  `tool_id == source_id`; a file entry wins on id collision; a broken file entry is skipped and counted
+  by health, never fatal.
+- **One engine**: `data-source.service.mjs` `pullDataSource` dispatches to the frozen legacy path
+  (`DATA_SOURCE_*` codes, CSV pass-through) or the contract path (`LINEAPI_*` codes). Kernel:
+  `services/line-api/{contract,request,policy,fetch,response,landing,errors,settings}.mjs`.
+- **Contract**: typed params (query/body/path/header; string/number/boolean/datetime/enum; time
+  templates `{{start}} {{end}} {{now}} {{now±n[smhd]}}`), GET or POST (JSON / form body), auth
+  `none|bearer|api_key|basic|header` with `env:VAR` references only (prefix allowlist
+  `integrations.line_api.secret_env_prefixes`, default `LINE_API_`), response handling (auto-detected
+  CSV text / JSON records / JSON columns / JSON file URL / raw file; encodings utf-8/gbk/gb18030;
+  delimiter/header_row/footer skip/column_map/time column normalization), profiles `window` / `table`,
+  `response.mode: file` (original bytes + manifest).
+- **Security**: outbound target must be public http/https by default; `integrations.line_api.allow_hosts`
+  (config file only — no API/UI write path) admits exact IP / CIDR / hostname / `*.suffix`;
+  `169.254.169.254` is always refused; DNS is pinned (undici `Agent` lookup); manual redirects ≤3 hops
+  re-validated per hop, cross-origin hops strip credentials, 301/302/303 → GET; line-bound tools need
+  line `run` (non-members get 404); audit rows never hold secrets; HTML is never data.
+  All failures are typed `LINEAPI_*` (catalog: status / retryable / hint) → `failureEnvelope`.
+- **Landing**: `run` → `<runDir>/00_input/data/<tool>-<start>_<end>.csv` + `.report_context.json` +
+  `.manifest.json` (+ `<runDir>/00_input/report_context.json`), envelope `in_run:true, landing:'run',
+  run_path:'00_input/data/<file>.csv'`; `bundle` → `<ingest_root>/ingest-<tool>-u<uid>/<call_id>/`
+  (one dataset per folder — pre-pull and pull-analyze schedules start the run on it); `cache` →
+  `ingest-<tool>-u<uid>/`; raw evidence in `raw/<call>_<name>` (count-bounded).
+- **Agent surface** (`tools/modules/line-data.mjs`, `idd_linedata`): `list_sources` (typed params for
+  this line's enabled sources), `fetch_window(source_id, params?, range?)` (lands inside the run and
+  returns `data_path`), `stage_to_run` (copies to `00_input/watch_window.csv` for the watch
+  quick-screen; paths restricted to the data cache or this run's `00_input`). The module declares
+  `safeErrorCodes` so typed errors cross MCP as `{ ok:false, code, message, retryable, hint }`; the
+  system-prompt tool index lists the line's sources. Protocol W (`industrial-watch-dispatch`) updated.
+- **REST**: console `GET/POST/PATCH/DELETE /api/lines/:lineId/api-tools`, `POST …/:toolId/test`
+  (real request, lands nothing), `POST …/:toolId/pull`, `GET …/:toolId/calls`, `GET …/cache`,
+  `POST …/cache/sweep`; writes require `req.auth_type === 'session'` (API tokens read/pull →
+  403 `HUMAN_SESSION_REQUIRED`). External: `GET /api/external/v1/data/tools`, `/v1/data/pull`
+  (`range`), `/v1/analyze` (`sourceId/sourceParams/sourceRange`), `/v1/data/sources` filtered by line.
+- **Pre-pull at start**: console `POST /api/diagnosis/start` and `/tasks` accept
+  `sourceId/sourceParams/sourceRange/sourceFilename`; a refused pull answers the typed error and creates
+  no run. Schedules pull contract tools to a bundle folder (`folderPath`); watch accepts only window
+  tools, requires cadence ≤ `default_hours` (`WATCH_CADENCE_TOO_LARGE`), skips empty windows as
+  `empty_window` (neutral) and reports `health.empty_windows` / `health.data_stale` (≥3).
+- **Multi-source runs (2026-12-24)**: `/api/diagnosis/start`, `/tasks` and external `/v1/analyze`
+  accept `sourceIds` (2–8 same-line contract tools) or `sources` (per-source params/range/filename).
+  `prepullManyForRun` pulls each source to its own bundle then assembles one composite
+  `<ingest_root>/ingest-<primary>-u<uid>/c_<hex>/` folder (tool-prefixed CSVs + sidecars +
+  `sources.json` `run-multi-sources/1.0` + merged `report_context.json`); the run's `data_path` is
+  that folder. Multi-source + `stability-report` defaults `preprocessingMode: integrate_merge`; the
+  workbench online-source list is multi-select; prepull audit rows get `run_id` backfilled. A line may
+  hold many tools and schedules, but one schedule/watch still pulls one source (Phase 2 for multi).
+- **Line-bound default injection (2026-12-25)**: enabled line-bound contract window tools with no
+  required params are marked `auto_default: true` on `/api/external/v1/data/sources` and
+  `/api/lines/:lineId/api-tools`. When a console `/start` / `/tasks` or external `/v1/analyze` request
+  carries `lineId` but NO explicit data (`dataPath/folderPath/dataPaths`) and NO explicit sources
+  (`sourceId/sourceIds/sources`), the server auto-pulls that line's `auto_default` tools (single →
+  bundle folder; multiple → composite `c_<hex>` folder, stability defaults to `integrate_merge`) and
+  returns `source_default: true` + `source_default_ids`. Explicit per-task sources (a subset) or local
+  data always override. The workbench auto-selects line defaults when a line is chosen without a local
+  data target (per-tool checkboxes can be unchecked for that task; restore-defaults button resets;
+  zero selected tools disables start; local target keeps online off by default with a switch hint).
+  File/table tools and tools with required params stay opt-in; line-level enable/disable changes the
+  default set; API tools page shows a line-default hint + `诊断默认 / Task default` badges.
+- **Data-cache cleanup** (`services/line-api/landing.mjs` `sweepLineApiCache`,
+  `line-api-tool.service.mjs` `startLineApiCacheSweeper`): sweep runs at backend startup and every
+  `integrations.line_api.cache_sweep_interval_hours` (default 24; 0 = startup only) — landed cache
+  units (primary + sidecars, bundle folders one level down) older than `window_retention_days`
+  (default 7; 0 = disabled) are removed unless referenced by a live run (`pending/running/awaiting_input`
+  `diagnostic_runs.data_path`); `raw/` keeps `raw_retention` (10) per folder; abandoned temp files are
+  dropped; `line_api_calls` expire after `audit_retention_days` (90). Manual: `POST
+  /api/lines/:lineId/api-tools/cache/sweep` `{ dry_run?, before_days? }` (preview then confirm in UI).
+  In-run landed data (`00_input/data/`) is part of the run directory and not swept.
+- **UI**: `components/lineapi/` (`LineApiToolsPage` / `LineApiToolsPanel` / `LineApiToolEditor` /
+  `LineApiCallResult` / `LineApiTryCard` / `LineApiCacheCard`), i18n `lines.lineapi.*` + `tabs.lineapi`;
+  workbench online-source selector (`DiagnosisView.vue` `useOnlineSource`).
+- **Tests / E2E**: `test/line-api-{contract,policy,response,engine,tool-service,agent-tools,prepull,frontend-contract}.test.mjs`,
+  `test/line-data-tool.test.mjs`; `scripts/e2e/line-api-e2e.mjs` boots a real second backend instance
+  (ephemeral port, isolated DB/data/ingest/workspace via `scripts/e2e/line-api-e2e-entry.mjs`) against
+  `app/backend/test/fixtures/fake-plant-api.mjs`. Plan + execution record:
+  `docs/plans/line-api-tool-integration-plan-2026-12-20.md`.
+
+### Native HIL (human-in-the-loop, 2026-12-25)
+Engine-native prompts pause the engine in place (same process/session) and are answered interactively in the frontend or via API:
+OMP `--mode=rpc-ui` `extension_ui_request` (`ask` tool / `form` HTML parsed to structured fields / `confirm` / `select` / `input` / `editor`) →
+`extension_ui_response`; Claude SDK `canUseTool` handles `AskUserQuestion` (`updatedInput.answers`) and permission approvals; ACP
+`session/request_permission`, Codex approvals and OpenCode `permission.asked` / `question.asked` use the same HIL service when
+`auto_approve=false`. Canonical events `hil_request` / `hil_result`; APIs `POST/GET /api/diagnosis/hil/:runId`, `POST/GET /api/chat/hil/:chatId`,
+external `GET /v1/analyze/:runId` (`pending_hil`) + `POST /v1/analyze/:runId/hil`; frontend `HilPrompt.vue` (question/form/confirm/select/
+input/editor/approval, zh/en keys `hil.*`, testids `hil-*`). Unattended runs (watch/schedule/dispatch) auto-cancel any HIL prompt
+(`hil_unattended`); `hil.timeout_minutes` bounds interactive waits. Engine timeouts idle-pause while a HIL prompt is pending. Files:
+`engine/hil-protocol.mjs`, `services/hil.service.mjs`, `engine/{omp,claude,acp,codex,opencode}-client.mjs`, `services/{diagnosis,chat}.service.mjs`,
+`components/diagnosis/HilPrompt.vue`. Tests: `test/hil-{protocol,omp-query,engines,e2e,frontend-contract}.test.mjs`.
+
 ### Web Application
 - **Backend** (`app/backend/`): Express.js + SQLite (WAL mode) + WebSocket, event-bus architecture
 - **Frontend** (`app/frontend/`): Vue 3 + Vite + tabbed layout (Data / Diagnose / Reports / Results / History), SSE live stream + WebSocket
+- **i18n (2026-12-25)**: all fixed UI copy is in `i18n/{zh,en}.js` (key trees identical, 1698 keys; en.js carries no
+  Chinese copy except the language-switch / Chinese report option). New line-default UI strings, fatal fallback copy
+  (`app.fatal*`), ontology graph tooltip labels, watch sample digest / digest snapshot / incident run label and lineapi
+  default hint/badges are translated; dynamic backend data (line/tool names, run summaries, verdicts) stays as stored.
+  Technical literals (IDs, HTTP methods, env: references, API paths) are intentionally language-neutral.
 - **Analysis results library (2026-10-25)**: flat `analysis_results` table (`result_id = run_id`) — deterministic per-intent auto-summary written by the completion chokepoint (`upsertResultFromRun`, never disturbs the run's terminal state), idempotent insert-only startup backfill, read-time `derived:true` fallback. `summary`/`summary_json` are system-managed with per-number `sources`; `description`/`tags` are user-editable. Two-level Agent API `GET /api/external/v1/results` (brief index) → `/results/:id` (detail) → `PATCH`; category management on the results surface (`GET/POST /results/categories`, `PATCH/DELETE /:id`, per-category description view `GET /results/categories/:id/results`) delegates to the history service — one implementation, console + external mounts. title/category/soft-delete stay on `diagnostic_runs` (reads JOIN the run row — single source of truth). UI Results tab (category column + inline create + drawer editors) + History summary card.
-- **Line memory & ontology self-refinement (2026-11-03)**: deterministic cross-run memory per production line — `.claude/shared/scripts/line_memory.mjs` (zero-LLM extract/consolidate/retrieve/validate; store `data/line_memory/<line_key>/{findings.jsonl,consensus.json,state.json,overrides.json}` + `lines.json` alias registry). Completion chokepoint (`ingestCompletedRun` beside `upsertResultFromRun`) extracts findings from completed runs' schema-validated artifacts (stability findings+drift, sentinel alerts, deep-diagnosis conclusions/hypotheses, DOE effects, tuning-memory attributions, campaign state), appends idempotently (finding_id) and re-mines consensus: **≥3 independent observations (different runs with non-overlapping data windows / ≥7-day separation) + no directional conflict → consensus**; 2 → candidate; 1 → singleton (lead only); opposite directions → competing (both kept); stronger repeated counter-evidence refutes a weak single side; 90-day staleness decay; same-incident windows (>50% overlap) count once; `line_state` snapshots never enter consensus (latest_state only). Every run whose scene aliases a known line gets an advisory **L5** prompt block (budget ~600 tokens, consensus-first: top8 consensus + top4 candidates + leads + warnings) injected at engine spawn for every analysis intent (claude/omp/codex/opencode/acp/oneshot prompt builders) and snapshotted to `00_input/context/line_memory.json` at completion. Ontology revisions: agents write `05_review/ontology_proposals.json` (contract `ontology-proposal/1.0`, schema `.claude/shared/schemas/ontology_proposal.schema.json`, ≤10/run, target must exist in the run data) → deterministic validator → **tiered apply: additive auto / correction needs ≥2 independent corroborating runs / removal awaits human approval** via `ontology_store.addVersion` (parent_version chain + provenance + ontology `memory_revisions` audit + `ontology_revised` pipeline event). Console API `/api/line-memory/*` (lines, detail, findings, ontology versions, merge, refute/unrefute, consolidate, proposals, approve/reject) + UI **Memory** tab (consensus badges, provenance drawer with run links, proposal approval, ontology version chain, line merge). Backfill: `node scripts/backfill-line-memory.mjs` (completed real runs only; mock harness skipped). Tests: `app/backend/test/line-memory.test.mjs`.
+- **Line memory & ontology self-refinement (2026-11-03, wiring restored 2026-12-17)**: deterministic cross-run memory per production line — `.claude/shared/scripts/line_memory.mjs` (zero-LLM extract/consolidate/retrieve/validate; store `data/line_memory/<line_key>/{findings.jsonl,consensus.json,state.json,overrides.json}` + `lines.json` alias registry). Completion chokepoint (`ingestCompletedRun` beside `upsertResultFromRun`) extracts findings from completed runs' schema-validated artifacts (stability findings+drift, sentinel alerts, deep-diagnosis conclusions/hypotheses, DOE effects, tuning-memory attributions, campaign state), appends idempotently (finding_id) and re-mines consensus: **≥3 independent observations (different runs with non-overlapping data windows / ≥7-day separation) + no directional conflict → consensus**; 2 → candidate; 1 → singleton (lead only); opposite directions → competing (both kept); stronger repeated counter-evidence refutes a weak single side; 90-day staleness decay; same-incident windows (>50% overlap) count once; `line_state` snapshots never enter consensus (latest_state only). **History is NOT prefilled into the prompt**: `buildLineMemoryDirective()` returns `''` by design and retrieval happens on demand through the `idd_memory` tool (budget + audit + HITL-gated proposals). `buildStartMemory` still collects the brief at run start so completion can snapshot it to `00_input/context/line_memory.json` for the deterministic consumers (improvement-advisor). Ontology revisions: agents write `05_review/ontology_proposals.json` (contract `ontology-proposal/1.0`, schema `.claude/shared/schemas/ontology_proposal.schema.json`, ≤10/run, target must exist in the run data) → deterministic validator → **tiered apply: additive auto / correction needs ≥2 independent corroborating runs / removal awaits human approval** via `ontology_store.addVersion` (parent_version chain + provenance + ontology `memory_revisions` audit + `ontology_revised` pipeline event). Console API `/api/line-memory/*` (lines, detail, findings, ontology versions, merge, refute/unrefute, consolidate, proposals, approve/reject) + UI **Memory** tab (consensus badges, provenance drawer with run links, proposal approval, ontology version chain, line merge). Backfill: `node scripts/backfill-line-memory.mjs` (completed real runs only; mock harness skipped). Tests: `app/backend/test/line-memory.test.mjs` + `app/backend/test/memory-wiring.test.mjs` (guards the chokepoint/start wiring and the no-prefill contract).
 - **Improvement advisory (2026-11-16)**: `industrial-improvement-advisor` (intent `improvement-advisory`, agent `improvement-advisor` · 顾工) turns "data + goal" into a graded advisory action list — `.claude/skills/industrial-improvement-advisor/scripts/imacore/` (zero-LLM orchestration: objective/inference, levers, evidence, chains, actions, rank, charts; **no new statistics** — reuse `core_stats.full_lag_ccf`, `doestats.bh_adjust/welch_delta_ci/ols_fit`, `tune_stats.attribute` called in-process, lstcore table IO). **Three gates script-judged**: data gate (lever variance · dead-time-bounded lag CCF — `dead_time` missing → `not_assessable`, never assume 0, cap B · BH-FDR family = all lever×lag tests inside one KPI · stratified/LOO robustness · regime-stable direction) · physics gate (ontology mechanism edge with direction; unknown caps C) · attribution gate (estimable CI∌0 or **designed** DOE window unlocks A; observational windows never do). Grades A/B/C + prescription zone (8 triggers; `not_actionable` exit 2 is honest); expected gains always 95% CI, `effect=null` when not estimable; vague goals inferred deterministically (deviation × transmission × data sufficiency), echoed to `objective_resolved.json` and capped at B until confirmed; B top-1 serialized to `optimizer_seed.json` (optimizer-loop O-G1 seed). `quality_gate.mjs` S1-S5 **re-derives every grade and expected gain from `02_evidence/` and fails on mismatch** (tamper-sealed), enforces A≤3 sentinel, excluded-lever disjointness, advisory boundary. Wiring: `ANALYSIS_INTENTS['improvement-advisory']` (claude-client.mjs) — capabilities/external API derive from it automatically; `REQUIRED_ARTIFACTS` + ontology-intent lists (backend guard + frontend) + intent card/closed-loop subtab + zh/en i18n; `line_memory.EXTRACTORS['improvement-advisory']` deposits `improvement_action` / `goal_conflict` findings; results-library `summarizeAdvisory` + intent-outcome verdict. Pure advisory: never dispatches parameters, never writes optimizer_state. Tests: `tests/run_tests.py all` (47 checks incl. tamper battery) + backend suites updated to 7 intents.
 
 ### RAG Retrieval Engine (`rag-retrieval-engine/`)

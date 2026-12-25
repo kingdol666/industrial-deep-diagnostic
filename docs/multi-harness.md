@@ -64,7 +64,8 @@
 - **sessionId 双模式**：`sessionMarker: true`（goose/crush）— `goose:run:<runId>` 不透明标记永久有效（goose 按 `--name` 恢复）；引擎型（gemini/cursor/pi）— 先发 `<id>:unbound:` 回退标记，引擎 init 帧上报真实 sid 后 **重发 init 事件**，`diagnosis.service` 据此二次落库（`meta.sessionId !== parsed.session_id` 判重）。
 - **引擎能否续会话由引擎决定**：`engineCanResumeSession(harness, sessionId)` 在 continue/retry 前询问引擎 spec——不可续的引擎拿到完整 data_path 重新全量执行（带 follow-up 上下文），而不是拿到一个没有数据上下文的 `mode:'resume'`。
 - **回合终点 = 进程终点**：resident 引擎（ACP/codex/opencode）在 result 事件后延迟 250ms 自杀进程树（win32 `taskkill /T /F`），杜绝每次诊断泄漏一个常驻引擎进程。
-- **审批 fail-closed**：`harness.engines.<id>.auto_approve`（默认 true，无人值守诊断必须）关闭时，所有 permission/approval 请求一律拒绝。
+- **审批 fail-closed / 人工 HIL**：`harness.engines.<id>.auto_approve`（默认 true，无人值守诊断必须）关闭时，permission/approval 请求交给原生 HIL（若存在应答通道）由人工允许/拒绝；无 HIL 通道时一律拒绝（fail-closed）。
+- **原生 HIL（人类在环）**：OMP `--mode=rpc-ui` 的 `extension_ui_request`（`ask` / `form` / `confirm` / `select` / `input` / `editor`）通过 `extension_ui_response` 原路应答（进程不重启）；Claude SDK `canUseTool` 处理 `AskUserQuestion`（返回 `updatedInput.answers`）与权限审批；ACP `session/request_permission`、Codex approval、OpenCode `permission.asked` / `question.asked` 在 `auto_approve=false` 时同样经统一 HIL 通道等待人工。run 侧事件 `hil_request` / `hil_result`（诊断 /api/diagnosis/hil/:runId，聊天 /api/chat/hil/:chatId，外部 /v1/analyze/:runId/hil）；`hil.timeout_minutes` 可设自动取消截止（0=等待，受引擎回合超时约束）。无人值守（watch/定时/派单）run 的 HIL 立即自动取消并记录事件，绝不停泊。`--mode=rpc-ui -p` 已实测提供 OMP 原生 `ask` 工具与 form 表单。
 - **schema 漂移防护**：解析器对未知事件忽略并计数，单帧解析异常不影响回合。
 
 ## 4. API

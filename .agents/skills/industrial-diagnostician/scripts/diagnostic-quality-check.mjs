@@ -89,10 +89,18 @@ if (!nonEmptyArray(surviving)) {
 }
 
 // ----- P1 CHECK 6: PRODUCT STRATIFICATION -----
-const hasProductColumn = ontology.parameters?.some(p => p.role === 'grouping');
+// v6.4 ontologies carry signals under `signals.{inspection_signals,
+// process_parameters,control_variables,metadata_columns}` and express a
+// product/batch grouping column as a metadata column role — there is no
+// `parameters[].role === 'grouping'` any more, so the old probe could never
+// fire. Legacy `parameters` is still accepted.
+const metadataColumns = ontology.signals?.metadata_columns ?? [];
+const legacyGrouping = Array.isArray(ontology.parameters) ? ontology.parameters : [];
+const hasProductColumn = metadataColumns.some((c) => ['product_code', 'batch_id'].includes(c?.role))
+  || legacyGrouping.some((p) => p?.role === 'grouping');
 if (hasProductColumn && !diagnosis.product_stratified_analysis?.has_product_column) {
   addIssue(issues, 'warning', 'PRODUCT_STRATIFICATION_MISSING',
-    'ontology 中有 grouping(产品) 参数，但 diagnosis 缺少 product_stratified_analysis。');
+    'ontology 声明了产品/批次分组列（metadata_columns.role=product_code|batch_id），但 diagnosis 缺少 product_stratified_analysis。');
 }
 
 // ----- P1 CHECK 2: REASONING CHAIN R1-R8 -----
@@ -190,6 +198,55 @@ if (!nonEmptyArray(adjLog)) {
     if (!adj.hypothesis_id || adj.adjustment === undefined || adj.adjustment === null || !adj.reason) {
       addIssue(issues, 'warning', 'CONFIDENCE_ADJUSTMENT_INCOMPLETE',
         'adjustment_log 某条缺少 hypothesis_id/adjustment/reason。');
+    }
+  }
+}
+
+// ----- CONFIDENCE CEILINGS -----
+// Protocol caps (SKILL.md "Confidence ceilings"): an indistinguishable
+// competing set may never be priced above 65 and a COMPETING_SET conclusion
+// above 70. `confidence_ceilings_applied` is self-reported by the agent, so
+// the gate re-checks the declared cap itself AND the score against it.
+const CEILING_CAPS = { INDISTINGUISHABLE_COMPETING_SET: 65 };
+const COMPETING_SET_CAP = 70;
+const declaredCeilings = Array.isArray(confidence.confidence_ceilings_applied)
+  ? confidence.confidence_ceilings_applied
+  : [];
+for (const ceiling of declaredCeilings) {
+  const cap = CEILING_CAPS[ceiling?.reason];
+  if (cap !== undefined && typeof ceiling.ceiling === 'number' && ceiling.ceiling > cap) {
+    addIssue(issues, 'critical', 'CONFIDENCE_CEILING_ABOVE_PROTOCOL_CAP',
+      `confidence_ceilings_applied 声明 ceiling=${ceiling.ceiling}（reason=${ceiling.reason}），协议上限为 ${cap}。`);
+  }
+  const hid = ceiling?.hypothesis_id;
+  const score = hid ? cBreakdown[hid]?.confidence_score : undefined;
+  if (typeof score === 'number' && typeof ceiling.ceiling === 'number' && score > ceiling.ceiling) {
+    addIssue(issues, 'critical', 'CONFIDENCE_EXCEEDS_DECLARED_CEILING',
+      `假设 ${hid} 的 confidence_score=${score} 超过其声明的 ceiling=${ceiling.ceiling}。`);
+  }
+}
+// A DETERMINED conclusion must rest on at least one hypothesis that is NOT
+// declared indistinguishable. Capping a single sub-hypothesis inside a
+// competing set is legitimate (run 202611180341189: H4 capped at 65 while the
+// primary finding H2 stands); capping every surviving hypothesis is not.
+if (dt === 'DETERMINED' && nonEmptyArray(surviving)) {
+  const indistinguishable = new Set(
+    declaredCeilings
+      .filter((c) => c?.reason === 'INDISTINGUISHABLE_COMPETING_SET' && c?.hypothesis_id)
+      .map((c) => c.hypothesis_id),
+  );
+  const uncapped = surviving.filter((h) => h?.id && !indistinguishable.has(h.id));
+  if (indistinguishable.size > 0 && uncapped.length === 0) {
+    addIssue(issues, 'critical', 'INDISTINGUISHABLE_CEILING_ON_DETERMINED',
+      `diagnosis_type=DETERMINED，但全部存续假设（${surviving.map((h) => h?.id).join(', ')}）都被声明为 INDISTINGUISHABLE_COMPETING_SET——不可区分的竞争集不能判为唯一存续。`);
+  }
+}
+if (dt === 'COMPETING_SET') {
+  for (const surv of surviving) {
+    const score = typeof surv.confidence === 'number' ? surv.confidence : cBreakdown[surv.id]?.confidence_score;
+    if (typeof score === 'number' && score > COMPETING_SET_CAP) {
+      addIssue(issues, 'critical', 'COMPETING_SET_CONFIDENCE_ABOVE_CAP',
+        `diagnosis_type=COMPETING_SET 但假设 ${surv.id} 置信度 ${score} 超过协议上限 ${COMPETING_SET_CAP}。`);
     }
   }
 }
@@ -334,17 +391,32 @@ if (exists('03_figures/visual_analysis.json')) {
   if (visual.observation_mode === 'skeleton_pre_vlm') {
     addIssue(issues, 'critical', 'VLM_LEFT_AS_SKELETON', 'visual_analysis.json 仍为 skeleton_pre_vlm。');
   }
-  // fast 模式 VLM 跳过契约：metadata 推理产物（未派发 VLM）的合法作者是
-  // data-processor（与 pipeline-log-check 的 METADATA_BACKED_SOURCE_MISSING 一致）；
-  // 只有 VLM 真正运行时才要求 vlm-visual-analyzer 归属。
+  // Metadata modes come in two shapes:
+  //   (a) VLM was NEVER dispatched → data-processor authored the fallback
+  //       (vlm_dispatched:false, source_agent:data-processor);
+  //   (b) VLM WAS dispatched but failed (e.g. VISION_API_KEY missing) → the
+  //       vlm-visual-analyzer authored the fallback and MUST declare
+  //       vlm_dispatched:true + vlm_failure_reason.
+  // Treating (b) as (a) rejected a legitimate fallback (run 9257ab5a).
   const metadataModes = ['metadata_backed_inference', 'metadata_fallback', 'skeleton_pre_vlm'];
-  const vlmDidNotRun = metadataModes.includes(visual.observation_mode)
-    || metadataModes.includes(visualProvenance.stage)
-    || visual.vlm_dispatched === false;
+  const inMetadataMode = metadataModes.includes(visual.observation_mode)
+    || metadataModes.includes(visualProvenance.stage);
+  const failureReason = String(visual.vlm_failure_reason || visualProvenance.vlm_failure_reason || '').trim();
+  const dispatchedFallback = inMetadataMode && visual.vlm_dispatched === true && failureReason.length > 0;
+  // Metadata mode without vlm_dispatched:true means the VLM never ran (old
+  // contract); outside metadata mode only an explicit vlm_dispatched:false says so.
+  const vlmDidNotRun = !dispatchedFallback
+    && (inMetadataMode ? visual.vlm_dispatched !== true : visual.vlm_dispatched === false);
   if (vlmDidNotRun) {
     if (visualProvenance.source_agent !== 'data-processor') {
-      addIssue(issues, 'critical', 'VLM_METADATA_SOURCE_INVALID', 'metadata_fallback 的 visual_analysis.json 必须由 data-processor 署名（vlm_dispatched:false）。');
+      addIssue(issues, 'critical', 'VLM_METADATA_SOURCE_INVALID', 'metadata_fallback 的 visual_analysis.json 必须由 data-processor 署名（vlm_dispatched:false）；若 VLM 已派发但失败，须写 vlm_dispatched:true + vlm_failure_reason 并由 vlm-visual-analyzer 署名。');
     }
+  } else if (dispatchedFallback) {
+    if (visualProvenance.source_agent !== 'vlm-visual-analyzer') {
+      addIssue(issues, 'critical', 'VLM_SOURCE_NOT_PROVEN', '降级产物声明了 vlm_dispatched:true，必须由 vlm-visual-analyzer 署名。');
+    }
+  } else if (visual.vlm_dispatched === true && inMetadataMode && failureReason.length === 0) {
+    addIssue(issues, 'critical', 'VLM_FALLBACK_REASON_MISSING', 'vlm_dispatched:true 的 metadata 降级必须写 vlm_failure_reason。');
   } else if (visualProvenance.source_agent !== 'vlm-visual-analyzer') {
     addIssue(issues, 'critical', 'VLM_SOURCE_NOT_PROVEN', 'visual_analysis.json 未证明由 vlm-visual-analyzer 生成。');
   }

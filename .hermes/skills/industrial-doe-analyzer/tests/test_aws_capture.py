@@ -265,7 +265,7 @@ def case_context():
     if SCHEMA.is_file() and VALIDATE.is_file():
         p = subprocess.run(["node", str(VALIDATE), str(SCHEMA),
                             str(out / "00_input" / "doe_context.json")],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace')
         record("context.schema", p.returncode == 0, (p.stdout or p.stderr)[-400:])
     else:
         record("context.schema", True, "skipped (schema/validate missing)")

@@ -170,6 +170,32 @@ test('schema validation rejects bad input before any handler runs', async (t) =>
   assert.deepEqual(seen, [{ text: 'hi' }]);
 });
 
+// A module declares its own typed-error family with `safeErrorCodes`: those
+// keep code + message + retryable + hint (the agent's self-correction surface).
+// Codes outside the family stay redacted to the module fallback.
+test('safeErrorCodes: validated at definition; listed typed errors carry retryable + hint', async (t) => {
+  const base = { id: 'idd_demo', title: 'Demo', description: 'Demo', fallbackError: 'DEMO_UNAVAILABLE' };
+  const throws = { name: 'demo_fail', description: 'Fails.', input: {}, handler: () => { throw Object.assign(new Error('x'), { code: 'DEMO_X' }); } };
+  for (const bad of [/DEMO_/g, 'DEMO_', ['not a code'], 42]) {
+    assert.throws(() => defineToolModule({ ...base, safeErrorCodes: bad, tools: [throws] }), (e) => e.code === 'TOOL_MODULE_INVALID');
+  }
+  const failing = (safeErrorCodes) => defineToolModule({
+    ...base, safeErrorCodes,
+    tools: [{
+      name: 'demo_fail', description: 'Fails.', input: {},
+      handler: () => { throw Object.assign(new Error('补充 tag'), { code: 'DEMO_PARAM', retryable: false, hint: '补充 {param}', details: { param: 'tag' } }); },
+    }],
+  });
+  const call = async (mod) => readJson(await (await connect(t, createToolRegistry([mod]).servers({})[0])).callTool({ name: 'demo_fail', arguments: {} }));
+
+  assert.deepEqual(await call(failing(/^DEMO_/)), { ok: false, code: 'DEMO_PARAM', message: '补充 tag', retryable: false, hint: '补充 {param}', details: { param: 'tag' } });
+  // An exact-code list matches whole codes only.
+  assert.deepEqual(await call(failing(['DEMO_PARAM'])), { ok: false, code: 'DEMO_PARAM', message: '补充 tag', retryable: false, hint: '补充 {param}', details: { param: 'tag' } });
+  assert.deepEqual(await call(failing(['DEMO'])), { code: 'DEMO_UNAVAILABLE' });
+  assert.deepEqual(await call(failing(/^OTHER_/)), { code: 'DEMO_UNAVAILABLE' });
+  assert.deepEqual(await call(failing(undefined)), { code: 'DEMO_UNAVAILABLE' });
+});
+
 function demoModule(seen) {
   return defineToolModule({
     id: 'idd_demo',

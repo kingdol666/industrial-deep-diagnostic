@@ -8,7 +8,7 @@ import { Router } from 'express';
 import {
   OntologyError, listAssets, getAsset, buildGraph, computeMetrics,
   diffOntologies, diffVersions, saveAsset, patchAsset, deleteVersion, deleteScene,
-  cloneAsset, listCandidates, adoptCandidate, recommend, storeOverview,
+  cloneAsset, listCandidates, adoptCandidate, recommend, storeOverview, sceneVisibility,
 } from '../services/ontology.service.mjs';
 import {
   listStore, validateOntology, ONTOLOGY_SCHEMA_PATH, ONTOLOGY_MIN_BYTES, STORE_DIR,
@@ -41,11 +41,23 @@ function ok(res, data, status = 200) {
   return res.status(status).json({ success: true, data });
 }
 
+// Line tenancy for the HTTP read surface: a scene owned by another line answers
+// 404 (never 403) so existence is not leaked. Unowned legacy scenes stay visible.
+function assertSceneReadable(user, scene) {
+  if (!sceneVisibility(user)(scene)) {
+    throw new OntologyError(404, 'ONTOLOGY_NOT_FOUND', `本体资产不存在: ${scene}`);
+  }
+}
+
 // ════════════════════════ 兼容：原始索引 ════════════════════════
 
 // GET /api/ontology/store — 原样返回 store 索引（保留给既有调用方）
-router.get('/store', (_req, res) => {
-  try { ok(res, listStore()); } catch (err) { fail(res, err); }
+router.get('/store', (req, res) => {
+  try {
+    const idx = listStore();
+    const visible = sceneVisibility(req.user);
+    ok(res, { ...idx, entries: (idx.entries || []).filter((e) => visible(e.scene_key)) });
+  } catch (err) { fail(res, err); }
 });
 
 // ════════════════════════ 列表 / 总览 ════════════════════════
@@ -57,13 +69,14 @@ router.get('/assets', (req, res) => {
       scene: req.query.scene || undefined,
       quality: req.query.quality || undefined,
       q: req.query.q || undefined,
+      actor: req.user,
     }));
   } catch (err) { fail(res, err); }
 });
 
 // GET /api/ontology/overview — 总览统计（首页卡片）
-router.get('/overview', (_req, res) => {
-  try { ok(res, storeOverview()); } catch (err) { fail(res, err); }
+router.get('/overview', (req, res) => {
+  try { ok(res, storeOverview({ actor: req.user })); } catch (err) { fail(res, err); }
 });
 
 // GET /api/ontology/schema — 本体 JSON Schema + 路径常量（编辑器用）
@@ -85,6 +98,7 @@ router.get('/schema', (_req, res) => {
 // 否则编辑页就会成为与 Agent 并行的第二个静默事实源。
 router.get('/assets/:scene/:version', (req, res) => {
   try {
+    assertSceneReadable(req.user, req.params.scene);
     const asset = getAsset(req.params.scene, Number(req.params.version), {
       withGraph: req.query.graph !== '0',
       withMetrics: req.query.metrics !== '0',
@@ -105,6 +119,7 @@ router.get('/assets/:scene/:version', (req, res) => {
 // GET /api/ontology/assets/:scene/:version/graph?structure=&relationships=&knowledge=
 router.get('/assets/:scene/:version/graph', (req, res) => {
   try {
+    assertSceneReadable(req.user, req.params.scene);
     const { ontology, entry } = getAsset(req.params.scene, Number(req.params.version), { withGraph: false, withMetrics: false });
     const layers = {
       structure: req.query.structure !== '0',
@@ -118,6 +133,7 @@ router.get('/assets/:scene/:version/graph', (req, res) => {
 // GET /api/ontology/assets/:scene/:version/metrics
 router.get('/assets/:scene/:version/metrics', (req, res) => {
   try {
+    assertSceneReadable(req.user, req.params.scene);
     const { ontology, validation, entry } = getAsset(req.params.scene, Number(req.params.version), { withGraph: false, withMetrics: false });
     ok(res, { scene_key: req.params.scene, version: entry.version, metrics: computeMetrics(ontology, { validation }) });
   } catch (err) { fail(res, err); }
@@ -126,6 +142,7 @@ router.get('/assets/:scene/:version/metrics', (req, res) => {
 // GET /api/ontology/assets/:scene/:version/validate — 只读 CP-2 报告
 router.get('/assets/:scene/:version/validate', (req, res) => {
   try {
+    assertSceneReadable(req.user, req.params.scene);
     const asset = getAsset(req.params.scene, Number(req.params.version), { withGraph: false, withMetrics: false });
     ok(res, { scene_key: req.params.scene, version: asset.version, ...asset.validation });
   } catch (err) { fail(res, err); }
@@ -134,6 +151,7 @@ router.get('/assets/:scene/:version/validate', (req, res) => {
 // GET /api/ontology/assets/:scene/:version/provenance
 router.get('/assets/:scene/:version/provenance', (req, res) => {
   try {
+    assertSceneReadable(req.user, req.params.scene);
     const asset = getAsset(req.params.scene, Number(req.params.version), { withGraph: false, withMetrics: false });
     ok(res, { scene_key: req.params.scene, version: asset.version, provenance: asset.provenance, entry: asset.entry });
   } catch (err) { fail(res, err); }
@@ -146,6 +164,7 @@ router.get('/diff', (req, res) => {
     if (!scene || from === undefined || to === undefined) {
       throw new OntologyError(400, 'PARAMS_REQUIRED', 'scene, from, to 均为必填');
     }
+    assertSceneReadable(req.user, scene);
     ok(res, diffVersions(scene, Number(from), Number(to)));
   } catch (err) { fail(res, err); }
 });
@@ -313,6 +332,7 @@ router.get('/candidates', (req, res) => {
     ok(res, listCandidates({
       includeInStore: req.query.include_in_store !== '0',
       limit: req.query.limit ? Number(req.query.limit) : 200,
+      actor: req.user,
     }));
   } catch (err) { fail(res, err); }
 });

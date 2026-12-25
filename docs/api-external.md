@@ -1,6 +1,6 @@
 # IDD 对外集成 API 完整接口文档（/api/external/v1）
 
-> 版本 v1.3（2026-11-18：新增 §2 的 `improvement-advisory` 第 7 意图、§3 的 wait 同步模式实测说明、§17 执行提示词注入协议、§18 产线记忆自动注入；§16 Results Library 不变）· Base URL：`http://<host>:3210/api/external/v1`（下文省写为 `{base}`）
+> 版本 v1.6（2026-12-25：新增**原生 HIL 人机交互**——`GET /v1/analyze/:runId`、`/v1/tasks/:taskId` 在等待人工时返回 `pending_hil`，`POST /v1/analyze/:runId/hil` 提交回答/审批；v1.5：新增**产线默认在线 API 自动注入**——`lineId` 且未给数据/源时自动预拉取该产线绑定的 `auto_default` API 工具（单源 bundle / 多源组合 `c_<hex>`），响应带 `source_default` / `source_default_ids`；`/v1/data/sources` 与工具列表新增 `auto_default`；v1.4：`auto` 第 9 意图（`industrial-auto-router`）与多源预取 `sourceIds`/`sources`；v1.3：wait 同步模式、提示词注入协议、产线记忆自动注入；§16 Results Library 不变）· Base URL：`http://<host>:3210/api/external/v1`（下文省写为 `{base}`）
 > 通用响应信封：成功 `{"success": true, "data": …}`；失败 `{"success": false, "code": "…", "error": "…"}`
 > 本文档逐端点给出**每个字段的类型、必填性、默认值、支持取值**。最后附错误码总表与接入配方。
 
@@ -51,14 +51,15 @@ POST /api/auth/tokens        （需要 Bearer 会话 JWT）
 | harnesses[].id | string | 引擎名，可直接填入 `/analyze` 的 `harness` |
 | harnesses[].label / runs_capable | string/bool | 展示名 / 是否支持 run 执行 |
 | harnesses[].session_resume | bool | 是否能跨进程恢复会话（true 仅 claude / omp / goose / mock；其余引擎的「继续」走同引擎受控重建） |
-| harnesses[].supported_intents | string[] | 该引擎可执行的 intent 列表（当前 14 引擎 × 7 intent 全支持） |
+| harnesses[].supported_intents | string[] | 该引擎可执行的 intent 列表（当前 14 引擎 × 9 intent 全支持） |
 | results_index | bool | 是否提供分析结果库两级接口（恒为 true；见 §16） |
 | results_endpoints | string[] | 结果库端点清单（索引 / 详情 / PATCH / 分类） |
 
-**analysisIntent 支持值（8 个）**：
+**analysisIntent 支持值（9 个）**：
 
 | 值 | 执行 skill | 产出 |
 |---|---|---|
+| `auto` | industrial-auto-router | Auto 自动路由：确定性选择最合适 specialist skill → `auto_route_decision.json` → 按选中 skill 协议执行并产出其工件 |
 | `deep-diagnosis`（默认） | industrial-analysis-auto | 9 阶段根因诊断：竞争假设+证据链+`diagnostic-report.html` |
 | `quick-screen` | industrial-sentinel | 哨兵快筛：`alert.json` + `sentinel/watch_report.md` + `quick_screen_report.html`（本体集成后另有 `01_ontology/` 四件套，见 §3.1 ontology 字段） |
 | `online-diagnosis` | industrial-sentinel | 在线快筛（thin alias，与 quick-screen 同产出）：配合 `sourceId`/`sourceParams` 服务端预取或 Agent 的 `idd_linedata.fetch_window` 自取数 |
@@ -85,7 +86,7 @@ POST /api/auth/tokens        （需要 Bearer 会话 JWT）
 | folderPath | string | ✓(与 dataPath/dataPaths 三选一) | — | 相对 `data/` 的文件夹名，如 `"bopet_demo"`；文件夹内至少 1 个可解析数据表 | 数据来源 |
 | dataPath | string | 三选一 | — | 相对 `data/` 的单文件路径 | 单文件模式 |
 | dataPaths | string[] | 三选一 | — | 多个相对文件路径 | 多文件模式 |
-| analysisIntent | string | - | `deep-diagnosis`（sourceId 预取时默认 `online-diagnosis`） | §2 表中 8 值之一；其他值 → 400 `EXTERNAL_INTENT_UNKNOWN`（响应附 supported） | 分析模式 |
+| analysisIntent | string | - | `deep-diagnosis`（sourceId/sourceIds 预取时默认 `online-diagnosis`） | §2 表中 9 值之一（含 `auto`）；其他值 → 400 `EXTERNAL_INTENT_UNKNOWN`（响应附 supported） | 分析模式 |
 | preprocessingMode | string | - | `single_primary` | `single_primary` / `integrate_merge`；**仅 `stability-report`**（其他 intent 传 → 400 `PREPROCESSING_MODE_UNSUPPORTED_INTENT`）；integrate_merge = 受控时间轴融合（cadence 门 + 列审计） | 文件夹输入预处理策略 |
 | harness | string | - | `claude` | §2 表中 14 值之一；未安装 → 409；未知 → 400 `HARNESS_UNKNOWN` | 执行引擎 |
 | sceneName | string | - | 文件夹名 | 任意字符串（用于 run 命名与场景识别） | 场景名 |
@@ -103,6 +104,12 @@ POST /api/auth/tokens        （需要 Bearer 会话 JWT）
 | ontologySource | string | - | store 查找 | 本体资产路径 | 显式复用/扩展来源；仅上述四个 intent |
 | ontologyDataStage | string | - | 从响应推导 | `design_only` / `collected` | DOE 本体阶段；仅 `doe-analysis` 消费 |
 | ontologyDevOverride | bool | - | `false` | true/false | 仅调试时允许 DOE `mode=off`；仅 `doe-analysis` 消费 |
+| sourceId | string | - | — | 已配置的数据源 id 或「API 工具」登记的 `tool_id` | 单源服务端预取：先拉取该命名源，再以落地结果启动 run（**不需要**同时给 folderPath/dataPath）；失败返回类型化错误（如 400 `LINEAPI_PARAM_REQUIRED`、404 `DATA_SOURCE_UNKNOWN`）且不建 run。若只给 `lineId` 且无任何数据/源字段，则自动使用该产线绑定的 `auto_default` API 工具（见 §3.2 说明） |
+| sourceIds | string[] | - | — | 2–8 个同产线 contract 工具的 `tool_id`（不可重复） | 多源预取：依次拉取到各自 bundle，再组装为一个组合文件夹（`<ingest_root>/ingest-<primary>-u<uid>/c_<hex>/`：`<toolId>__*.csv` + 旁路文件 + `sources.json` + 合并 `report_context.json`）；run 以该文件夹为输入；非法/跨线 → 400 `LINEAPI_SOURCES_INVALID` / `LINEAPI_SOURCE_LINE_MISMATCH`。**多源 + `stability-report` 未显式给 `preprocessingMode` 时自动取 `integrate_merge`**；响应 `source_pull`（首源）+ `source_pulls`（全部） |
+| sources | array | - | — | `[{ sourceId, params?, range?, filename? }]`（2–8 项） | 多源预取并允许每源独立参数/窗口/文件名（与 `sourceIds` 二选一） |
+| sourceParams | object | - | `{}` | 工具声明的参数（见 `/data/tools`） | 预取参数（单源；多源用 `sources[].params`） |
+| sourceRange | object | - | 工具默认窗口 | `{ hours }`（0.1–720）或 `{ start, end }` | 预取时间窗口（单源；多源用 `sources[].range`） |
+| sourceFilename | string | - | 自动命名 | 纯 `*.csv` 文件名 | 预取落地文件名（单源；多源用 `sources[].filename`） |
 
 > 对其余 analysisIntent（`experience-mining` / `optimizer-campaign`）传 ontology 字段会返回 **400 `ONTOLOGY_UNSUPPORTED_INTENT`**（不再静默忽略）。
 
@@ -152,8 +159,28 @@ security:
 
 ### 3A.2 GET /data/sources
 
-返回 `{ "sources": [{ "source_id": "line_a_dcs", "format": "csv", "max_bytes": 20971520, "default_line_id": "...", "default_intent": "quick-screen" }] }`。
+返回 `{ "sources": [{ "source_id": "line_a_dcs", "format": "csv", "max_bytes": 20971520, "default_line_id": "...", "default_intent": "quick-screen", "enabled": true, "profile": "window", "has_contract": true, "auto_default": false }] }`。
+`auto_default: true` 表示「已启用 + 绑定该产线 + 窗口类契约工具 + 无必填手填参数」——该工具会进入产线默认自动注入集合（见 §3A.4 末尾）。
 **只返回元数据**，不返回 URL、headers 或任何密钥。
+
+> 返回的 sources 已按调用者的产线成员关系过滤：未绑线的 legacy 源对本线成员可见；绑定产线的工具/源只对该线成员可见。
+
+### 3A.2a GET /data/tools — 已登记的产线 API 工具
+
+返回当前调用者可见的 contract 工具（界面「API 工具」页与 YAML `request` 语法同源）：
+
+```json
+{"success":true,"data":{"tools":[{
+  "source_id":"line_a_trend","name":"A 线纵拉趋势","description":"纵拉段趋势",
+  "params":[{"name":"beginTime","in":"body","type":"datetime","required":false},
+            {"name":"tag","in":"query","type":"string","required":true}],
+  "time_range":{"start_param":"beginTime","end_param":"endTime","default_hours":24},
+  "returns":"CSV 时间序列窗口","profile":"window","response_mode":"dataset","response_kind":"auto",
+  "auto_default": false
+}]}}
+```
+
+工具 id 即 `sourceId`。管理接口在控制台面（`GET/POST/PATCH/DELETE /api/lines/:lineId/api-tools`，需登录会话；API Token 只读与拉取）。
 
 ### 3A.3 POST /data/pull
 
@@ -164,6 +191,8 @@ curl -X POST "$BASE/data/pull" -H "Authorization: Bearer $TOKEN" -H "Content-Typ
   "filename": "linea-20261201-0200.csv"
 }'
 ```
+
+Contract 工具还接受 `range`（`{ "hours": 2 }` 或 `{ "start": "...", "end": "..." }`）与按 `param_specs` 的类型化 `params`；响应自动识别 CSV / JSON 记录 / JSON 列式 / 文件地址 / 原始文件（`format:"file"`）。成功信封含 `data_path`、`rows`、`time_range`、`sha256`、`warnings`；失败为 `{ ok:false, code, message, retryable, hint }`（见 `docs/plans/line-api-tool-integration-plan-2026-12-20.md` 错误目录）。
 
 201 响应：
 
@@ -213,6 +242,46 @@ curl -X POST "$BASE/analyze" -H "Authorization: Bearer $TOKEN" -H "Content-Type:
 ```
 
 `data_path` 就是普通 `data/` 路径，`/analyze` 的 `dataPath` 直接消费；`lineId` 让本体按场景复用、让完成后的发现回流该产线，下一次 run 可用 `idd_memory` 工具检索。
+
+也可以一步预取：`/analyze` 传 `sourceId`（+ 可选 `sourceParams` / `sourceRange`），服务端先拉取，再把落地结果作为输入——contract 工具落入独立数据集文件夹（`<ingest_root>/ingest-<tool>-u<uid>/c_<id>/`，CSV + 旁路文件），run 以该文件夹为输入；`format:"file"` 的原始文件以单文件为输入。拉取失败返回类型化错误且不创建 run。
+
+```bash
+curl -X POST "$BASE/analyze" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{
+  "sourceId": "line_a_trend", "sourceRange": { "hours": 24 },
+  "lineId": "<line uuid>", "harness": "omp", "analysisIntent": "stability-report",
+  "knowledgePolicy": {"mode":"disabled"},
+  "question": "这条产线过去 24 小时是否稳定？"
+}'
+```
+
+多源一步预取（同一产线上登记了多个子系统工具，例如温控 + 传动）：把 `sourceId` 换成 `sourceIds`（或带独立参数的 `sources`）。服务端按顺序预拉取，每源落到自己的 bundle，然后把所有数据表与旁路文件复制进主源缓存下的一个组合目录 `c_<hex>/`，写 `sources.json`（`run-multi-sources/1.0`）与合并 `report_context.json`；run 的 `data_path` 指向该组合目录。组合目录同样受数据缓存过期清理管理（被活跃 run 引用时保留），每条预拉取审计的 `run_id` 在 run 创建后回填。
+
+```bash
+curl -X POST "$BASE/analyze" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{
+  "sourceIds": ["line_a_md_temp", "line_a_md_drive"], "sourceRange": { "hours": 12 },
+  "lineId": "<line uuid>", "harness": "omp", "analysisIntent": "stability-report",
+  "knowledgePolicy": {"mode":"disabled"},
+  "question": "这条线过去 12 小时运行是否稳定？"
+}'
+```
+
+多源 + `stability-report` 未传 `preprocessingMode` 时服务端默认 `integrate_merge`（受控时间轴融合：检查各表采样节奏一致后按 `time` 外连接合并，保留全部列并逐文件审计）；`auto` 意图则由路由决策里的 `suggested_preprocessing_mode` 指导选中 skill。**定时任务/值守每个 schedule 仍绑定单一 `sourceId`**（一条产线可登记多个工具并建多个 schedule），多源定时预取留待后续阶段。
+
+**产线默认在线 API 自动注入（v1.5）**：在「API 工具」页为产线登记并启用窗口类工具（无必填手填参数）后，它们会被标记 `auto_default: true`（见 `/data/sources` 与 `/api/lines/:lineId/api-tools`）。调用 `POST /analyze` 时若只传 `lineId`，且未传 `folderPath/dataPath/dataPaths` 也未传 `sourceId/sourceIds/sources`，服务端自动预拉取该产线所有 `auto_default` 工具：
+- 1 个工具 → 单源 bundle 输入（响应 `source_pull`）；
+- 多个工具 → 组合输入文件夹（响应 `source_pull` + `source_pulls`，`stability-report` 默认 `integrate_merge`）；
+- 未显式给 `analysisIntent` 时默认取 `online-diagnosis`；
+- 响应附加 `source_default: true` 与 `source_default_ids: [...]`；异步 202、wait 完成与超时响应均带该标记。
+
+```bash
+# 只需 lineId：自动使用该产线绑定的全部默认 API 工具
+curl -X POST "$BASE/analyze" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{
+  "lineId": "<line uuid>", "harness": "omp", "analysisIntent": "stability-report",
+  "sourceRange": { "hours": 12 }, "question": "这条线过去 12 小时是否稳定？"
+}'
+```
+
+**单任务开关**：要关闭某个/某些默认工具，只需显式传 `sourceIds`/`sources` 的**子集**（如只传 `["line_a_md_temp"]`）；要改用本地数据，传 `folderPath`/`dataPath`/`dataPaths` 即可（显式数据优先于默认注入）。文件类/表类工具、需要必填参数的工具不会进入自动默认集合，必须显式指定。控制台工作台在同一语义下自动勾选产线默认工具并支持逐项取消勾选 / 恢复默认。
 
 
 ## 3B. 值守监控（Watchdog）— 定时快筛与自动派单
@@ -639,7 +708,7 @@ read …` 均真实出现在组装后的 prompt 中（存证 `.runtime/acceptanc
 1. **记忆（读）**：run 绑定 `lineId` + `knowledgePolicy.mode=on_demand` + 后端 `IDD_TRUSTED_KNOWLEDGE_RUNTIME=1` 时，Agent 获得 `idd_memory` 工具：
    - claude：原生 `tool_use`（`mcp__idd_memory__memory_search` / `memory_get`）；
    - omp：`mcp__idd_memory_memory_search` 等命令（由适配器归一为同一 canonical 块）。
-   结果固定为 **L5 历史先验**，每次调用写入 `knowledge_retrievals` 审计；事件流对输入/结果脱敏。`on_demand` 不支持 resume（安全契约）。
+   结果固定为 **L5 历史先验**，每次调用写入 `knowledge_retrievals` 审计；事件流对输入/结果脱敏。`on_demand` 支持续聊/继续（resume）：每轮会话在恢复前重新执行 preflight 授权（产线成员权限、run 归属、引用版本、受信运行时与 runner 门禁），任一条件失效即拒绝。
 2. **本体（读）**：`idd_ontology` 的 `ontology_overview/lookup/impact/diff` 在 claude/omp 的每次 run（含 resume）可用；先读本次 run 目录的 `01_ontology/ontology.json`，再回落 store 中该场景最新发布版本。场景由宿主解析，调用方不能把工具指向别的场景。
 3. **回流（写）**：run 到达 `completed` 时，完成钩子从允许清单工件抽取 findings（稳定性发现/漂移、快筛告警、诊断结论、DOE 效应、调优归因、campaign 状态、改善动作/目标冲突），追加到产线 findings 并重算共识。`mock` 引擎不计入，且 mock 不支持 `on_demand`——验收请用 claude/omp。
 4. **Agent 主动提案（人工门）**：Agent 可调用 `memory_propose`（同 `idd_memory` 模块）提交 `{subject, detail, evidence_refs[], kind}`；证据必须是本次 run 目录内真实存在的相对路径（1–5 个），每 run ≤5 条。提案默认 `pending`，**不进入检索/共识**；人工在复核面板（`GET /api/memory-proposals?run_id=`、`PATCH /:id`、`POST /:id/approve|reject`，需登录会话 + 产线权限）确认后才写入 `diagnosis_review_revisions`，`memory_search` 才以 `local_review` 返回。拒绝永不检索；状态变化进 `memory_proposal_audit`。
@@ -666,3 +735,46 @@ curl "http://<host>:3210/api/line-memory/lines" -H "Authorization: Bearer $TOKEN
 # 4) 第二次 run 让 Agent 调 memory_search（同一 lineId/策略）：
 #    "先调用 idd_memory.memory_search 检索 temp_c，再开始分析"
 ```
+
+
+## 19. 原生 HIL（Human-in-the-loop）交互
+
+当运行中的引擎发起原生人工交互时（OMP `ask` 工具 / `extension_ui_request` 的 `ask|form|confirm|select|input|editor`，Claude `AskUserQuestion` / 权限审批，ACP/Codex/OpenCode 权限或 OpenCode `question.asked`），run 暂停为 `awaiting_input`，等待调用方回答后在同一引擎进程内继续：
+
+```json
+// GET /v1/analyze/{runId} 或 GET /v1/tasks/{taskId} 的响应中:
+"pending_hil": {
+  "hilId": "hil_run_<runId>_...",
+  "kind": "form",                 // question | form | confirm | select | input | editor | approval
+  "harness": "omp",
+  "nativeMethod": "form",
+  "title": "...", "message": "...",         // 视 kind 而定
+  "questions": [ ... ],                     // kind=question
+  "fields": [ ... ], "cards": [ ... ],      // kind=form（OMP 表单 HTML 已被安全解析为结构化字段）
+  "options": [ ... ],                       // kind=select / approval
+  "toolName": "Bash", "input": { ... }      // kind=approval
+}
+```
+
+作答端点：
+
+```
+POST /v1/analyze/{runId}/hil
+ body: { "hilId": "hil_run_...", "response": { ... } }
+```
+
+`response` 按 kind 传递（也可省略 `hilId` 取该 run 最新待答项）：
+
+| kind | response |
+|---|---|
+| `question` | `{ "answers": { "<questionId 或题面>": { "selectedOptions": ["标签"], "customInput": "补充" } } }`（兼容旧式 `{ "<题面>": "答案" }`） |
+| `form` | `{ "data": { "<字段name>": "值" | ["多选值"] | true/false | 数值 } }`（hidden 字段由服务端合并；booldeck 卡片为布尔值） |
+| `confirm` | `{ "confirmed": true }` |
+| `select` | `{ "value": "选项文本" }` |
+| `input` / `editor` | `{ "value": "文本" }` |
+| `approval` | `{ "approved": true }`（或 `{ "optionId": "..." }`；可带 `message`） |
+| 取消任意请求 | `{ "cancelled": true }` |
+
+- 成功 `200 { success:true, data:{ run_id, hilId, status:"answered", answered:true } }`；无待答项或不属于该 token 的 run → `404 HIL_NOT_FOUND`。
+- 未作答时 `GET /v1/analyze/{runId}` 的 `status` 保持 `awaiting_input`（`wait:true` 的 `/v1/analyze` 也会在该状态返回，调用方轮询 `pending_hil` → POST 回答 → 继续轮询/SSE）；SSE `/v1/analyze/{runId}/stream` 同时推送 `hil_request` / `hil_result` 事件。
+- 无人值守 run（watch / 调度 / 派单）不会停泊：事件中记录 `hil_request`（`unattended:true`）与 `hil_result`（`status:"cancelled"`, `response.reason:"unattended"`），引擎自动继续/失败。

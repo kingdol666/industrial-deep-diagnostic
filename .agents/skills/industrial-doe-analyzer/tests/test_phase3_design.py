@@ -204,7 +204,7 @@ def case_build():
     spec_path.write_text(json.dumps(specs["full_factorial"]), encoding="utf-8")
     r = subprocess.run([sys.executable, str(SCRIPTS / "doestats" / "design_build.py"),
                         "--spec", str(spec_path), "--out", str(out_csv), "--seed", "42"],
-                       capture_output=True, text=True, shell=False)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', shell=False)
     header = out_csv.read_text(encoding="utf-8").splitlines()[0] if out_csv.exists() else ""
     record("build.cli_csv_run_table",
            r.returncode == 0 and header.startswith("run_id,design_point_id"),
@@ -360,7 +360,7 @@ def case_next():
         json.dumps(NEXT_RECS), encoding="utf-8")
     r = subprocess.run([sys.executable, str(SCRIPTS / "doestats" / "design_next.py"),
                         "--run-dir", str(run_dir), "--seed", "7"],
-                       capture_output=True, text=True, shell=False)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', shell=False)
     written = run_dir / "conclusions" / "next_design.json"
     got = json.loads(written.read_text(encoding="utf-8")) if written.exists() else {}
     record("next.cli_writes_artifact",
@@ -479,7 +479,7 @@ def case_screen():
          "responses": [{"col": "yield_y"}], "covariates": ["humidity"],
          "index_cols": []}, ensure_ascii=False), encoding="utf-8")
     r = subprocess.run([sys.executable, str(SCRIPTS / "doestats" / "association_screen.py"),
-                        "--run-dir", str(run_dir)], capture_output=True, text=True,
+                        "--run-dir", str(run_dir)], capture_output=True, text=True, encoding='utf-8', errors='replace',
                        shell=False)
     written = run_dir / "02_analysis" / "association_screen.json"
     payload = json.loads(written.read_text(encoding="utf-8")) if written.is_file() else {}
@@ -613,7 +613,7 @@ def case_guidance():
 
     # CLI writes conclusions/optimization_guidance.json
     r = subprocess.run([sys.executable, str(SCRIPTS / "optimization_guidance.py"),
-                        "--run-dir", str(run_dir)], capture_output=True, text=True,
+                        "--run-dir", str(run_dir)], capture_output=True, text=True, encoding='utf-8', errors='replace',
                        shell=False)
     written = run_dir / "conclusions" / "optimization_guidance.json"
     record("guidance.cli_writes_artifact",
@@ -759,7 +759,7 @@ def case_schema():
             print(f"        [strict-json] {schema_name}: {exc}")
         record(f"schema.{schema_name}.strict_json", strict, "NaN/Infinity in payload")
         r = subprocess.run(["node", str(VALIDATE), str(schema_path), str(data_path)],
-                           capture_output=True, text=True, shell=False)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', shell=False)
         report = {}
         try:
             report = json.loads(r.stdout or "{}")

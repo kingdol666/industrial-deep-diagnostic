@@ -999,8 +999,9 @@ a { color: inherit; }
   max-width: 340px;
 }
 
-/* Inputs — hairline, focus = amber ring */
-input, textarea, select {
+/* Inputs — hairline, focus = amber ring. Checkboxes/radios keep their native
+   intrinsic size instead of inheriting the full-width text-field box. */
+input:not([type="checkbox"]):not([type="radio"]), textarea, select {
   width: 100%;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xs);
@@ -1012,9 +1013,18 @@ input, textarea, select {
   transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
 }
 
+input[type="checkbox"], input[type="radio"] {
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  flex: 0 0 auto;
+  accent-color: var(--accent);
+}
+
 input::placeholder, textarea::placeholder { color: var(--text-dim); }
 
-input:focus, textarea:focus, select:focus {
+input:not([type="checkbox"]):not([type="radio"]):focus, textarea:focus, select:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);

@@ -18,7 +18,21 @@ import logger from '../utils/logger.mjs';
 import { requireLineAction, listLines } from './production-line.service.mjs';
 import { listDataSources } from './data-source.service.mjs';
 import { ANALYSIS_INTENTS } from '../engine/claude-client.mjs';
+import { supportsMemoryTools } from './knowledge-runtime.service.mjs';
 import { runScheduleNow } from './schedule.service.mjs';
+import { config } from '../../../../config/loader.mjs';
+
+/**
+ * Run budget (minutes) for a watch-cycle online-diagnosis run. The budget used
+ * to be a hard-coded 15 min, which cut a productive qwen-flash watch run at
+ * 921 s just before report.md (round-6 acceptance 2026-12-20; the same intent
+ * finished in ~26 min as a manual run). Configurable via
+ * diagnosis.watch_timeout_minutes, default 45.
+ */
+function watchTimeoutMinutes() {
+  const n = Number(config.diagnosis?.watch_timeout_minutes);
+  return Number.isFinite(n) && n > 0 ? n : 45;
+}
 
 const HARNESSES = new Set(['claude', 'omp', 'codex', 'opencode', 'goose', 'mock']);
 const INTENTS = new Set(Object.keys(ANALYSIS_INTENTS));
@@ -165,23 +179,38 @@ export function templateHints(brief) {
   return hints;
 }
 
-/** Resolve the line's bound source when the policy does not name one. */
-function resolveWatchSource(lineId, explicitSourceId) {
+/**
+ * Resolve the line's bound source when the policy does not name one.
+ * A watch source must be a time-window source that is enabled, and its default
+ * window must cover the cadence — a longer cadence would leave gaps unwatched.
+ */
+function resolveWatchSource(lineId, explicitSourceId, { cadenceMinutes = null } = {}) {
   const sources = listDataSources();
+  let source;
   if (explicitSourceId) {
-    const source = sources.find((entry) => entry.source_id === explicitSourceId);
+    source = sources.find((entry) => entry.source_id === explicitSourceId);
     if (!source) fail(404, 'DATA_SOURCE_UNKNOWN', `未配置数据源: ${explicitSourceId}`);
     if (source.default_line_id !== lineId) {
       fail(409, 'DATA_SOURCE_LINE_MISMATCH', '数据源不属于该产线');
     }
-    return source;
+  } else {
+    const bound = sources.filter((entry) => entry.default_line_id === lineId);
+    if (!bound.length) fail(400, 'WATCH_SOURCE_UNBOUND', '该产线没有绑定命名数据源，请先配置 default_line_id');
+    if (bound.length > 1) {
+      fail(409, 'WATCH_SOURCE_AMBIGUOUS', `该产线绑定了多个数据源（${bound.map((s) => s.source_id).join(', ')}），请在策略中显式指定 source_id`);
+    }
+    [source] = bound;
   }
-  const bound = sources.filter((entry) => entry.default_line_id === lineId);
-  if (!bound.length) fail(400, 'WATCH_SOURCE_UNBOUND', '该产线没有绑定命名数据源，请先配置 default_line_id');
-  if (bound.length > 1) {
-    fail(409, 'WATCH_SOURCE_AMBIGUOUS', `该产线绑定了多个数据源（${bound.map((s) => s.source_id).join(', ')}），请在策略中显式指定 source_id`);
+  if (source.enabled === false) fail(409, 'DATA_SOURCE_DISABLED', `数据源已停用: ${source.source_id}`);
+  if (source.response_mode === 'file' || (source.profile && source.profile !== 'window')) {
+    fail(409, 'WATCH_SOURCE_NOT_WINDOW', '值守只支持时间窗口型数据源；数据表 / 原文件工具请用于调度或手动作业');
   }
-  return bound[0];
+  const defaultHours = Number(source.time_range?.default_hours);
+  if (cadenceMinutes && Number.isFinite(defaultHours) && cadenceMinutes > defaultHours * 60) {
+    fail(409, 'WATCH_CADENCE_TOO_LARGE',
+      `值守周期（${cadenceMinutes} 分钟）大于数据源默认窗口（${defaultHours} 小时），会漏看数据；请调大工具的 default_hours 或缩短周期`);
+  }
+  return source;
 }
 
 function view(row) {
@@ -247,7 +276,8 @@ export const upsertWatchPolicy = db.transaction((actor, lineId, body = {}) => {
   const pick = (key, fallback) => (Object.hasOwn(src, key) ? src[key] : fallback);
 
   const sourceId = pick('source_id', existing?.source_id ?? null);
-  if (sourceId !== null && sourceId !== undefined) resolveWatchSource(lineId, sourceId); // shape+line binding
+  const cadenceMinutes = intRange(pick('cadence_minutes', existing?.cadence_minutes ?? 15), 'cadence_minutes', 5, 10080, 15);
+  if (sourceId !== null && sourceId !== undefined) resolveWatchSource(lineId, sourceId, { cadenceMinutes }); // shape + line binding + window fit
   const harness = pick('harness', existing?.harness ?? null);
   if (harness !== null && harness !== undefined && !HARNESSES.has(harness)) {
     fail(400, 'WATCH_POLICY_INVALID', 'harness 不受支持');
@@ -258,7 +288,7 @@ export const upsertWatchPolicy = db.transaction((actor, lineId, body = {}) => {
     line_id: lineId,
     source_id: sourceId ?? null,
     harness: harness ?? null,
-    cadence_minutes: intRange(pick('cadence_minutes', existing?.cadence_minutes ?? 15), 'cadence_minutes', 5, 10080, 15),
+    cadence_minutes: cadenceMinutes,
     window_rows: intRange(pick('window_rows', existing?.window_rows ?? 240), 'window_rows', 50, 20000, 240),
     task_brief: taskBrief,
     threshold_overrides_json: JSON.stringify(thresholdOverrides(pick('threshold_overrides', existing?.threshold_overrides_json ? JSON.parse(existing.threshold_overrides_json) : null))),
@@ -307,14 +337,25 @@ export const upsertWatchPolicy = db.transaction((actor, lineId, body = {}) => {
 
 /** Materialise/refresh the kind='watch' schedule for this line. */
 function ensureWatchSchedule(actor, policyRow) {
-  const source = resolveWatchSource(policyRow.line_id, policyRow.source_id);
+  // Re-checked at arm time: the tool may have changed since the policy was saved.
+  const source = resolveWatchSource(policyRow.line_id, policyRow.source_id, { cadenceMinutes: policyRow.cadence_minutes });
   const schedule = S().watchSchedule.get(policyRow.line_id);
   const now = nowIso();
+  // Watch used to hardcode mode:'on_demand', which the schedule API itself
+  // refuses without a trusted runtime — every cycle then died at createRun and
+  // the schedule auto-disabled after 3 strikes. Materialise what the runtime
+  // AND the chosen harness can actually honour: mock/one-shot engines have no
+  // on-demand memory adapter, so they must run with memory disabled instead of
+  // failing every cycle.
+  const harness = policyRow.harness || 'omp';
+  const trustedRuntime = process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME === '1';
+  const memoryEnabled = trustedRuntime && supportsMemoryTools(harness);
+  const knowledgePolicy = JSON.stringify({ mode: memoryEnabled ? 'on_demand' : 'disabled', own_line: true, references: [] });
   if (schedule) {
     db.prepare(`UPDATE data_schedules SET source_id=?, intent=?, harness=?, cadence_seconds=?,
-      enabled=1, next_run_at=?, lease_until=NULL, last_error=NULL, updated_at=? WHERE schedule_id=?`)
-      .run(source.source_id, WATCH_INTENT, policyRow.harness || schedule.harness,
-        policyRow.cadence_minutes * 60, now, now, schedule.schedule_id);
+      knowledge_policy_json=?, timeout_minutes=?, enabled=1, next_run_at=?, lease_until=NULL, last_error=NULL, updated_at=? WHERE schedule_id=?`)
+      .run(source.source_id, WATCH_INTENT, harness,
+        policyRow.cadence_minutes * 60, knowledgePolicy, watchTimeoutMinutes(), now, now, schedule.schedule_id);
     return db.prepare('SELECT * FROM data_schedules WHERE schedule_id=?').get(schedule.schedule_id);
   }
   const scheduleId = randomUUID();
@@ -322,11 +363,11 @@ function ensureWatchSchedule(actor, policyRow) {
     (schedule_id, line_id, source_id, intent, harness, cadence_seconds, params_json,
      knowledge_policy_json, question, report_language, timeout_minutes, enabled,
      next_run_at, owner_user_id, created_at, updated_at, kind)
-    VALUES (?, ?, ?, ?, ?, ?, '{}', ?, NULL, 'zh', 15, 1, ?, ?, ?, ?, 'watch')`)
-    .run(scheduleId, policyRow.line_id, source.source_id, WATCH_INTENT, policyRow.harness || 'omp',
-      policyRow.cadence_minutes * 60, JSON.stringify({ mode: 'on_demand', own_line: true, references: [] }),
+    VALUES (?, ?, ?, ?, ?, ?, '{}', ?, NULL, 'zh', ?, 1, ?, ?, ?, ?, 'watch')`)
+    .run(scheduleId, policyRow.line_id, source.source_id, WATCH_INTENT, harness,
+      policyRow.cadence_minutes * 60, knowledgePolicy, watchTimeoutMinutes(),
       now, actor.id, now, now);
-  logger.info(`Watch schedule created: ${scheduleId} line=${policyRow.line_id} source=${source.source_id}`, { context: 'Watch' });
+  logger.info(`Watch schedule created: ${scheduleId} line=${policyRow.line_id} source=${source.source_id} harness=${harness} memory=${memoryEnabled ? 'on_demand' : 'disabled'}`, { context: 'Watch' });
   return db.prepare('SELECT * FROM data_schedules WHERE schedule_id=?').get(scheduleId);
 }
 
@@ -340,10 +381,14 @@ export const enableWatch = db.transaction((actor, lineId) => {
   const schedule = ensureWatchSchedule(actor, row);
   db.prepare('UPDATE watch_policies SET enabled=1, source_id=?, updated_at=?, updated_by=? WHERE line_id=?')
     .run(row.source_id ?? schedule.source_id, nowIso(), actor.id, lineId);
+  const warnings = hints.map((name) => `未知模板变量 {{${name}}} 将原样保留`);
+  if (process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME !== '1') {
+    warnings.push('未配置受信运行时（IDD_TRUSTED_KNOWLEDGE_RUNTIME=1）：值守作业将以「关闭记忆」运行，仍会定时拉取、快筛与派单');
+  }
   return {
     policy: view(S().get.get(lineId)),
     schedule: { schedule_id: schedule.schedule_id, next_run_at: schedule.next_run_at, cadence_seconds: schedule.cadence_seconds },
-    ...(hints.length ? { warnings: hints.map((name) => `未知模板变量 {{${name}}} 将原样保留`) } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
 }).immediate;
 
@@ -388,11 +433,30 @@ export function watchSummary(actor) {
   };
 }
 
+/**
+ * Consecutive empty windows at the tail of the watch run log (duplicate skips
+ * in between do not break the streak). Three or more usually means the line
+ * API is answering with headers only — stale or mis-scoped data, not quiet.
+ */
+function consecutiveEmptyWindows(scheduleId) {
+  if (!scheduleId) return 0;
+  const rows = db.prepare('SELECT status, error FROM data_schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT 50')
+    .all(scheduleId);
+  let count = 0;
+  for (const row of rows) {
+    if (row.status === 'skipped' && row.error === 'empty_window') count += 1;
+    else if (row.status === 'skipped') continue;
+    else break;
+  }
+  return count;
+}
+
 export function watchOverview(actor, lineId) {
   if (!actor?.id) fail(401, 'AUTH_REQUIRED', '请先登录');
   requireLineAction(actor, lineId, 'read');
   const policy = view(S().get.get(lineId));
   const schedule = S().watchSchedule.get(lineId);
+  const emptyWindows = consecutiveEmptyWindows(schedule?.schedule_id);
   return {
     line_id: lineId,
     policy,
@@ -408,6 +472,8 @@ export function watchOverview(actor, lineId) {
     health: {
       armed: Boolean(schedule && schedule.enabled === 1),
       auto_paused: Boolean(policy && policy.enabled && !(schedule && schedule.enabled === 1)),
+      empty_windows: emptyWindows,
+      data_stale: emptyWindows >= 3,
     },
   };
 }

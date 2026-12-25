@@ -288,7 +288,9 @@ PYTHON=$(node "$SHARED_PATH/scripts/uv_env_setup.mjs" 2>/dev/null | node -e "let
   # Additional check: verify only selected images were read
   uv run --project "$SHARED_PATH/scripts" python -c "import json; v=json.load(open('$RUN_DIR/03_figures/visual_analysis.json')); m=json.load(open('$RUN_DIR/03_figures/vlm_input_manifest.json')); vlm_files=[i['filename'] for i in m['vlm_images']]; read=[i['filename'] for i in v.get('chart_inventory',[]) if i.get('filename') in vlm_files]; excluded_read=[i['filename'] for i in v.get('chart_inventory',[]) if i.get('filename') not in vlm_files and not i.get('filename','').startswith('skeleton')]; print(f'Clean: {len(excluded_read)==0}, read={len(read)}/{len(vlm_files)}')"
   ```
-- [ ] **5.5.6** If VLM_ENABLED=false or agent dispatch fails: fall back to metadata-only skeleton. Write `observation_mode: "metadata_fallback"` with reason.
+- [ ] **5.5.6** If VLM_ENABLED=false or agent dispatch fails: fall back to metadata-only skeleton. Write `observation_mode: "metadata_fallback"` with reason, and the provenance contract exactly:
+  - VLM never dispatched → `vlm_dispatched: false` + `analysis_provenance.source_agent: "data-processor"`;
+  - VLM dispatched but failed → `vlm_dispatched: true` + `vlm_failure_reason: "<why>"` + `analysis_provenance.source_agent: "vlm-visual-analyzer"` (the dispatch happened — do not relabel it as "not dispatched").
 - Gate: visual_analysis.json exists with valid analysis_provenance. chart_inventory only contains images from vlm_input_manifest.json. If VLM was used, skeleton was overwritten.
   ⚠️ SCHEMA COMPLIANCE (visual_analysis.json per visual_analysis_schema.json):
      - Required: "generated_at", "observation_mode", "time_alignment_applicable", "analysis_provenance", "chart_inventory", "visual_observations", "cross_parameter_temporal_alignment", "synthesis"

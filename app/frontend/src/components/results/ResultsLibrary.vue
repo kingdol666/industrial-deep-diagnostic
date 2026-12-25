@@ -231,7 +231,7 @@ import HumanReviewPanel from './HumanReviewPanel.vue';
 const { t } = useI18n();
 const emit = defineEmits(['open-report']);
 
-const intentOptions = ['deep-diagnosis', 'stability-report', 'quick-screen', 'doe-analysis', 'experience-mining', 'optimizer-campaign'];
+const intentOptions = ['auto', 'deep-diagnosis', 'stability-report', 'quick-screen', 'online-diagnosis', 'doe-analysis', 'experience-mining', 'optimizer-campaign', 'improvement-advisory'];
 const pageSize = 50;
 
 const results = ref([]);

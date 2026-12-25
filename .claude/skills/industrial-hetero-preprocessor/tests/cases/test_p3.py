@@ -356,7 +356,7 @@ def case_missing_cells():
 
 
 def _run(cmd: list) -> subprocess.CompletedProcess:
-    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True,
+    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, encoding='utf-8', errors='replace',
                           shell=False, timeout=300)
 
 

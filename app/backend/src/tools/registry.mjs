@@ -38,6 +38,7 @@ export function createToolRegistry(modules) {
         input: toolDef.input,
         handler: toolDef.handler,
         fallbackError: mod.fallbackError || 'TOOL_UNAVAILABLE',
+        safeErrorCodes: mod.safeErrorCodes || null,
       });
       byFullName.set(fullName, entry);
       tools.push(entry);

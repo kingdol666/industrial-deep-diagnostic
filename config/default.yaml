@@ -41,6 +41,7 @@ claude:
   api_auth_token: ""                        # Auth token for 3rd-party API providers (e.g. zhipu/glm)
   allowed_tools: "Read(/**),Write(/**),Edit(/**),Bash(/**),Agent(/**),Task(/**),Skill(industrial-deep-diagnostic),WebSearch,WebFetch,NotebookEdit,Glob(/**),Grep(/**),AskUserQuestion"
   model: "claude-opus-4-7"
+  intent_models: {}                          # Per-intent default model override, e.g. { deep-diagnosis: "opus" }
   max_turns: 200                             # 0 = unlimited
   timeout_minutes: 120
   sigkill_grace_seconds: 5
@@ -68,6 +69,10 @@ rag:
 omp:
   binary: "omp"                              # Resolved to an absolute path at runtime (omp.exe / where / LOCALAPPDATA fallbacks)
   model: "ustc/deepseek-flash"               # Default run model — passed to the omp CLI as --model (v18+ fuzzy match); omit to use omp's own default
+  # Per-intent default model override (a run-level `model` always wins). Weak
+  # models stall on the long deep-diagnosis pipeline; configure a stronger model
+  # for `deep-diagnosis` here when one is available.
+  intent_models: {}
   auto_approve: true                         # Auto-approve tool calls (--auto-approve) — required for non-interactive runs
   thinking: "medium"                         # off|minimal|low|medium|high|xhigh|max|auto
   session_root: "workspace/.omp-sessions"    # Per-run OMP session dirs (resume via -c)
@@ -141,6 +146,20 @@ diagnosis:
   # routinely needs 40-60 min; 30 min produced omp_timeout in the 2026-12-12
   # real round.
   dispatch_timeout_minutes: 60
+  # Watch-cycle online-diagnosis run budget (minutes). Was hard-coded 15, which
+  # cut a productive qwen-flash watch run at 921 s just before report.md
+  # (round-6 acceptance 2026-12-20); the same intent finished in ~26 min as a
+  # manual run. Re-applied whenever the watch schedule is (re-)armed.
+  watch_timeout_minutes: 45
+
+# --- Human-in-the-loop (HIL) ---
+# Native interactive prompts from harnesses (OMP extension_ui_request ask/form/
+# confirm/select/input/editor, Claude AskUserQuestion / permission callbacks,
+# ACP/Codex/OpenCode permission requests) are surfaced to the UI and answered
+# through the diagnostics/chat HIL endpoints. 0 = wait until answered (bounded
+# by the engine turn timeout); a positive value cancels the prompt after N min.
+hil:
+  timeout_minutes: 0
 
 # --- Notifications (watchdog PR9) ---
 # Outbound webhook delivery for incident_update/dispatch_update/watch_cycle/
@@ -185,6 +204,12 @@ engine:
   # file locks); this delay only affects in-memory event retention for late
   # subscribers.
   close_run_delay_seconds: 60
+  # Stall watchdog: `wait` polls between the parent and a silent subagent do not
+  # count as progress. A run with no progress for stall_warn_minutes gets one
+  # informational `run_stalled`; at stall_abort_minutes it is failed honestly
+  # (RUN_STALLED) instead of burning the whole max-time. 0 disables each stage.
+  stall_warn_minutes: 10
+  stall_abort_minutes: 30
 
 # --- WebSocket ---
 websocket:
@@ -198,6 +223,16 @@ websocket:
 # it. The caller can never pass a URL; only these named sources are reachable.
 # http/https only; localhost/loopback/private/reserved targets are rejected.
 # ${VAR} values are expanded from the environment by the config loader.
+#
+# Two syntaxes coexist under `data_sources` (same id space; a file entry wins):
+#   legacy   — url + flat method/headers (CSV only; flat params; DATA_SOURCE_* codes)
+#   contract — the entry carries `request` (see the commented `line_a_trend`
+#              block). Same shape as the console "API 工具" page; response
+#              auto-detection (CSV / JSON records / JSON columns / file URL /
+#              raw file), typed params, form or JSON body, time templates.
+# UI-created tools live in the `line_api_tools` table (API 工具 page) and are
+# pulled through the same engine. Credentials are always `env:VAR` references
+# whose name starts with a prefix in `integrations.line_api.secret_env_prefixes`.
 integrations:
   ingest_root: "data"           # managed root; must stay inside the project
   data_sources: {}
@@ -217,6 +252,36 @@ integrations:
   #   timezone: "Asia/Shanghai"
   #   default_line_id: "<line uuid>"     # advisory echo for the caller
   #   default_intent: quick-screen
+  #
+  # Contract tool (new syntax) — declare it in the file, or create it on the
+  # console "API 工具" page. Replace `line_id` with a production line UUID.
+  # line_a_trend:
+  #   name: "A 线纵拉趋势"
+  #   description: "纵拉段温度/压力 1 分钟趋势（用于快筛与稳定性报告）"
+  #   line_id: "<line uuid>"
+  #   request:
+  #     method: POST
+  #     url: "https://line-a.example.internal/api/trend"
+  #     auth: { type: bearer, token_ref: "env:LINE_API_LINE_A_TOKEN" }
+  #     body: { encoding: json }  # json | form
+  #   params:
+  #     - { name: beginTime, in: body, type: datetime, template: "{{start}}", format: "YYYY-MM-DD HH:mm:ss" }
+  #     - { name: endTime, in: body, type: datetime, template: "{{end}}", format: "YYYY-MM-DD HH:mm:ss" }
+  #     - { name: tag, in: query, type: string, required: false, description: "位号过滤" }
+  #   time_range: { start_param: beginTime, end_param: endTime, default_hours: 24 }
+  #   response: { kind: auto, encoding: auto, time_column: time }
+  #   dataset: { profile: window, default_intent: quick-screen, timezone: "Asia/Shanghai" }
+  line_api:
+    enabled: true
+    # The allowlist is a deployment decision (file only — no API/UI write path).
+    # Private/internal targets must be listed: exact IP, CIDR, hostname or *.suffix.
+    allow_hosts: []
+    secret_env_prefixes: ["LINE_API_"]
+    raw_retention: 10              # original response bytes kept per tool folder (count-bounded)
+    window_retention_days: 7       # landed cache datasets older than this are swept (0 = no automatic cleanup)
+    audit_retention_days: 90       # line_api_calls rows
+    default_timezone: "Asia/Shanghai"
+    cache_sweep_interval_hours: 24 # 0 = startup sweep only
 
 # --- Execution isolation (multi-tenant gate) ---
 # runner: which execution adapter is active. 'local' spawns harness CLIs with

@@ -75,7 +75,7 @@ MEMO_LINES = [
 
 def _run(cmd: list, cwd: str | None = None) -> subprocess.CompletedProcess:
     """Fixed argument-list subprocess (never a shell string)."""
-    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True,
+    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, encoding='utf-8', errors='replace',
                           shell=False, cwd=cwd, timeout=300)
 
 

@@ -345,7 +345,10 @@ export async function listWorkspaceRuns(viewer = INTERNAL) {
   const runs = [];
   for (const entry of entries) {
     const fullPath = join(runsDir, entry);
-    const s = await stat(fullPath);
+    // A run dir can vanish between readdir and stat (concurrent delete/restore
+    // or a parallel test fixture) — skip it instead of 500-ing the whole list.
+    let s;
+    try { s = await stat(fullPath); } catch { continue; }
     if (s.isDirectory()) {
       if (!canViewWorkspaceRun(viewer, entry)) continue;
       const reportPath = join(fullPath, pipeConfig.report_filename);

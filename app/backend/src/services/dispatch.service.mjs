@@ -12,7 +12,7 @@ import { db } from '../db/database.mjs';
 import { PROJECT_ROOT } from '../../../../config/loader.mjs';
 import logger from '../utils/logger.mjs';
 import { requireLineAction } from './production-line.service.mjs';
-import { alertSignature, routeAlert } from './dispatch-rules.mjs';
+import { alertSignature, routeAlert, SEVERITY_RANK, severityAtLeast } from './dispatch-rules.mjs';
 import { appendEntry } from './watch-session.service.mjs';
 import { publishServerEvent } from '../transport/event-bus.mjs';
 
@@ -20,7 +20,6 @@ const fail = (status, code, message) => { throw Object.assign(new Error(message)
 const sha1 = (text) => createHash('sha1').update(text).digest('hex');
 const nowIso = () => new Date().toISOString();
 const ACTIVE_INCIDENT = ['open', 'analyzing', 'advised'];
-const SEVERITY_RANK = { warn: 1, high: 2 };
 
 let stmts = null;
 function S() {
@@ -105,12 +104,19 @@ function windowEndOf(alertPayload, workspace) {
 }
 
 function upsertIncident(run, signature, group) {
-  const severity = group.alerts.some((a) => a.severity === 'high') ? 'high' : 'warn';
+  const severity = group.alerts.reduce(
+    (peak, a) => ((SEVERITY_RANK[a?.severity] ?? 0) > (SEVERITY_RANK[peak] ?? 0) ? a.severity : peak),
+    'warn',
+  );
   const title = String(group.representative?.rule_name ?? 'UNKNOWN').slice(0, 120);
   const now = nowIso();
   const active = S().activeIncident.get(run.line_id, signature);
   if (active) {
-    S().touchIncident.run(now, severity, now, active.incident_id);
+    // severity_peak must never be downgraded by a calmer later window.
+    const peak = (SEVERITY_RANK[severity] ?? 0) >= (SEVERITY_RANK[active.severity_peak] ?? 0)
+      ? severity
+      : active.severity_peak;
+    S().touchIncident.run(now, peak, now, active.incident_id);
     return { incident: S().incidentById.get(active.incident_id), action: 'updated' };
   }
   const last = S().lastIncident.get(run.line_id, signature);
@@ -234,7 +240,7 @@ export async function evaluateDispatchForRun(runId, options = {}) {
         trace: [...route.trace, { rule: 'quiet_hours', matched: true }],
       };
     } else {
-      const escalated = incident.windows_detected >= 2 && alert.severity === 'high' && Boolean(escalateTo);
+      const escalated = incident.windows_detected >= 2 && severityAtLeast(alert, 'high') && Boolean(escalateTo);
       const route = routeAlert(alert, { overrides, escalated, escalateTo });
       if (!route.intent) {
         outcome = { intent: 'none', status: 'suppressed', reason: route.reason, trace: route.trace };

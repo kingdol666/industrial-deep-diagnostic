@@ -228,14 +228,15 @@ export function writeOverrides(storeDir, lineKey, overrides) {
 
 /**
  * 从 run 产物解析稳定产线身份。优先级：
- *   1. line_report/stability_report.json 的 line.line_id（最权威）
+ *   0. run 行的 line_id（数据库权威，优先于一切产物与别名）
+ *   1. line_report/stability_report.json 的 line.line_id
  *   2. 00_input/report_context.json / 00_input/context/report_context.json 的 line_id
- *   3. 注册表别名命中（scene_key / scene_name）
+ *   3. 注册表别名命中（scene_key / scene_name）——仅在没有权威 id 时才允许
  *   4. 01_ontology/ontology.json 的 scene.name / 数据自述里的线名
  *   5. 兜底：scene_name / scene_key 的 slug
  * @returns {{lineKey:string, lineName:string, aliases:string[], source:string}}
  */
-export function resolveLineIdentity({ storeDir = defaultStoreDir(), runDir = null, sceneKey = null, sceneName = null } = {}) {
+export function resolveLineIdentity({ storeDir = defaultStoreDir(), runDir = null, sceneKey = null, sceneName = null, lineId = null } = {}) {
   const aliases = [];
   let lineIdRaw = null;
   let source = 'fallback';
@@ -244,12 +245,26 @@ export function resolveLineIdentity({ storeDir = defaultStoreDir(), runDir = nul
   pushAlias(sceneKey);
   pushAlias(sceneName);
 
+  // The run row's line_id is authoritative: a dispatched run may carry no
+  // report_context.json, and a scene alias can be bound to an unrelated line.
+  if (lineId) {
+    lineIdRaw = String(lineId);
+    source = 'run.line_id';
+    pushAlias(lineIdRaw);
+  }
+
   if (runDir) {
     const stability = readJson(join(runDir, 'line_report', 'stability_report.json'));
     if (stability && stability.line && stability.line.line_id) {
-      lineIdRaw = String(stability.line.line_id);
-      source = 'stability_report.line.line_id';
-      pushAlias(lineIdRaw);
+      // The run row's line_id is authoritative when present. stability_report
+      // may carry a historical/ontology line alias (e.g. `lekai-fw3-mdo`); it
+      // must never override the bound line UUID and split one line's memory
+      // across two stores. It remains a fallback only when the row has none.
+      if (!lineIdRaw) {
+        lineIdRaw = String(stability.line.line_id);
+        source = 'stability_report.line.line_id';
+        pushAlias(lineIdRaw);
+      }
       if (stability.line.product) pushAlias(stability.line.product);
     }
     if (!lineIdRaw) {
@@ -284,8 +299,10 @@ export function resolveLineIdentity({ storeDir = defaultStoreDir(), runDir = nul
     }
   }
 
-  // 先按别名反查已注册线（避免同线因 scene 后缀差异碎成多线）
-  for (const alias of aliases) {
+  // 先按别名反查已注册线（避免同线因 scene 后缀差异碎成多线）。有权威 id 时只认该 id：
+  // 否则一个曾被绑定到别的线的 scene 别名会把本次 findings 写进错误的产线。
+  const lookupAliases = lineIdRaw ? [lineIdRaw] : aliases;
+  for (const alias of lookupAliases) {
     const hit = findLineByAlias(storeDir, alias);
     if (hit) {
       return { lineKey: hit.lineKey, lineName: hit.entry.name || hit.lineKey, aliases, source: 'registry-alias:' + alias };
@@ -635,6 +652,11 @@ function extractImprovement(runDir, ctx) {
 const EXTRACTORS = {
   'stability-report': extractStability,
   'quick-screen': extractQuickScreen,
+  // The unattended watch path runs the sentinel under its own intent but
+  // produces the same sentinel/alert.json contract — without this alias every
+  // scheduled cycle finished with `added=0` and the line never accumulated
+  // experience.
+  'online-diagnosis': extractQuickScreen,
   'deep-diagnosis': extractDeepDiagnosis,
   'doe-analysis': extractDoe,
   'experience-mining': extractExperience,
@@ -645,12 +667,21 @@ const EXTRACTORS = {
 /**
  * 从一个已完成的 run 提取 findings（不落盘）。缺失产物 → 空数组（不报错）。
  */
-export function extractFindingsForRun({ runDir, runId, intent, sceneKey = null, sceneName = null, observedAt = null }) {
+export function extractFindingsForRun({ storeDir = defaultStoreDir(), runDir, runId, intent, sceneKey = null, sceneName = null, lineId = null, observedAt = null }) {
   if (!runDir || !existsSync(runDir)) return { lineKey: null, lineName: null, findings: [], identity: null };
-  const identity = resolveLineIdentity({ runDir, sceneKey, sceneName });
-  const extractor = EXTRACTORS[intent];
+  // Identity must resolve against the SAME store the findings are written to.
+  const identity = resolveLineIdentity({ storeDir, runDir, sceneKey, sceneName, lineId });
+  // Auto mode delegates extraction to the specialist skill selected by the
+  // deterministic router (auto_route_decision.json at the run root).
+  let effectiveIntent = intent;
+  if (intent === 'auto') {
+    const decision = readJson(join(runDir, 'auto_route_decision.json'));
+    const selected = decision && typeof decision.selected_intent === 'string' ? decision.selected_intent : null;
+    if (selected && EXTRACTORS[selected]) effectiveIntent = selected;
+  }
+  const extractor = EXTRACTORS[effectiveIntent];
   const ctx = {
-    runId, intent, sceneKey,
+    runId, intent: effectiveIntent, sceneKey,
     lineKey: identity.lineKey,
     observedAt: observedAt || new Date().toISOString(),
   };
@@ -662,9 +693,9 @@ export function extractFindingsForRun({ runDir, runId, intent, sceneKey = null, 
  * 入库：提取 + 注册线 + 幂等追加 + 重新挖掘。
  * @returns {{lineKey, lineName, added, skipped, consensus, identitySource}}
  */
-export function ingestRun({ storeDir = defaultStoreDir(), runDir, runId, intent, sceneKey = null, sceneName = null, observedAt = null, now = null }) {
+export function ingestRun({ storeDir = defaultStoreDir(), runDir, runId, intent, sceneKey = null, sceneName = null, lineId = null, observedAt = null, now = null }) {
   ensureStore(storeDir);
-  const extracted = extractFindingsForRun({ runDir, runId, intent, sceneKey, sceneName, observedAt });
+  const extracted = extractFindingsForRun({ storeDir, runDir, runId, intent, sceneKey, sceneName, lineId, observedAt });
   if (!extracted.lineKey) return { lineKey: null, findings_added: 0, skipped: 0, consensus: null, empty: true };
   // A run whose artifacts yield no findings must not create an empty line.
   if (!extracted.findings.length) {

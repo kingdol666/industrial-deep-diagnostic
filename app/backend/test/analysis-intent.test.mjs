@@ -19,7 +19,7 @@ describe('resolveAnalysisIntent', () => {
   });
 
   test('registered non-default intents pass through as strings', () => {
-    for (const id of ['stability-report', 'quick-screen']) {
+    for (const id of ['stability-report', 'quick-screen', 'auto']) {
       assert.equal(resolveAnalysisIntent(id), id);
     }
   });
@@ -60,6 +60,12 @@ describe('buildIntentDirective', () => {
     assert.match(directive, /--name "badscene__rm_-rf"/);
   });
 
+  test('setup command embeds an absolute workspace base (no shell env placeholder)', () => {
+    const directive = buildIntentDirective('quick-screen', 'line1');
+    assert.ok(!directive.includes('$PROJECT_ROOT'), 'must not rely on shell env expansion');
+    assert.match(directive, /--base-dir "[^"]*workspace\/diagnostic-runs"/);
+  });
+
   test('folder-input intents get the deterministic preprocessor step', () => {
     const stability = buildIntentDirective('stability-report', 'line1');
     assert.match(stability, /data_preprocessor\.py/);
@@ -79,6 +85,24 @@ describe('buildIntentDirective', () => {
 describe('ANALYSIS_INTENTS registry', () => {
   test('default intent is registered with no skill override', () => {
     assert.equal(ANALYSIS_INTENTS['deep-diagnosis'], null);
+  });
+
+  test('auto intent is a dispatcher skill that routes before executing the selected skill', () => {
+    assert.equal(ANALYSIS_INTENTS.auto.skill, 'industrial-auto-router');
+    const directive = buildIntentDirective('auto', 'line1');
+    assert.match(directive, /ANALYSIS_INTENT: auto/);
+    assert.match(directive, /Executing skill: industrial-auto-router/);
+    assert.match(directive, /AUTO MODE \(skill dispatcher\)/);
+    assert.match(directive, /auto_route_decision\.json/);
+    assert.match(directive, /selected skill's SKILL\.md/);
+    assert.match(directive, /MANDATORY DELIVERABLE/);
+    assert.match(directive, /marked FAILED/);
+  });
+
+  test('every specialist directive (including auto) demands a root report.md', () => {
+    for (const intent of ['stability-report', 'quick-screen', 'auto', 'doe-analysis', 'improvement-advisory']) {
+      assert.match(buildIntentDirective(intent, 'line1'), /MANDATORY DELIVERABLE: you MUST write report\.md at the root/);
+    }
   });
 });
 
@@ -237,12 +261,12 @@ const { engineSupportsSessionChat, RESUMABLE_HARNESSES } = await import('../src/
 describe('intent capability matrix', () => {
   test('every registered intent is present in the matrix', () => {
     assert.deepEqual([...ALL_INTENTS].sort(), [
-      'deep-diagnosis', 'doe-analysis', 'experience-mining', 'improvement-advisory',
+      'auto', 'deep-diagnosis', 'doe-analysis', 'experience-mining', 'improvement-advisory',
       'online-diagnosis', 'optimizer-campaign', 'quick-screen', 'stability-report',
     ]);
   });
 
-  test('all 14 engines support all 8 intents (no silent wrong-skill path)', () => {
+  test('all 14 engines support all 9 intents (no silent wrong-skill path)', () => {
     const ids = [...HARNESS_DEFS.map((d) => d.id), 'claude', 'omp'];
     assert.equal(ids.length, 14);
     for (const id of ids) {

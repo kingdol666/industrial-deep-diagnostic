@@ -13,6 +13,11 @@
 //     (run, actor, scene); the model can never supply or override it.
 //   - Mark private data `sensitive: true` — the event stream then redacts the
 //     input and result bodies while keeping the call visible for audit.
+//   - `safeErrorCodes` (RegExp, or an array of exact codes): typed errors of
+//     this module whose message, retryable flag and hint are model-safe. They
+//     cross the tool boundary as `{ ok:false, code, message, retryable, hint }`
+//     so the agent can self-correct; everything else is redacted to
+//     `fallbackError`.
 import { z } from 'zod';
 
 export const TOOL_MODULE_CONTRACT = 'idd-tool-module/1.0';
@@ -29,6 +34,19 @@ function fail(message) {
 
 const isZodType = (value) => Boolean(value) && typeof value === 'object' && typeof value.safeParse === 'function';
 
+/** Module-declared typed-error codes → one stateless matcher. */
+function normalizeSafeErrorCodes(id, value) {
+  if (value === undefined || value === null) return null;
+  if (value instanceof RegExp) {
+    if (value.global || value.sticky) fail(`${id}: safeErrorCodes must not use the g/y flags`);
+    return value;
+  }
+  if (Array.isArray(value) && value.every((code) => typeof code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(code))) {
+    return new RegExp(`^(?:${value.join('|')})$`);
+  }
+  return fail(`${id}: safeErrorCodes must be a RegExp or an array of error code tokens`);
+}
+
 /**
  * @param {{
  *   id: string, title: string, description: string,
@@ -39,6 +57,7 @@ const isZodType = (value) => Boolean(value) && typeof value === 'object' && type
  *     handler: (input: any, ctx: any) => any,
  *   }>,
  *   prompt?: (ctx: any) => string,
+ *   safeErrorCodes?: RegExp | string[],
  * }} spec
  */
 export function defineToolModule(spec) {
@@ -51,6 +70,7 @@ export function defineToolModule(spec) {
   if (!String(description || '').trim()) fail(`${id}: description is required`);
   if (prompt !== undefined && typeof prompt !== 'function') fail(`${id}: prompt must be a function`);
   if (!Array.isArray(tools) || tools.length === 0) fail(`${id}: at least one tool is required`);
+  const safeErrorCodes = normalizeSafeErrorCodes(id, spec.safeErrorCodes);
 
   const seen = new Set();
   const normalized = tools.map((toolDef) => {
@@ -88,6 +108,7 @@ export function defineToolModule(spec) {
     title: String(title),
     description: String(description),
     fallbackError,
+    safeErrorCodes,
     tools: Object.freeze(normalized),
     prompt,
   });

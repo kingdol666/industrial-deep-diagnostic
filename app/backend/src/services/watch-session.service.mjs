@@ -21,6 +21,19 @@ import { publishServerEvent } from '../transport/event-bus.mjs';
 const fail = (status, code, message) => { throw Object.assign(new Error(message), { status, code }); };
 const nowIso = () => new Date().toISOString();
 
+// Watch runs are created and triggered immediately, before the engine has a
+// workspace. Keep the digest here and flush it from the completion chokepoint
+// (`appendCycleFromRun`) once `diagnostic_runs.workspace_path` is known.
+const pendingDigests = new Map();
+
+function writeDigestSnapshot(wsRel, digest) {
+  const dir = join(PROJECT_ROOT, wsRel, '00_input', 'context');
+  mkdirSync(dir, { recursive: true });
+  const target = join(dir, 'watch_session_digest.json');
+  writeFileSync(target, `${JSON.stringify(digest, null, 2)}\n`, { mode: 0o600 });
+  return target;
+}
+
 let stmts = null;
 function S() {
   if (stmts) return stmts;
@@ -173,6 +186,16 @@ function readJsonIfExists(path) {
 export function appendCycleFromRun(runId) {
   const run = S().run.get(String(runId || ''));
   if (!run || !run.line_id) return null;
+  // Flush a digest deferred at run creation now that the workspace exists.
+  const pendingDigest = pendingDigests.get(run.run_id);
+  if (pendingDigest && run.workspace_path && String(run.workspace_path).startsWith('workspace')) {
+    try {
+      writeDigestSnapshot(run.workspace_path, pendingDigest);
+      pendingDigests.delete(run.run_id);
+    } catch (err) {
+      logger.warn(`Watch digest snapshot flush failed for ${run.run_id}: ${err.message}`, { context: 'Watch' });
+    }
+  }
   if (!String(run.scene_name || '').startsWith('watch_')) return null;
 
   const ws = run.workspace_path ? join(PROJECT_ROOT, run.workspace_path) : null;
@@ -185,12 +208,14 @@ export function appendCycleFromRun(runId) {
 
   const alerts = Array.isArray(alert?.alerts) ? alert.alerts : [];
   const byRule = {};
+  let critical = 0;
   let high = 0;
   let warn = 0;
   for (const a of alerts) {
     const rule = a.check_type && a.rule_name ? `${a.check_type}:${a.rule_name}` : (a.rule_name || 'unknown');
     byRule[rule] = (byRule[rule] || 0) + 1;
-    if (a.severity === 'high') high += 1;
+    if (a.severity === 'critical') critical += 1;
+    else if (a.severity === 'high') high += 1;
     else if (a.severity === 'warn') warn += 1;
   }
   const window = context?.window ? { from: context.window.from, to: context.window.to } : null;
@@ -199,7 +224,8 @@ export function appendCycleFromRun(runId) {
   const previousCycles = db.prepare("SELECT COUNT(*) AS n FROM watch_session_entries WHERE line_id = ? AND kind = 'cycle'").get(run.line_id).n;
   const cycleNo = previousCycles + 1;
   const title = `第 ${cycleNo} 轮快筛（${run.run_id}）`;
-  const summary = `窗口 ${window?.from ?? '-'}..${window?.to ?? '-'}，告警 ${high} high / ${warn} warn${alerts.length ? `（${Object.entries(byRule).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([r, n]) => `${r}×${n}`).join(', ')}）` : '（无）'}`;
+  const severityText = `${critical ? `${critical} critical / ` : ''}${high} high / ${warn} warn`;
+  const summary = `窗口 ${window?.from ?? '-'}..${window?.to ?? '-'}，告警 ${severityText}${alerts.length ? `（${Object.entries(byRule).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([r, n]) => `${r}×${n}`).join(', ')}）` : '（无）'}`;
   const entry = appendEntry({
     lineId: run.line_id,
     kind: 'cycle',
@@ -210,7 +236,7 @@ export function appendCycleFromRun(runId) {
       status: run.status,
       window,
       rows,
-      alerts: { total: alerts.length, high, warn, by_rule: byRule },
+      alerts: { total: alerts.length, critical, high, warn, by_rule: byRule },
       artifacts: {
         alert: alert ? 'sentinel/alert.json' : null,
         quick_screen_html: htmlExists ? 'sentinel/quick_screen_report.html' : null,
@@ -228,15 +254,16 @@ export function appendCycleFromRun(runId) {
 /** Best-effort: snapshot the injected digest next to the run (audit trail). */
 export function snapshotDigestForRun(runId, digest) {
   if (!digest) return null;
+  const id = String(runId || '');
   try {
-    const run = S().run.get(String(runId || ''));
+    const run = S().run.get(id);
     const ws = run?.workspace_path;
-    if (!ws || !String(ws).startsWith('workspace')) return null;
-    const dir = join(PROJECT_ROOT, ws, '00_input', 'context');
-    mkdirSync(dir, { recursive: true });
-    const target = join(dir, 'watch_session_digest.json');
-    writeFileSync(target, `${JSON.stringify(digest, null, 2)}\n`, { mode: 0o600 });
-    return target;
+    if (ws && String(ws).startsWith('workspace')) return writeDigestSnapshot(ws, digest);
+    if (id) {
+      if (pendingDigests.size > 200) pendingDigests.delete(pendingDigests.keys().next().value);
+      pendingDigests.set(id, digest);
+    }
+    return null;
   } catch (err) {
     logger.warn(`Watch digest snapshot failed for ${runId}: ${err.message}`, { context: 'Watch' });
     return null;

@@ -17,14 +17,14 @@ import { isAbsolute, join, relative, resolve, basename } from 'path';
 
 import { stmts } from '../db/database.mjs';
 import { resolveRunDir, buildArtifactManifest } from './artifact-manifest.service.mjs';
-import { enrichRunOutcome } from './intent-outcome.service.mjs';
+import { enrichRunOutcome, effectiveIntent } from './intent-outcome.service.mjs';
 import { engineSupportsSessionChat } from './session-integrity.service.mjs';
 import { requireRun, renameRun, setRunCategory, createCategory, renameCategory, deleteCategory } from './history.service.mjs';
 import { PROJECT_ROOT } from '../../../../config/loader.mjs';
 import logger from '../utils/logger.mjs';
 
 export const RESULT_INTENTS = [
-  'deep-diagnosis', 'stability-report', 'quick-screen',
+  'deep-diagnosis', 'stability-report', 'quick-screen', 'online-diagnosis', 'auto',
   'doe-analysis', 'experience-mining', 'optimizer-campaign', 'improvement-advisory',
 ];
 const SORTS = new Set(['created_desc', 'created_asc', 'score_desc']);
@@ -371,12 +371,12 @@ function summarizeDeepDiagnosis(dir, run) {
  */
 export function summarizeRun(runDir, run) {
   const dir = !runDir ? null : (isAbsolute(runDir) ? runDir : resolve(PROJECT_ROOT, runDir));
-  const intent = run?.analysis_intent || 'deep-diagnosis';
+  const intent = effectiveIntent(dir, run?.analysis_intent || 'deep-diagnosis');
   let pack = null;
   try {
     if (dir && existsSync(dir)) {
       if (intent === 'stability-report') pack = summarizeStability(dir);
-      else if (intent === 'quick-screen') pack = summarizeQuickScreen(dir);
+      else if (intent === 'quick-screen' || intent === 'online-diagnosis') pack = summarizeQuickScreen(dir);
       else if (intent === 'doe-analysis') pack = summarizeDoe(dir);
       else if (intent === 'experience-mining') pack = summarizeExperience(dir);
       else if (intent === 'optimizer-campaign') pack = summarizeOptimizer(dir);

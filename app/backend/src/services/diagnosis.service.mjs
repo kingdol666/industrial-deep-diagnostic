@@ -127,11 +127,16 @@ import {
   assertSessionHarnessMatch, sessionMap, clampChatTurns, CHAT_TURN_PASSTHROUGH,
   resolveChatRoute, hasRebuildContext, rebuildNotice,
 } from './session-integrity.service.mjs';
-import { extractIntentOutcome, enrichRunOutcome } from './intent-outcome.service.mjs';
+import { extractIntentOutcome, enrichRunOutcome, effectiveIntent } from './intent-outcome.service.mjs';
 import { upsertResultFromRun } from './results-library.service.mjs';
 import { assertKnowledgeExecutionPolicy, assertKnowledgeHarness, bindKnowledgeTools, bindKnowledgeTransport, preflightKnowledgeRun, validateKnowledgeSelection } from './knowledge-runtime.service.mjs';
 import { bindToolRuntime } from './tool-runtime.service.mjs';
 import { parseResultJson } from '../engine/blocks/canonical.mjs';
+import { formatHilAnswerText } from '../engine/hil-protocol.mjs';
+import {
+  openHil, resolveHil, cancelHil, cancelScope, getPendingHil,
+  findPendingByNative, resolveScopedHil,
+} from './hil.service.mjs';
 import { recordRunLocalObservations } from './knowledge-writeback.service.mjs';
 import { authorizeBoundInputs } from './line-input.service.mjs';
 import {
@@ -777,6 +782,38 @@ export function getRunEventStreamTail(runId, limit = SNAPSHOT_EVENTS_DEFAULT) {
   return { events: rows.map(parseEventStreamRow).filter(Boolean), total: stmts.countEventStreamByRunId.get(runId).n };
 }
 
+function derivePendingHilFromEvents(events) {
+  let latestHil = null;
+  let latestLegacyQuestion = null;
+  for (const event of events) {
+    if (!event) continue;
+    if (event.type === 'hil_request' && event.data?.hilId) {
+      latestHil = event.data;
+    } else if (event.type === 'hil_result' && event.data?.hilId) {
+      if (latestHil && latestHil.hilId === event.data.hilId) latestHil = null;
+    } else if (event.type === 'question' && event.data?.questionId) {
+      latestLegacyQuestion = event.data;
+    } else if (event.type === 'question_result') {
+      latestLegacyQuestion = null;
+    } else if ((event.type === 'status' || event.type === 'complete') && TERMINAL_STATUSES.has(event.data?.status)) {
+      latestHil = null;
+      latestLegacyQuestion = null;
+    }
+  }
+  if (latestHil) return latestHil;
+  if (latestLegacyQuestion) {
+    return {
+      hilId: latestLegacyQuestion.questionId,
+      kind: 'question',
+      harness: 'claude',
+      status: 'pending',
+      toolUseId: latestLegacyQuestion.toolUseId || null,
+      questions: latestLegacyQuestion.questions || [],
+    };
+  }
+  return null;
+}
+
 function derivePendingQuestionFromEvents(events) {
   let latestQuestion = null;
   for (const event of events) {
@@ -784,6 +821,8 @@ function derivePendingQuestionFromEvents(events) {
     if (event.type === 'question' && event.data?.questionId) {
       latestQuestion = event.data;
     } else if (event.type === 'question_result') {
+      latestQuestion = null;
+    } else if (event.type === 'hil_result' && event.data?.hilId && latestQuestion?.questionId === event.data.hilId) {
       latestQuestion = null;
     } else if ((event.type === 'status' || event.type === 'complete') && TERMINAL_STATUSES.has(event.data?.status)) {
       latestQuestion = null;
@@ -810,7 +849,15 @@ export function getRunRealtimeSnapshot(runId, optionsOrViewer = {}) {
     && hasRun(runId);
   const limit = clampSnapshotEventsLimit(options.eventsLimit);
   const { events, total } = getRunEventStreamTail(runId, limit);
-  const pendingQuestion = questionSessions.get(runId) || derivePendingQuestionFromEvents(events);
+  const liveHil = getPendingHil('run', runId);
+  const pendingHil = liveHil || derivePendingHilFromEvents(events);
+  const pendingQuestion = (liveHil && liveHil.kind === 'question'
+      ? { questionId: liveHil.hilId, toolUseId: liveHil.toolUseId || null, questions: liveHil.questions || [] }
+      : null)
+    || derivePendingQuestionFromEvents(events)
+    || (pendingHil?.kind === 'question'
+      ? { questionId: pendingHil.hilId, toolUseId: pendingHil.toolUseId || null, questions: pendingHil.questions || [] }
+      : null);
   return {
     run,
     events,
@@ -819,10 +866,12 @@ export function getRunRealtimeSnapshot(runId, optionsOrViewer = {}) {
     events_limit: limit,
     liveStatus,
     hasActiveEngineRun,
+    pendingHil: pendingHil || null,
     currentQuestion: pendingQuestion ? {
       questionId: pendingQuestion.questionId,
       toolUseId: pendingQuestion.toolUseId,
       questions: (pendingQuestion.questions || []).map(q => ({
+        id: q.id || null,
         question: q.question || '',
         header: q.header || '',
         options: (q.options || []).map(o => ({
@@ -864,7 +913,7 @@ export function stopDiagnosis(runId, viewer = INTERNAL) {
   stoppingRuns.add(runId);
   // Close on every engine — each is a no-op when the runId is unknown.
   closeAllEngines(runId);
-  questionSessions.delete(runId);
+  cancelScope('run', runId, 'stopped');
   // A stopped run must not stay in the FIFO: the drain would otherwise start a
   // cancelled run as soon as a slot frees.
   const wasQueued = executionQueue.remove(runId);
@@ -890,7 +939,7 @@ export async function abortStalledRun(runId, info = {}) {
   const error = `Run stalled: no progress for ${idle ?? '?'} min (stall_abort threshold ${info.abortThresholdMinutes ?? '?'} min) — aborted by the stall watchdog`;
   stoppingRuns.add(runId);
   try { closeAllEngines(runId); } catch { /* best-effort */ }
-  questionSessions.delete(runId);
+  cancelScope('run', runId, 'stalled');
   const wasQueued = executionQueue.remove(runId);
   updateStatus(runId, 'failed');
   stmts.failRun.run({ runId, error });
@@ -1086,12 +1135,19 @@ const REQUIRED_ARTIFACTS = {
 };
 
 function missingRequiredArtifacts(runDir, analysisIntent, harness = null) {
-  const required = REQUIRED_ARTIFACTS[analysisIntent];
-  if (!required) return [];
   // The mock engine is an integration-test double: it never runs the skill's
   // scripts, so holding it to the artifact contract would make every mock
   // specialist E2E fail. Real engines are always held to it.
   if (harness === 'mock') return [];
+  if (analysisIntent === 'auto') {
+    const base = ['auto_route_decision.json'];
+    if (!runDir) return base;
+    const effective = effectiveIntent(runDir, 'auto');
+    const selected = effective === 'auto' ? [] : (REQUIRED_ARTIFACTS[effective] || []);
+    return [...base, ...selected].filter((rel) => !existsSync(join(runDir, rel)));
+  }
+  const required = REQUIRED_ARTIFACTS[analysisIntent];
+  if (!required) return [];
   if (!runDir) return required.slice();
   return required.filter((rel) => !existsSync(join(runDir, rel)));
 }
@@ -1151,6 +1207,13 @@ export async function sendChatMessage(runId, message, viewer = INTERNAL, { maxTu
     err.code = 'CHAT_TURN_BUSY';
     throw err;
   }
+  if (getPendingHil('run', runId)) {
+    const err = new Error(`Run ${runId} is waiting for a human answer — submit the HIL response first`);
+    err.status = 409;
+    err.code = 'RUN_AWAITING_INPUT';
+    err.runId = runId;
+    throw err;
+  }
 
   const route = resolveChatRoute(run); // throws 409 RESUME_UNSUPPORTED when nothing can run
   cancelCloseRun(runId); // keep the engine entry alive for the whole chat/rebuild turn
@@ -1197,6 +1260,7 @@ export async function sendChatMessage(runId, message, viewer = INTERNAL, { maxTu
       message,
       maxTurns: clampChatTurns(maxTurns),
       harness: run.harness || 'claude',
+      hil: makeRunHil(runId, run, { sessionChat: true }),
     });
     setChild(runId, result.query);
     engine.registerChild(runId, result.query);
@@ -1276,6 +1340,8 @@ async function consumeSessionChat(runId, query, sessionId, engine) {
   const armIdle = () => {
     clearTimeout(turnIdle);
     turnIdle = setTimeout(() => {
+      // A pending native HIL prompt is a legitimate wait, not a hung engine.
+      if (getPendingHil('run', runId)) { armIdle(); return; }
       logger.warn(`Session chat turn for ${runId} idle > ${Math.round(CHAT_TURN_IDLE_MS / 60000)}min — terminating the turn`, {
         context: 'Diagnosis', runId,
       });
@@ -1366,6 +1432,7 @@ async function consumeSessionChat(runId, query, sessionId, engine) {
     });
   } finally {
     clearTimeout(turnIdle);
+    cancelScope('run', runId, 'chat_turn_end');
     closeAllEngines(runId);
     setChild(runId, null);
     activeChatTurns.delete(runId);
@@ -1401,6 +1468,7 @@ export function continueDiagnosis(runId, followUpMessage, options = {}) {
   executionQueue.remove(runId);
 
   // Close any existing query — we're starting fresh
+  cancelScope('run', runId, 'continue');
   closeAllEngines(runId);
 
   stmts.updateRunStatus.run({ runId, status: 'running' });
@@ -1443,56 +1511,199 @@ export function continueDiagnosis(runId, followUpMessage, options = {}) {
   return { runId, status: 'running', continued: true };
 }
 
-// Track active question sessions (child is SIGSTOPPED waiting for user answer)
-const questionSessions = new Map();
+// ── Native human-in-the-loop (HIL) ─────────────────────────────────────────
+// Engine-native prompts (OMP extension_ui_request ask/form/confirm/select/...,
+// Claude AskUserQuestion / permission canUseTool, ACP/Codex/OpenCode permission
+// requests) pause the engine in place: its process stays alive, the request is
+// emitted as hil_request, and the user's answer is written back natively. No
+// process restart / follow-up resume is needed.
+const HIL_UNATTENDED_QUESTION_MARK = '【无人值守纪律';
 
-// Submit answer to AskUserQuestion — write tool_result to stdin + SIGCONT the paused child.
-// `viewer` gates the act (a foreign run answers exactly like a finished one).
-export function answerQuestion(runId, questionId, toolUseId, answers, viewer = INTERNAL) {
-  const entry = questionSessions.get(runId);
-  if (!entry) return false;
-  const run = stmts.getRunById.get(runId);
-  if (run && !canView(viewer, run.owner_user_id)) return false;
-
-  const answerText = Object.entries(answers)
-    .map(([q, a]) => {
-      const value = Array.isArray(a) ? a.join(', ') : a;
-      return `- ${q}: ${value}`;
-    })
-    .join('\n');
-
-  questionSessions.delete(runId);
-
-  emit(runId, {
-    type: 'question_result',
-    data: { questionId, answers, timestamp: new Date().toISOString() },
-  });
-
-  emit(runId, {
-    type: 'user_message',
-    data: {
-      role: 'user',
-      content: answerText,
-      source: 'question_answer',
-      questionId,
-    },
-  });
-
-  const followUpMessage = [
-    '以下是对你上一轮结构化问题的正式回答，请基于这些答案继续当前诊断，不要再次重复提问，除非确有新的关键缺失信息：',
-    answerText,
-  ].join('\n\n');
-
+function isUnattendedRun(runId, run) {
+  const scene = String(run?.scene_name || '');
+  if (scene.startsWith('watch_')) return true;
+  if (String(run?.user_question || '').includes(HIL_UNATTENDED_QUESTION_MARK)) return true;
   try {
-    continueDiagnosis(runId, followUpMessage, { emitUserMessage: false });
-    return true;
-  } catch (err) {
-    logger.error(`Failed to resume run ${runId} after answer: ${err.message}`, {
-      context: 'Diagnosis',
-      runId,
-    });
-    return false;
+    const scheduled = db.prepare('SELECT 1 AS n FROM data_schedule_runs WHERE run_id = ? LIMIT 1').get(String(runId || ''))
+      || db.prepare('SELECT 1 AS n FROM data_schedules WHERE last_run_id = ? LIMIT 1').get(String(runId || ''));
+    if (scheduled?.n) return true;
+  } catch { /* schedule tables may be absent in tiny test fixtures */ }
+  return false;
+}
+
+function makeRunHil(runId, run, { sessionChat = false } = {}) {
+  const fallbackHarness = run?.harness || 'claude';
+  return {
+    request: async (req = {}) => {
+      const kind = req.kind;
+      const payload = req.payload && typeof req.payload === 'object' ? { ...req.payload } : {};
+      const harness = req.harness || fallbackHarness;
+      const createdAt = new Date().toISOString();
+      // Unattended runs (watch / scheduled / dispatched) must never park on a
+      // human prompt: surface the attempt and cancel the native request at once.
+      if (isUnattendedRun(runId, run)) {
+        const hilId = `hil_run_${runId}_unattended_${Date.now().toString(36)}`;
+        emit(runId, { type: 'hil_request', data: { ...payload, hilId, kind, harness, status: 'pending', unattended: true, createdAt } });
+        emit(runId, { type: 'system', subtype: 'hil_unattended', data: { message: 'Unattended run: native HIL prompt auto-cancelled.', kind, harness } });
+        emit(runId, { type: 'hil_result', data: { hilId, status: 'cancelled', response: { cancelled: true, reason: 'unattended' }, timestamp: new Date().toISOString() } });
+        return { status: 'cancelled', response: { cancelled: true, reason: 'unattended' } };
+      }
+      const opened = openHil({
+        scope: 'run',
+        targetId: runId,
+        harness,
+        kind,
+        payload,
+        native: { id: req.nativeId, method: req.nativeMethod, toolUseId: req.toolUseId || null },
+        timeoutMs: req.timeoutMs,
+      });
+      const view = opened.request;
+      if (kind === 'question') {
+        emit(runId, {
+          type: 'question',
+          data: {
+            questionId: view.hilId,
+            toolUseId: req.toolUseId || null,
+            questions: (payload.questions || []).map((q) => ({
+              id: q.id || null,
+              question: q.question || '',
+              header: q.header || '',
+              options: (q.options || []).map((o) => ({
+                label: o.label || '', description: o.description || '', preview: o.preview || '',
+              })),
+              multiSelect: q.multiSelect === true,
+            })),
+          },
+        });
+      }
+      emit(runId, { type: 'hil_request', data: view });
+      if (!sessionChat) {
+        updateStatus(runId, 'awaiting_input');
+        stmts.updateRunStatus.run({ runId, status: 'awaiting_input' });
+        emit(runId, {
+          type: 'status',
+          data: {
+            status: 'awaiting_input', runId, hilId: view.hilId,
+            questionId: kind === 'question' ? view.hilId : undefined,
+            toolUseId: req.toolUseId || undefined,
+          },
+        });
+      }
+      const settled = await opened.promise;
+      emit(runId, {
+        type: 'hil_result',
+        data: {
+          hilId: view.hilId, status: settled.status,
+          response: settled.response || null, timestamp: new Date().toISOString(),
+        },
+      });
+      if (kind === 'question') {
+        emit(runId, {
+          type: 'question_result',
+          data: {
+            questionId: view.hilId,
+            answers: settled.response?.answers || null,
+            timestamp: new Date().toISOString(),
+          },
+        });
+      }
+      if (settled.status === 'answered') {
+        const answerText = formatHilAnswerText(kind, payload, settled.response || {});
+        if (answerText) {
+          emit(runId, {
+            type: 'user_message',
+            data: { role: 'user', content: answerText, source: 'question_answer', hilId: view.hilId },
+          });
+          try {
+            stmts.insertLog.run({ runId, role: 'user', content: answerText, messageType: 'text', toolName: null });
+          } catch { /* audit log is best-effort */ }
+        }
+      }
+      if (!sessionChat && getStatus(runId) === 'awaiting_input') {
+        updateStatus(runId, 'running');
+        stmts.updateRunStatus.run({ runId, status: 'running' });
+        emit(runId, { type: 'status', data: { status: 'running', runId, hilId: view.hilId } });
+      }
+      return settled;
+    },
+    cancel: (info = {}) => {
+      if (info?.nativeId) {
+        const entry = findPendingByNative('run', runId, info.nativeId);
+        if (entry) return !!cancelHil(entry.hilId, 'native_cancel');
+      }
+      const pendingView = getPendingHil('run', runId);
+      return pendingView ? !!cancelHil(pendingView.hilId, 'native_cancel') : false;
+    },
+  };
+}
+
+export function getRunPendingHil(runId, viewer = INTERNAL) {
+  const run = stmts.getRunById.get(runId);
+  if (!run || !canView(viewer, run.owner_user_id)) return null;
+  const live = getPendingHil('run', runId);
+  if (live) return live;
+  const { events } = getRunEventStreamTail(runId, SNAPSHOT_EVENTS_DEFAULT);
+  return derivePendingHilFromEvents(events);
+}
+
+export function submitRunHil(runId, submission = {}, viewer = INTERNAL) {
+  const run = stmts.getRunById.get(runId);
+  if (!run || !canView(viewer, run.owner_user_id)) return null;
+  const body = submission && typeof submission === 'object' ? submission : {};
+  const hilId = body.hilId || body.questionId || null;
+  const rawResponse = body.response !== undefined
+    ? body.response
+    : (() => {
+        const { hilId: _ignored, ...rest } = body;
+        return rest;
+      })();
+  const response = rawResponse && typeof rawResponse === 'object' ? rawResponse : {};
+  const status = response.cancelled === true || body.cancelled === true ? 'cancelled' : 'answered';
+  return resolveScopedHil('run', runId, hilId, response, status);
+}
+
+// Submit answer to AskUserQuestion (legacy endpoint) — resolves the live HIL
+// request when present; otherwise falls back to a follow-up continuation for a
+// persisted awaiting_input run whose engine predates this process.
+export function answerQuestion(runId, questionId, toolUseId, answers, viewer = INTERNAL) {
+  const run = stmts.getRunById.get(runId);
+  if (!run || !canView(viewer, run.owner_user_id)) return false;
+  const pending = getPendingHil('run', runId);
+  if (pending) {
+    return !!resolveHil(pending.hilId, { answers }, 'answered');
   }
+  if (run.status === 'awaiting_input' && run.session_id) {
+    const { events } = getRunEventStreamTail(runId, SNAPSHOT_EVENTS_DEFAULT);
+    const pendingQuestion = derivePendingQuestionFromEvents(events);
+    if (pendingQuestion) {
+      const answerText = Object.entries(answers || {})
+        .map(([q, a]) => `- ${q}: ${Array.isArray(a) ? a.join(', ') : a}`)
+        .join('\n');
+      const hid = pendingQuestion.questionId || questionId || null;
+      if (hid) {
+        emit(runId, {
+          type: 'hil_result',
+          data: { hilId: hid, status: 'answered', response: { answers }, timestamp: new Date().toISOString() },
+        });
+      }
+      emit(runId, { type: 'question_result', data: { questionId, answers, timestamp: new Date().toISOString() } });
+      const followUpMessage = [
+        '以下是对你上一轮结构化问题的正式回答，请基于这些答案继续当前诊断，不要再次重复提问，除非确有新的关键缺失信息：',
+        answerText,
+      ].join('\n\n');
+      try {
+        continueDiagnosis(runId, followUpMessage, { emitUserMessage: false });
+        return true;
+      } catch (err) {
+        logger.error(`Failed to resume run ${runId} after answer: ${err.message}`, {
+          context: 'Diagnosis',
+          runId,
+        });
+        return false;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -1506,6 +1717,7 @@ export function shutdownAllEngines() {
   // turn child. closeAllEngines closes each engine's known query for that id.
   const ids = listRunIds();
   for (const runId of ids) {
+    try { cancelScope('run', runId, 'shutdown'); } catch { /* best effort */ }
     try { closeAllEngines(runId); } catch { /* best effort */ }
     try { setChild(runId, null); } catch { /* best effort */ }
   }
@@ -1602,7 +1814,6 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
   }
 
   let shouldCloseRun = true;
-  let pausedForQuestion = false;
   let resumeSessionId = null;
   let knowledgeTransport = null;
   let toolRuntime = null;
@@ -1661,6 +1872,7 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
     const workspaceScene = run.line_id
       ? `iddline_${runId.replace(/[^a-z0-9]/gi, '')}`
       : run.scene_name;
+    const runHil = makeRunHil(runId, run, { sessionChat: false });
     const result = engine.startDiagnosis({
       analysisTarget,
       userQuestion: run.user_question,
@@ -1700,6 +1912,7 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
       // (may hold a legacy claude default) and must not reach other engines.
       model: meta.model || null,
       permissionMode: meta.permissionMode || null,
+      hil: runHil,
     });
 
     const privateToolUses = new Set();
@@ -1807,54 +2020,14 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
               }
             }
 
-            // AskUserQuestion detection
-            if (block.name === 'AskUserQuestion' && block.input?.questions) {
-              const questionId = `q_${runId}_${Date.now()}`;
-              questionSessions.set(runId, {
-                questionId,
-                toolUseId: block.id,
-                questions: block.input.questions,
-              });
-              updateStatus(runId, 'awaiting_input');
-              stmts.updateRunStatus.run({ runId, status: 'awaiting_input' });
-              emit(runId, {
-                type: 'status',
-                data: {
-                  status: 'awaiting_input',
-                  runId,
-                  questionId,
-                  toolUseId: block.id,
-                },
-              });
-              emit(runId, {
-                type: 'question',
-                data: {
-                  questionId, toolUseId: block.id,
-                  questions: block.input.questions.map(q => ({
-                    question: q.question || '',
-                    header: q.header || '',
-                    options: (q.options || []).map(o => ({
-                      label: o.label || '',
-                      description: o.description || '',
-                      preview: o.preview || '',
-                    })),
-                    multiSelect: q.multiSelect || false,
-                  })),
-                },
-              });
-              pausedForQuestion = true;
-              shouldCloseRun = false;
-            }
-
+            // Native HIL (Claude AskUserQuestion via canUseTool / OMP ask tool
+            // via extension_ui_request) is handled by the engine callback and
+            // arrives as hil_request events while the stream stays alive; the
+            // tool_use block below still renders normally in the transcript.
             emit(runId, { type: 'tool_use', data: { name: block.name, module: block.module ?? null, tool: block.tool ?? null, input: block.input, id: block.id, transport: block.transport ?? null } });
-            if (pausedForQuestion) break;
           } else if (block.type === 'thinking') {
             emit(runId, { type: 'thinking', data: { content: block.thinking?.slice(0, 500) || '' } });
           }
-        }
-        if (pausedForQuestion) {
-          engine.closeQuery(runId);
-          break;
         }
       } else if (parsed.type === 'user') {
         const userContent = parsed.message?.content || [];
@@ -1872,22 +2045,6 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
         }
       } else if (parsed.type === 'result') {
         emit(runId, { type: 'stats', data: { subtype: parsed.subtype, durationMs: parsed.duration_ms, numTurns: parsed.num_turns, totalCost: parsed.total_cost_usd, stopReason: parsed.stop_reason } });
-        const pendingQuestion = questionSessions.get(runId);
-        if (pendingQuestion && parsed.subtype === 'success') {
-          shouldCloseRun = false;
-          updateStatus(runId, 'awaiting_input');
-          stmts.updateRunStatus.run({ runId, status: 'awaiting_input' });
-          emit(runId, {
-            type: 'status',
-            data: {
-              status: 'awaiting_input',
-              runId,
-              questionId: pendingQuestion.questionId,
-              toolUseId: pendingQuestion.toolUseId,
-            },
-          });
-          continue;
-        }
         // Handle completion
         try {
           const runDir = await findLatestRunDir(workspaceScene, preExistingDirs, Boolean(run.line_id),
@@ -1917,7 +2074,7 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
             }
           }
           if (parsed.subtype === 'success') {
-            questionSessions.delete(runId);
+            cancelScope('run', runId, 'completed');
             // Required-artifact check (plan v2 D2): specialist intents promise
             // concrete products; a run without them is not a success even when
             // the agent wrote a generic report.md.
@@ -2064,7 +2221,7 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
               }
             }
           } else {
-            questionSessions.delete(runId);
+            cancelScope('run', runId, 'stopped');
             if (stoppingRuns.has(runId)) {
               // stopDiagnosis already persisted and emitted `stopped`; the
               // engine's non-zero exit is the expected consequence of the kill.
@@ -2110,7 +2267,7 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
         } catch (err) {
           if (agentHeartbeat) { clearInterval(agentHeartbeat); agentHeartbeat = null; }
           const errorMessage = formatResumeError(err, runId, sessionId);
-          questionSessions.delete(runId);
+          cancelScope('run', runId, 'failed');
           updateStatus(runId, 'failed');
           stmts.failRun.run({ runId, error: errorMessage });
           syncRunManifestStatus(runId, 'failed');
@@ -2167,6 +2324,7 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
     executingRuns.delete(runId);
     stoppingRuns.delete(runId);
     if (ownsChatTurn) activeChatTurns.delete(runId);
+    cancelScope('run', runId, 'stream_end');
     // Close the run's query on every engine: on a natural end this releases
     // per-engine registry entries (activeQueries) that would otherwise linger
     // until the runId is reused; on a question pause the query was already
@@ -2189,7 +2347,7 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
     if (stoppingRuns.has(runId)) {
       // The engine was killed on purpose; keep the explicit `stopped` state.
       stoppingRuns.delete(runId);
-      questionSessions.delete(runId);
+      cancelScope('run', runId, 'stopped');
       logger.info(`Run ${runId} closed after explicit stop (engine error suppressed: ${err.message})`, { context: 'Diagnosis', runId });
       scheduleCloseRun(runId);
       releaseExecutionSlot(runId);
@@ -2199,7 +2357,7 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
     // Stable category prefix so a provider quota/auth failure is queryable and
     // does not read like a platform bug.
     const tagged = tagProviderError(errorMessage);
-    questionSessions.delete(runId);
+    cancelScope('run', runId, 'failed');
     updateStatus(runId, 'failed');
     stmts.failRun.run({ runId, error: tagged.text });
     syncRunManifestStatus(runId, 'failed');
@@ -2405,6 +2563,8 @@ export function subscribeSSE(runId, callback) {
       case 'question': sseEvent = 'question'; break;
       case 'hitl_request': sseEvent = 'hitl_request'; break;
       case 'hitl_result': sseEvent = 'hitl_result'; break;
+      case 'hil_request': sseEvent = 'hil_request'; break;
+      case 'hil_result': sseEvent = 'hil_result'; break;
       case 'complete': sseEvent = 'complete'; break;
       case 'error': sseEvent = 'error'; break;
       case 'task_progress': sseEvent = 'task_progress'; break;

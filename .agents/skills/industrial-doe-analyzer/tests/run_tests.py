@@ -84,14 +84,14 @@ def make_run(name, df, ctx):
 def run_analyze(run_dir):
     return subprocess.run(
         [sys.executable, str(ANALYZE), "all", "--run-dir", str(run_dir)],
-        capture_output=True, text=True, timeout=600, shell=False)
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600, shell=False)
 
 
 def run_gate(run_dir):
     return subprocess.run(
         ["node", str(GATE), str(run_dir),
          "--skill-path", str(SKILL), "--shared-path", str(SHARED)],
-        capture_output=True, text=True, timeout=300, shell=False)
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300, shell=False)
 
 
 def read(run_dir, rel):
@@ -1137,7 +1137,7 @@ def run_adapter(run_dir):
 
 def run_analyze_sub(sub, run_dir):
     return subprocess.run([sys.executable, str(ANALYZE), sub, "--run-dir", str(run_dir)],
-                          capture_output=True, text=True, timeout=600, shell=False)
+                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600, shell=False)
 
 
 def _strip_ts(obj):

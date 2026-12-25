@@ -29,7 +29,7 @@
             </summary>
             <pre>{{ entry.text }}</pre>
             <details v-if="entry.digest_snapshot" class="snap">
-              <summary>digest_snapshot</summary>
+              <summary>{{ $t('lines.watch.session.digestSnapshot') }}</summary>
               <pre>{{ JSON.stringify(entry.digest_snapshot.stats ?? entry.digest_snapshot, null, 2) }}</pre>
             </details>
           </details>
@@ -43,7 +43,7 @@
           </header>
           <p class="body">{{ entry.text }}</p>
           <details v-if="entry.digest_snapshot" class="snap">
-            <summary>digest_snapshot</summary>
+            <summary>{{ $t('lines.watch.session.digestSnapshot') }}</summary>
             <pre>{{ JSON.stringify(entry.digest_snapshot.stats ?? entry.digest_snapshot, null, 2) }}</pre>
           </details>
           <div v-if="hasRefs(entry)" class="refs">
@@ -140,7 +140,7 @@ watch(() => [props.lineId, props.refreshKey], () => load(true), { immediate: tru
 .thread-head { display: flex; justify-content: space-between; align-items: center; }
 .thread-actions { display: flex; gap: 0.4rem; }
 .digest pre {
-  white-space: pre-wrap; background: var(--surface-2, #f8fafc); border: 1px dashed var(--border, #d1d5db);
+  white-space: pre-wrap; background: var(--surface2); border: 1px dashed var(--border, #d1d5db);
   border-radius: 8px; padding: 0.5rem; font-size: 0.75rem; max-height: 220px; overflow: auto;
 }
 .entries { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.45rem; }
@@ -154,11 +154,11 @@ watch(() => [props.lineId, props.refreshKey], () => load(true), { immediate: tru
 .entry.system { border-left-color: #9ca3af; }
 .entry header { display: flex; gap: 0.5rem; align-items: baseline; flex-wrap: wrap; font-size: 0.75rem; }
 .entry .kind { font-weight: 600; }
-.entry .seq, .entry .at { color: var(--muted, #6b7280); }
+.entry .seq, .entry .at { color: var(--text3); }
 .entry .body { margin: 0.25rem 0 0; font-size: 0.8rem; white-space: pre-wrap; word-break: break-word; }
-.entry .refs { display: flex; gap: 0.35rem; flex-wrap: wrap; margin-top: 0.3rem; font-size: 0.7rem; color: var(--muted, #6b7280); }
+.entry .refs { display: flex; gap: 0.35rem; flex-wrap: wrap; margin-top: 0.3rem; font-size: 0.7rem; color: var(--text3); }
 .compaction summary { cursor: pointer; font-size: 0.75rem; color: #6b7280; }
 .compaction pre { white-space: pre-wrap; font-size: 0.72rem; background: #fafafa; padding: 0.4rem; border-radius: 6px; }
-.hint { color: var(--muted, #6b7280); font-size: 0.8rem; }
-.error { color: #b91c1c; font-size: 0.8rem; }
+.hint { color: var(--text3); font-size: 0.8rem; }
+.error { color: var(--red); font-size: 0.8rem; }
 </style>

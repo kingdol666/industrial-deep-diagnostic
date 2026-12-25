@@ -56,7 +56,7 @@ def record(case, ok, detail=""):
 
 def run_gate(run_dir):
     return subprocess.run(["node", str(GATE), "--run-dir", str(run_dir)],
-                          capture_output=True, text=True, timeout=120, shell=False)
+                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120, shell=False)
 
 
 def parse_verdict(proc, case):

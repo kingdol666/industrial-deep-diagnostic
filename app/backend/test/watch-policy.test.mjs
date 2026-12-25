@@ -134,6 +134,64 @@ test('enable requires a saved policy, then materialises exactly one kind=watch s
   assert.equal(offRow.enabled, 0);
 });
 
+test('watch schedule carries a configurable run budget (diagnosis.watch_timeout_minutes, default 45)', (t) => {
+  setup(t);
+  const previous = config.diagnosis.watch_timeout_minutes;
+  t.after(() => {
+    if (previous === undefined) delete config.diagnosis.watch_timeout_minutes;
+    else config.diagnosis.watch_timeout_minutes = previous;
+  });
+  upsertWatchPolicy(user, LINE, { task_brief: BRIEF, cadence_minutes: 20 });
+  const first = enableWatch(user, LINE);
+  const row = db.prepare('SELECT timeout_minutes FROM data_schedules WHERE schedule_id=?').get(first.schedule.schedule_id);
+  assert.equal(row.timeout_minutes, 45,
+    'default budget is 45 min — the old hard-coded 15 cut a productive qwen-flash watch run at 921 s');
+
+  config.diagnosis.watch_timeout_minutes = 60;
+  const again = enableWatch(user, LINE);
+  const row2 = db.prepare('SELECT timeout_minutes FROM data_schedules WHERE schedule_id=?').get(again.schedule.schedule_id);
+  assert.equal(row2.timeout_minutes, 60, 're-enable refreshes the budget from config');
+});
+
+test('enable materialises a knowledge policy the runtime can actually honour', (t) => {
+  setup(t);
+  upsertWatchPolicy(user, LINE, { task_brief: BRIEF, cadence_minutes: 20 });
+  const previous = process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME;
+  t.after(() => {
+    if (previous === undefined) delete process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME;
+    else process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME = previous;
+  });
+
+  delete process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME;
+  const untrusted = enableWatch(user, LINE);
+  const row = db.prepare("SELECT knowledge_policy_json FROM data_schedules WHERE line_id=? AND kind='watch'").get(LINE);
+  assert.equal(JSON.parse(row.knowledge_policy_json).mode, 'disabled',
+    'an untrusted runtime must not get a policy every cycle would refuse');
+  assert.ok(untrusted.warnings?.some((w) => w.includes('IDD_TRUSTED_KNOWLEDGE_RUNTIME')),
+    'the downgrade is reported, not silent');
+
+  process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME = '1';
+  const trusted = enableWatch(user, LINE);
+  const row2 = db.prepare("SELECT knowledge_policy_json FROM data_schedules WHERE line_id=? AND kind='watch'").get(LINE);
+  assert.equal(JSON.parse(row2.knowledge_policy_json).mode, 'on_demand');
+  assert.equal(trusted.schedule.schedule_id, untrusted.schedule.schedule_id, 're-enable reuses the schedule row');
+
+  // A harness without an on-demand memory adapter (mock) must downgrade to
+  // disabled even in a trusted runtime instead of failing every watch cycle.
+  upsertWatchPolicy(user, LINE, { task_brief: BRIEF, cadence_minutes: 20, harness: 'mock' });
+  enableWatch(user, LINE);
+  const row3 = db.prepare("SELECT harness, knowledge_policy_json FROM data_schedules WHERE line_id=? AND kind='watch'").get(LINE);
+  assert.equal(row3.harness, 'mock');
+  assert.equal(JSON.parse(row3.knowledge_policy_json).mode, 'disabled',
+    'mock has no memory adapter -> watch must run with memory disabled even when runtime is trusted');
+
+  upsertWatchPolicy(user, LINE, { task_brief: BRIEF, cadence_minutes: 20, harness: 'omp' });
+  enableWatch(user, LINE);
+  const row4 = db.prepare("SELECT harness, knowledge_policy_json FROM data_schedules WHERE line_id=? AND kind='watch'").get(LINE);
+  assert.equal(row4.harness, 'omp');
+  assert.equal(JSON.parse(row4.knowledge_policy_json).mode, 'on_demand');
+});
+
 test('enable without any bound source answers WATCH_SOURCE_UNBOUND', (t) => {
   setup(t);
   config.integrations = { data_sources: {} };

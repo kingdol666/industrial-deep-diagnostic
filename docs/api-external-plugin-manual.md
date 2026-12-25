@@ -35,13 +35,14 @@ curl "$BASE/tasks/$TASK_ID/result" -H "Authorization: Bearer $TOKEN"
 | 失败码 | 401 `AUTH_REQUIRED` / `AUTH_INVALID` / `AUTH_TOKEN_EXPIRED` / `AUTH_TOKEN_REVOKED` |
 - ⚠️ 凭据只存环境变量/密钥服务；不要把 `idd_` token 写进插件源码或配置模板。
 
-## 2. 分析意图（analysisIntent，7 个）
+## 2. 分析意图（analysisIntent，8 个）
 
 | intent | skill | 典型产物 |
 |---|---|---|
 | `deep-diagnosis`（默认） | industrial-analysis-auto | 9 阶段诊断 + `diagnostic-report.html` |
 | `stability-report` | industrial-line-stability-report | 0-100 评分/A-D 等级 + `line_stability_report.{html,md}` + 内置改善建议章 |
 | `quick-screen` | industrial-sentinel | `alert.json` + `quick_screen_report.html` |
+| `online-diagnosis` | industrial-sentinel | 与 quick-screen 同契约；用于 sourceId 预取/值守调度的在线窗口 |
 | `doe-analysis` | industrial-doe-analyzer | 效应/ANOVA/操作窗 + `recommendations.json`（证据等级 A~C） |
 | `experience-mining` | industrial-tuning-memory | 调优动作归因 |
 | `optimizer-campaign` | industrial-optimizer-loop | 布点试验设计（不下发参数） |
@@ -74,6 +75,28 @@ curl "$BASE/tasks/$TASK_ID/result" -H "Authorization: Bearer $TOKEN"
 **响应**：
 - 异步：`202 {task_id, run_id, status:"accepted", links:{task,result,stream,status}}`
 - 同步（wait=true，完成）：`200` 任务条目，`result` 内含 `summary/verdict/score/report_md/files`
+
+### 4.1 在线产线数据：预取或先拉后分析
+
+不传 `folderPath` 也能发起：把已登记的产线 API 工具（控制台「API 工具」页或 YAML `request` 语法，`tool_id` 即 `sourceId`）交给服务端先取数。
+
+```bash
+# 已登记的可用工具（元数据：参数、默认窗口、返回形态）
+curl "$BASE/data/tools" -H "Authorization: Bearer $TOKEN"
+
+# 一步预取并分析：sourceId + sourceRange（可选 sourceParams）
+curl -X POST "$BASE/analyze" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"sourceId":"line_a_trend","sourceRange":{"hours":24},"lineId":"<line uuid>",
+       "analysisIntent":"stability-report","harness":"omp","question":"近 24h 是否稳定"}'
+
+# 或先拉后分析：返回 data_path（CSV + report_context + manifest）
+curl -X POST "$BASE/data/pull" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"sourceId":"line_a_trend","range":{"hours":24}}'
+```
+
+- 工具响应自动识别 CSV / JSON 记录 / JSON 列式 / JSON 内文件地址 / 原文件；失败为 `{ ok:false, code, retryable, hint }`（`LINEAPI_*`，见 `docs/api-external.md` §3A 与计划文档错误目录）。
+- 绑定产线的工具要求调用者是该产线成员（`run` 权限），否则 404；`/v1/data/sources`、`/v1/data/tools` 也只列调用者可见的工具。
+- 预取落地：数据集为独立文件夹（CSV + 旁路文件），run 以该文件夹为输入；原文件型工具以落地文件为输入。
 
 ## 5. 任务跟踪（异步三件套）
 

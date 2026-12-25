@@ -14,9 +14,10 @@
 //                 (.claude/skills/<name>/tests/run_tests.py)
 //
 // Flags:
-//   --fast        skip the heavy steps (backend npm test + all python runtime batteries)
-//   --no-backend  skip only the backend step (node/python steps still run)
-//   --list        print the steps and the runtime allowlist, then exit 0
+//   --fast            skip the heavy steps (backend npm test + all python runtime batteries)
+//   --no-backend      skip only the backend step (node/python steps still run)
+//   --batteries-only  run ONLY the python runtime batteries (CI job `python-batteries`)
+//   --list            print the steps and the runtime allowlist, then exit 0
 //
 // The runtime allowlist is HARDCODED on purpose: each entry was verified green
 // against the untouched skill tree before being added. A runner that is red for
@@ -31,7 +32,8 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const argv = process.argv.slice(2);
 const has = (f) => argv.includes(f);
 const FAST = has('--fast');
-const NO_BACKEND = FAST || has('--no-backend');
+const BATTERIES_ONLY = has('--batteries-only');
+const NO_BACKEND = FAST || has('--no-backend') || BATTERIES_ONLY;
 const NODE = process.execPath;
 
 // ── runtime battery allowlist (each entry verified exit 0 in this tree) ──
@@ -40,6 +42,7 @@ const NODE = process.execPath;
 const RUNTIME_BATTERY_ALLOWLIST = [
   '.claude/skills/darwin-skill/tests/run_tests.py',
   '.claude/skills/industrial-analysis-enhance-auto/tests/run_tests.py',
+  '.claude/skills/industrial-auto-router/tests/run_tests.py',
   '.claude/skills/industrial-data-preprocessor/tests/run_tests.py',
   '.claude/skills/industrial-deep-analysis/tests/run_tests.py',
   '.claude/skills/industrial-doe-analyzer/tests/run_tests.py',
@@ -83,7 +86,7 @@ steps.push({
   name: 'backend',
   title: 'Backend test suite (app/backend)',
   cmd: npmCmd, args: ['test'], cwd: path.join(ROOT, 'app', 'backend'),
-  skip: NO_BACKEND, why: NO_BACKEND ? '--fast/--no-backend' : '',
+  skip: NO_BACKEND, why: BATTERIES_ONLY ? '--batteries-only' : (NO_BACKEND ? '--fast/--no-backend' : ''),
 });
 for (const [name, script, title] of [
   ['shared-scripts', 'scripts/test-shared-scripts.mjs', 'Shared-script safety tests (store / manifest / validate)'],
@@ -91,7 +94,7 @@ for (const [name, script, title] of [
   ['mirror-drift', 'scripts/sync-harness-skills.mjs', 'Harness skill mirrors in sync (.claude -> .agents/.hermes)'],
   ['doc-numbers', 'scripts/check-doc-numbers.mjs', 'Documentation-truth guard (counts / CLI verbs / retired scripts)'],
 ]) {
-  steps.push({ name, title, cmd: NODE, args: [path.join(ROOT, script), ...(name === 'mirror-drift' ? ['--check'] : [])], cwd: ROOT, skip: false, why: '' });
+  steps.push({ name, title, cmd: NODE, args: [path.join(ROOT, script), ...(name === 'mirror-drift' ? ['--check'] : [])], cwd: ROOT, skip: BATTERIES_ONLY, why: BATTERIES_ONLY ? '--batteries-only' : '' });
 }
 
 const runnerSteps = RUNTIME_BATTERY_ALLOWLIST.map((rel) => {
@@ -130,7 +133,16 @@ function record(name, code, secs, note = '') {
 function runStep(step) {
   const t0 = Date.now();
   if (step.skip) { record(step.name, 0, 0, `skipped (${step.why})`); return true; }
-  const r = spawnSync(step.cmd, step.args, { cwd: step.cwd, stdio: 'inherit', timeout: 900000 });
+  // Node 24 on Windows refuses spawnSync('npm.cmd', ...) without a shell
+  // (EINVAL) — run .cmd shims through the shell there.
+  const needShell = process.platform === 'win32' && /\.cmd$/i.test(step.cmd);
+  // UTF-8 stdio for the python batteries: on a GBK console a decoded child
+  // output carrying U+FFFD (errors='replace') fails to print otherwise.
+  const r = spawnSync(step.cmd, step.args, {
+    cwd: step.cwd, stdio: 'inherit', timeout: 900000,
+    shell: needShell,
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+  });
   const secs = Math.round((Date.now() - t0) / 1000);
   if (r.error) { console.error(`  spawn error: ${r.error.message}`); record(step.name, 1, secs, `spawn error: ${r.error.message}`); return false; }
   record(step.name, r.status ?? 1, secs);
@@ -138,7 +150,7 @@ function runStep(step) {
 }
 
 console.log('run-all-tests — repository-wide test aggregate');
-console.log(`  mode: ${FAST ? '--fast (backend + python batteries skipped)' : NO_BACKEND ? '--no-backend (python batteries still run)' : 'full'}`);
+console.log(`  mode: ${FAST ? '--fast (backend + python batteries skipped)' : BATTERIES_ONLY ? '--batteries-only (python runtime batteries only)' : NO_BACKEND ? '--no-backend (python batteries still run)' : 'full'}`);
 
 const totalSteps = steps.length + (FAST ? 0 : runnerSteps.length);
 let failed = 0;

@@ -155,6 +155,13 @@
 
         <div class="chat-composer-shell">
           <div class="chat-composer-wrap">
+            <HilPrompt
+              v-if="activePanel.pendingHil"
+              :hil="activePanel.pendingHil"
+              :busy="activePanel.hilBusy"
+              @submit="submitActiveHil"
+              @cancel="cancelActiveHil"
+            />
             <div class="chat-composer">
               <textarea
                 v-model="draft"
@@ -228,6 +235,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api, wsUrl } from '../../api/index.js';
 import MessageStream from '../diagnosis/MessageStream.vue';
+import HilPrompt from '../diagnosis/HilPrompt.vue';
 import { getRunStatusBadgeClass, getRunStatusLabel, normalizeRunSummary } from '../../utils/diagnosisRun.js';
 
 const props = defineProps({
@@ -405,6 +413,8 @@ function createBasePanel(kind, title) {
     subscribed: false,
     hydrated: false,
     metadata: {},
+    pendingHil: null,
+    hilBusy: false,
   });
 }
 
@@ -624,6 +634,32 @@ function restoreChatEvent(row) {
   return { ...row, _seq: seq };
 }
 
+function derivePendingHilFromEvents(events) {
+  let pending = null;
+  for (const ev of events || []) {
+    if (ev?.type === 'hil_request' && ev.data?.hilId) pending = ev.data;
+    else if (ev?.type === 'hil_result' && ev.data?.hilId && pending?.hilId === ev.data.hilId) pending = null;
+    else if ((ev?.type === 'complete' || ev?.type === 'error') && pending) pending = null;
+  }
+  return pending;
+}
+
+function applyHilEvent(panel, event) {
+  if (!panel || !event) return;
+  if (event.type === 'hil_request' && event.data) {
+    panel.pendingHil = event.data;
+    panel.hilBusy = false;
+  } else if (event.type === 'hil_result') {
+    if (!panel.pendingHil || !event.data?.hilId || panel.pendingHil.hilId === event.data.hilId) {
+      panel.pendingHil = null;
+      panel.hilBusy = false;
+    }
+  } else if (event.type === 'complete' || event.type === 'error') {
+    panel.pendingHil = null;
+    panel.hilBusy = false;
+  }
+}
+
 function setChatSnapshot(panel, payload) {
   panel.chatId = payload.session?.chatId || payload.chatId || panel.chatId;
   panel.sessionId = payload.session?.sessionId || panel.sessionId;
@@ -636,6 +672,8 @@ function setChatSnapshot(panel, payload) {
   panel.status = payload.session?.status || panel.status;
   panel.harness = payload.session?.harness || panel.harness || 'claude';
   panel.events = (payload.events || []).map(item => restoreChatEvent(item));
+  panel.pendingHil = payload.pendingHil || derivePendingHilFromEvents(panel.events);
+  panel.hilBusy = false;
   panel.hydrated = true;
   syncCurrentSessionIfActive(panel);
 }
@@ -650,6 +688,8 @@ function setDiagnoseSnapshot(panel, payload) {
     panel.title = buildDiagnoseTitle(payload.run || panel.metadata.run);
   }
   panel.events = normalizeDiagnoseEvents(payload.events || []);
+  panel.pendingHil = payload.pendingHil || derivePendingHilFromEvents(panel.events);
+  panel.hilBusy = false;
   panel.hydrated = true;
   syncCurrentSessionIfActive(panel);
 }
@@ -681,6 +721,7 @@ function appendPanelEvent(panel, event) {
   if (panel.kind === 'diagnose' && next.type === 'user_message' && shouldHideDiagnoseUserMessage(next)) return;
   panel.events.push(next);
   if (panel.events.length > 3000) panel.events.splice(0, panel.events.length - 3000);
+  applyHilEvent(panel, next);
 }
 
 function handleWSMessage(message) {
@@ -957,6 +998,37 @@ async function stopActivePanel() {
   }
 }
 
+async function submitActiveHil(response) {
+  const panel = activePanel.value;
+  const hil = panel?.pendingHil;
+  if (!panel || !hil) return;
+  panel.hilBusy = true;
+  try {
+    if (panel.kind === 'chat') {
+      if (!panel.chatId) throw new Error(t('hil.missingTarget'));
+      await api.submitChatHil(panel.chatId, hil.hilId, response);
+    } else if (panel.kind === 'diagnose' && panel.runId) {
+      await api.submitRunHil(panel.runId, hil.hilId, response);
+    } else {
+      throw new Error(t('hil.missingTarget'));
+    }
+    if (panel.pendingHil?.hilId === hil.hilId) panel.pendingHil = null;
+  } catch (err) {
+    console.error('HIL submit failed:', err);
+    appendPanelEvent(panel, {
+      type: 'system',
+      subtype: 'hil_error',
+      data: { message: t('hil.submitFailed', { error: err?.message || String(err) }) },
+    });
+  } finally {
+    panel.hilBusy = false;
+  }
+}
+
+function cancelActiveHil() {
+  return submitActiveHil({ cancelled: true });
+}
+
 async function submitMessage() {
   const text = draft.value.trim();
   if (!text) return;
@@ -971,6 +1043,11 @@ async function submitMessage() {
   loading.value = true;
   try {
     if (session.kind === 'chat') {
+      // permissionMode belongs to the Claude SDK surface; OMP/generic engines
+      // validate their own option catalog and reject a Claude-only "default".
+      const chatPermission = panelEngine(panel) === 'claude'
+        ? { permissionMode: getChatPermissionMode(panel) }
+        : {};
       panel.events.push({ type: 'user_message', data: { role: 'user', content: text }, _seq: nextSeq() });
       if (!session.chatId) {
         const clientRequestId = nextRequestId('chat_start');
@@ -980,7 +1057,7 @@ async function submitMessage() {
           clientRequestId,
           payload: {
             prompt: text,
-            permissionMode: getChatPermissionMode(panel),
+            ...chatPermission,
             cwd: getChatCwd(panel),
             harness: panelEngine(panel),
           },
@@ -989,7 +1066,7 @@ async function submitMessage() {
           pendingChatRequests.delete(clientRequestId);
           const result = await api.startChat({
             prompt: text,
-            permissionMode: getChatPermissionMode(panel),
+            ...chatPermission,
             cwd: getChatCwd(panel),
             harness: panelEngine(panel),
             model: panel.model || undefined,
@@ -1013,7 +1090,7 @@ async function submitMessage() {
             message: text,
             sessionId: session.sessionId,
             originSessionId: session.originSessionId || session.sessionId,
-            permissionMode: getChatPermissionMode(panel),
+            ...chatPermission,
             cwd: getChatCwd(panel),
             harness: panelEngine(panel),
             model: panel.model || undefined,
@@ -1025,7 +1102,7 @@ async function submitMessage() {
             message: text,
             sessionId: session.sessionId,
             originSessionId: session.originSessionId || session.sessionId,
-            permissionMode: getChatPermissionMode(panel),
+            ...chatPermission,
             cwd: getChatCwd(panel),
             harness: panelEngine(panel),
           });

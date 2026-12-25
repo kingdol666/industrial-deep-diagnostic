@@ -19,6 +19,7 @@ process.env.ENGINE_CLOSE_RUN_DELAY = '0';
 
 const {
   classifyStall, createRun, updateStatus, emit, subscribe, sweepStalledRuns, closeRun, getEvents,
+  setStallAbortHandler,
 } = await import('../src/engine/diagnosis-engine.mjs');
 const { stmts } = await import('../src/db/database.mjs');
 
@@ -138,5 +139,72 @@ describe('sweepStalledRuns — engine event path', () => {
     closeRun(runId); // terminal cleanup: the watchdog state dies with the record
     sweepStalledRuns(Date.now() + 120 * MIN);
     assert.equal(stalls().length, 2, 'a closed run cannot warn');
+  });
+
+  test('wait polls are not progress: a silent subagent still trips the watchdog', async () => {
+    const runId = `stall_wait_${Date.now().toString(36)}`;
+    stmts.insertRun.run({
+      runId, name: runId, title: runId, sceneName: 'stall_wait_scene', dataPath: 'data/smoke.csv',
+      dataFolder: null, userQuestion: 'wait poll probe', model: 'mock', maxTurns: 1, reportLanguage: 'zh',
+      harness: 'mock', ontologyHit: null, enhancementPolicy: null, enhancementTriggered: 0,
+      analysisIntent: null, userId: null, timeoutMinutes: null, ownerUserId: null,
+    });
+    createRun(runId);
+    updateStatus(runId, 'running');
+    const seen = [];
+    const unsubscribe = subscribe(runId, (event) => seen.push(event));
+    const created = Date.now();
+
+    // The parent polls wait every few minutes while a subagent produces nothing.
+    for (let i = 0; i < 3; i += 1) {
+      emit(runId, { type: 'tool_use', data: { name: 'wait', tool: 'wait', id: `wait-${i}`, input: {} } });
+      emit(runId, { type: 'tool_result', data: { toolUseId: `wait-${i}`, summary: 'no output since launch' } });
+    }
+    sweepStalledRuns(created + 11 * MIN);
+    assert.equal(seen.filter((e) => e.type === 'run_stalled').length, 1,
+      'wait polls must not keep the run alive — the stall fires after 10 min without progress');
+
+    // A real (non-wait) event re-arms the window.
+    await sleep(5);
+    emit(runId, { type: 'tool_use', data: { name: 'bash', tool: 'bash', id: 'b1', input: {} } });
+    const afterActivity = Date.now();
+    sweepStalledRuns(afterActivity + 11 * MIN);
+    assert.equal(seen.filter((e) => e.type === 'run_stalled').length, 2, 'a real progress event re-arms');
+    unsubscribe();
+    closeRun(runId);
+  });
+
+  test('stall abort escalation: handler fires once past the abort threshold', async () => {
+    const runId = `stall_abort_${Date.now().toString(36)}`;
+    stmts.insertRun.run({
+      runId, name: runId, title: runId, sceneName: 'stall_abort_scene', dataPath: 'data/smoke.csv',
+      dataFolder: null, userQuestion: 'abort probe', model: 'mock', maxTurns: 1, reportLanguage: 'zh',
+      harness: 'mock', ontologyHit: null, enhancementPolicy: null, enhancementTriggered: 0,
+      analysisIntent: null, userId: null, timeoutMinutes: null, ownerUserId: null,
+    });
+    createRun(runId);
+    updateStatus(runId, 'running');
+    const seen = [];
+    const aborted = [];
+    const unsubscribe = subscribe(runId, (event) => seen.push(event));
+    setStallAbortHandler((id, info) => aborted.push({ id, info }));
+    try {
+      const created = Date.now();
+      emit(runId, { type: 'tool_use', data: { name: 'wait', tool: 'wait', id: 'w1', input: {} } });
+      emit(runId, { type: 'tool_result', data: { toolUseId: 'w1', summary: 'no output since launch' } });
+      // 31 min of progress-silence: past the default 30-min abort threshold.
+      sweepStalledRuns(created + 31 * MIN);
+      assert.equal(aborted.length, 1, 'handler fires once past the abort threshold');
+      assert.equal(aborted[0].id, runId);
+      assert.ok(aborted[0].info.idleMinutes >= 30);
+      assert.equal(seen.filter((e) => e.type === 'run_stalled_abort').length, 1, 'abort notice emitted once');
+      // One-shot per idle window: another sweep does not re-fire.
+      sweepStalledRuns(created + 33 * MIN);
+      assert.equal(aborted.length, 1, 'the abort escalation does not repeat');
+    } finally {
+      setStallAbortHandler(null);
+      unsubscribe();
+      closeRun(runId);
+    }
   });
 });

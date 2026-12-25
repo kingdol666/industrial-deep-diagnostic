@@ -10,8 +10,10 @@
 // Availability is decided here, never by the model:
 //   - ontology reads: every native-tool run, including resumes
 //   - line memory     : only when knowledge-runtime.preflight issued an actor
-//                       (line-bound + knowledgePolicy on_demand + trusted runtime,
-//                        and never on resume)
+//                       (line-bound + knowledgePolicy on_demand + trusted runtime;
+//                        a resume re-runs that preflight before binding)
+//   - line data       : whenever the run is line-bound and its owner still has
+//                       `run` rights on that line — independent of the memory policy
 //   - external modules: config.tools.modules_dir, validated at load
 import { config, PROJECT_ROOT } from '../../../../config/loader.mjs';
 import logger from '../utils/logger.mjs';
@@ -42,7 +44,7 @@ export function resolveToolSceneKey(run, ontologyMeta = null) {
  *   toolNames: Set<string>, servers?: Array, transports?: Array, close: () => Promise<void>,
  * }>}
  */
-export async function bindToolRuntime({ run, actor = null, active = () => true, sceneKey = null, runDir = null }) {
+export async function bindToolRuntime({ run, actor = null, lineActor = null, active = () => true, sceneKey = null, runDir = null }) {
   if (!run || !NATIVE_TOOL_HARNESSES.has(run.harness)) return null;
 
   const resolvedScene = sceneKey ?? resolveToolSceneKey(run);
@@ -55,7 +57,9 @@ export async function bindToolRuntime({ run, actor = null, active = () => true, 
   const modules = [createOntologyModule({ ontologyService, sceneVisibleToLine })];
   if (actor) modules.push(createKnowledgeModule(createKnowledgeHandlers(run, actor, active)));
   // Line-data self-fetch (claude/omp only): named sources for the run's line.
-  modules.push(createLineDataModule({ run, actor, active, resolveRunDir: resolveAttemptDir }));
+  // Authorization is the run's line binding, NOT the memory policy — a run with
+  // knowledge disabled must still be able to pull its own line's window.
+  modules.push(createLineDataModule({ run, actor: lineActor, active, resolveRunDir: resolveAttemptDir }));
 
   const external = await loadExternalToolModules(config.tools?.modules_dir);
   if (external.length) modules.push(...external);

@@ -142,3 +142,19 @@ test('bound job inputs are checked individually against the job owner data roots
     rmSync(storeDir, { recursive: true, force: true });
   }
 });
+
+test('on_demand resume is allowed with per-turn re-authorization (trusted gate still enforced)', () => {
+  const target = run('resume-target', alice, a);
+  complete('resume-target');
+  const row = getRow('resume-target');
+  const previous = process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME;
+  try {
+    process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME = '1';
+    assert.equal(preflightKnowledgeRun(row, { resuming: true }).id, alice.id);
+    delete process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME;
+    assert.throws(() => preflightKnowledgeRun(row, { resuming: true }), { code: 'KNOWLEDGE_ISOLATION_REQUIRED' });
+  } finally {
+    if (previous === undefined) delete process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME;
+    else process.env.IDD_TRUSTED_KNOWLEDGE_RUNTIME = previous;
+  }
+});

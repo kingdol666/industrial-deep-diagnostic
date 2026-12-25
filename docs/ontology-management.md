@@ -108,6 +108,8 @@ profile 内隔离——一个 profile 的资产绝不会被另一个 profile 复
 | `GET /schema` | CP-2 所用的 JSON Schema + 路径常量 |
 | `GET /candidates` | run 目录中已构建的本体（含未入库） |
 
+**读取面的产线可见性（tenancy）**：`/store`、`/assets`、`/overview`、`/candidates`、`/assets/:scene/:version*`、`/diff` 均按登录用户的产线成员关系过滤 —— 归属某产线的场景（`ontology_scene_lines`）只对该产线成员可见，越权读取返回 `404 ONTOLOGY_NOT_FOUND`（不泄露存在性）；无主 legacy 场景保持对所有登录用户可见（与 agent 工具 `sceneVisibleToLine` 同一规则）；admin 全可见；`AUTH_ENABLED=0` 开发模式没有身份，读取面不限制。
+
 ### 写入
 
 | 端点 | 说明 |

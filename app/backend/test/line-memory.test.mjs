@@ -115,6 +115,28 @@ test('extract: stability report → per-param findings + drift direction + line_
   }
 });
 
+test('identity: the run row line_id is authoritative over a stability_report alias (no memory key split)', () => {
+  const runDir = tmpDir('run-identity');
+  const store = tmpDir('store');
+  // Real failure shape: stability_report carries a legacy alias while the run
+  // row is bound to the stable line UUID.
+  makeStabilityRun(runDir, { runId: 'runId0001', lineId: 'lekai-fw3-mdo' });
+  const UUID = 'bd9f3f79-b5ae-486a-a9b9-19186fed7452';
+  const identity = resolveLineIdentity({
+    storeDir: store, runDir, sceneKey: 'online_bd9f3f79', sceneName: 'online_bd9f3f79', lineId: UUID,
+  });
+  assert.equal(identity.lineKey, UUID);
+  assert.equal(identity.source, 'run.line_id');
+  const res = ingestRun({
+    storeDir: store, runDir, runId: 'runId0001', intent: 'stability-report',
+    sceneKey: 'online_bd9f3f79', sceneName: 'online_bd9f3f79', lineId: UUID,
+  });
+  assert.equal(res.lineKey, UUID);
+  assert.ok(res.findings_added > 0);
+  assert.ok(readFindings(store, UUID).length > 0, 'findings land under the bound line UUID');
+  assert.equal(findLineByAlias(store, 'lekai-fw3-mdo'), null, 'legacy alias is not split into a second key');
+});
+
 test('extract: idempotent ingest — same run twice adds once; quick-screen groups alerts by subject+claim', () => {
   const store = tmpDir('store');
   const runDir = tmpDir('run');
@@ -134,6 +156,38 @@ test('extract: idempotent ingest — same run twice adds once; quick-screen grou
   assert.equal(w1c.length, 1, '同主体同 check 类型应聚合为一条');
   assert.equal(w1c[0].payload.n_alerts, 2);
   assert.ok(qsFindings.some((f) => f.subject === 'W1C4B@PV1_mean' && f.claim_type === 'multivariate_outlier'));
+});
+
+test('extract: the unattended online-diagnosis intent feeds memory like quick-screen', () => {
+  // Regression: EXTRACTORS had no `online-diagnosis` key, so every scheduled
+  // watch cycle ingested with added=0 and the line never accumulated experience.
+  const store = tmpDir('store');
+  const runDir = tmpDir('run-online');
+  makeQuickScreenRun(runDir, { runId: 'runO0001' });
+  const online = ingestRun({ storeDir: store, runDir, runId: 'runO0001', intent: 'online-diagnosis', sceneKey: 'lekai-defect-quickscreen' });
+  assert.ok(online.findings_added > 0, 'online-diagnosis must extract sentinel findings');
+  const findings = readFindingsOf(store, online.lineKey).filter((f) => f.run_id === 'runO0001');
+  assert.ok(findings.some((f) => f.claim_type === 'spc_violation'), 'alert groups are projected');
+});
+
+test('identity: the run row line_id beats a scene alias already bound to another line', () => {
+  // Regression: a dispatched run carries no report_context.json, so identity fell
+  // back to the alias registry and its findings landed in an unrelated line.
+  const store = tmpDir('store');
+  const aliasRun = tmpDir('run-alias');
+  makeQuickScreenRun(aliasRun, { runId: 'runA0001' });
+  const first = ingestRun({ storeDir: store, runDir: aliasRun, runId: 'runA0001', intent: 'quick-screen', sceneKey: 'shared-scene' });
+  assert.ok(first.lineKey, 'alias-bound line exists');
+
+  const lineRun = tmpDir('run-line');
+  makeQuickScreenRun(lineRun, { runId: 'runA0002' });
+  const second = ingestRun({
+    storeDir: store, runDir: lineRun, runId: 'runA0002', intent: 'quick-screen',
+    sceneKey: 'shared-scene', lineId: '3fc95a5d-1df4-4e94-8733-8e1a102b302e',
+  });
+  assert.equal(second.identitySource, 'run.line_id');
+  assert.notEqual(second.lineKey, first.lineKey, 'line_id must win over the alias');
+  assert.ok(readFindingsOf(store, second.lineKey).some((f) => f.run_id === 'runA0002'));
 });
 
 // ── AC2: independence + grading ──────────────────────────────────────────

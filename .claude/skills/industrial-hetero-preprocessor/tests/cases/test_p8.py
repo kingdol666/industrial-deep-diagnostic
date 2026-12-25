@@ -50,7 +50,7 @@ def _py() -> str:
 
 def _run(cmd: list, **kw) -> subprocess.CompletedProcess:
     """Fixed argument-list subprocess (never a shell string; zero network)."""
-    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True,
+    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, encoding='utf-8', errors='replace',
                           shell=False, timeout=300, **kw)
 
 

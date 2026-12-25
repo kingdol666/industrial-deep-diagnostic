@@ -72,6 +72,10 @@ export function createStdioJsonRpc(proc, {
   };
 
   let lineBuf = '';
+  // A child that dies with a write still in flight makes stdin emit `error`
+  // (EPIPE) on a later tick. Without a listener that is an uncaught exception
+  // — fatal for the backend. Pending requests already fail through `exit`.
+  proc.stdin?.on('error', () => { /* child gone — nothing left to write */ });
   proc.stdout?.on('data', (d) => {
     lineBuf += d.toString();
     let idx;

@@ -33,7 +33,7 @@
       </div>
 
       <!-- Agent Workbench Panel -->
-      <div class="ctrl-bar" v-if="analysisTarget && !started">
+      <div class="ctrl-bar" v-if="!started">
         <div class="ctrl-form">
           <div class="wb-block">
             <div class="wb-label">{{ $t('workbench.intentLabel') }}</div>
@@ -153,6 +153,77 @@
               <p>{{ $t('lines.pinnedHint') }}</p>
               <p v-if="formShared" class="scope-warning">{{ $t('lines.isolationGate') }}</p>
             </template>
+          </section>
+
+          <!-- Online data: a registered line API tool is pulled first, the run
+               starts on what landed (one dataset folder inside this project). -->
+          <section class="line-scope" :aria-label="$t('workbench.onlineSource.label')" data-testid="wb-online-source-section">
+            <div class="scope-head">
+              <h3>{{ $t('workbench.onlineSource.label') }}</h3>
+              <div class="scope-head-actions">
+                <button
+                  v-if="lineDefaultSources.length && onlineSelectionTouched"
+                  type="button" class="btn btn-sm" data-testid="wb-online-defaults"
+                  :disabled="creatingRun" @click="restoreLineDefaults"
+                >
+                  {{ $t('workbench.onlineSource.restoreDefaults') }}
+                </button>
+                <button type="button" class="btn btn-sm" :disabled="loadingSources" @click="loadDataSources">{{ $t('common.refresh') }}</button>
+              </div>
+            </div>
+            <label class="scope-check">
+              <input
+                v-model="useOnlineSource" type="checkbox"
+                :disabled="creatingRun || !onlineSources.length"
+                data-testid="wb-online-source-toggle" @change="onOnlineToggle"
+              />
+              {{ $t('workbench.onlineSource.use') }}
+            </label>
+            <p v-if="lineId && lineDefaultSources.length" class="hint" data-testid="wb-line-default-hint">
+              {{ $t('workbench.onlineSource.lineDefaultHint', { count: lineDefaultSources.length }) }}
+            </p>
+            <p v-if="loadingSources" role="status">{{ $t('common.loading') }}</p>
+            <p v-else-if="sourcesLoadError" role="alert">{{ $t('workbench.onlineSource.loadError') }}</p>
+            <p v-else-if="!onlineSources.length" class="hint">{{ $t('workbench.onlineSource.none') }}</p>
+            <template v-if="useOnlineSource">
+              <div class="scope-field">
+                <span>{{ $t('workbench.onlineSource.pick') }}</span>
+                <div class="online-source-list" data-testid="wb-online-source">
+                  <label v-for="source in onlineSources" :key="source.source_id" class="scope-check online-source-item">
+                    <input
+                      v-model="onlineSourceIds"
+                      type="checkbox"
+                      :value="source.source_id"
+                      :disabled="creatingRun"
+                      :data-testid="`wb-online-source-${source.source_id}`"
+                      @change="onOnlineToolChange"
+                    />
+                    <span>{{ source.name || source.source_id }} · {{ source.source_id }} · {{ $t(`lines.lineapi.profile.${source.profile}`) }}</span>
+                    <span
+                      v-if="isLineDefaultSource(source)"
+                      class="online-source-bound" data-testid="wb-line-bound-badge"
+                    >{{ $t('workbench.onlineSource.lineBoundBadge') }}</span>
+                  </label>
+                </div>
+                <p v-if="onlineSourceIds.length > 1" class="hint" data-testid="wb-online-source-multi-hint">
+                  {{ $t('workbench.onlineSource.multiHint', { count: onlineSourceIds.length }) }}
+                </p>
+              </div>
+              <p class="hint">{{ selectedOnlineSource?.description }}</p>
+              <label v-if="selectedOnlineSource?.time_range" class="scope-field">
+                {{ $t('workbench.onlineSource.hours') }}
+                <input v-model.number="onlineHours" type="number" min="0.1" max="720" step="0.1" class="ctrl-input"
+                  :placeholder="String(selectedOnlineSource.time_range.default_hours)" data-testid="wb-online-hours" />
+              </label>
+            </template>
+            <p v-else-if="analysisTarget && lineDefaultSources.length" class="hint" data-testid="wb-local-overrides-hint">
+              {{ $t('workbench.onlineSource.localOverridesHint') }}
+            </p>
+            <p v-if="useOnlineSource && onlineSourceIds.length === 0" class="hint warn" data-testid="wb-online-source-empty-hint">
+              {{ $t('workbench.onlineSource.noSourceSelected') }}
+            </p>
+            <p v-else-if="!analysisTarget && !useOnlineSource">{{ $t('workbench.onlineSource.noData') }}</p>
+            <p v-else>{{ $t('workbench.onlineSource.hint') }}</p>
           </section>
           <p v-if="createError" role="alert" class="rb-error">{{ createError }}</p>
           <div class="ctrl-row">
@@ -303,8 +374,18 @@
         </div>
 
         <div class="run-footer">
-          <!-- Answer Bar -->
+          <!-- Unified native HIL prompt (OMP ask/form/confirm/select/input/editor,
+               Claude AskUserQuestion/permissions, ACP/Codex/OpenCode approvals) -->
+          <HilPrompt
+            v-if="pendingHil"
+            :hil="pendingHil"
+            :busy="hilSubmitting"
+            @submit="onHilSubmit"
+            @cancel="onHilCancel"
+          />
+          <!-- Legacy question bar (event streams without hil_request) -->
           <AnswerBar
+            v-if="!pendingHil"
             :questionData="currentQuestion"
             :runId="runId"
             @answer="onAnswer"
@@ -357,6 +438,7 @@ import { getEffectiveRunStatus, getRunStatusLabel } from '../../utils/diagnosisR
 import TaskList from './TaskList.vue';
 import MessageStream from './MessageStream.vue';
 import AnswerBar from './AnswerBar.vue';
+import HilPrompt from './HilPrompt.vue';
 import ChatInput from './ChatInput.vue';
 import KnowledgeReferencePicker from '../lines/KnowledgeReferencePicker.vue';
 import RunKnowledgePanel from '../lines/RunKnowledgePanel.vue';
@@ -448,10 +530,68 @@ const createError = ref('');
 const executing = ref(false);
 const runActionError = ref('');
 const selectedLine = computed(() => productionLines.value.find((line) => line.line_id === lineId.value));
-const canCreate = computed(() => !!props.analysisTarget && !creatingRun.value
+// Online data: enabled line-bound API tools are the default input for a line;
+// the user can toggle the whole switch or individual tools for a single task.
+const useOnlineSource = ref(false);
+const onlineSourceIds = ref([]);
+const onlineHours = ref('');
+const dataSources = ref([]);
+const loadingSources = ref(false);
+const sourcesLoadError = ref(false);
+// A manual toggle/uncheck keeps the user's task-level selection across refreshes;
+// selecting another line resets it and applies that line's defaults again.
+const onlineSelectionTouched = ref(false);
+// With a line bound, only that line's sources (and unbound legacy ones) apply.
+const onlineSources = computed(() => (dataSources.value || []).filter((source) => source.enabled !== false
+  && (!lineId.value || !source.default_line_id || source.default_line_id === lineId.value)));
+// Server-marked auto_default window tools bound to the selected line.
+const lineDefaultSources = computed(() => {
+  if (!lineId.value) return [];
+  return onlineSources.value.filter((source) => source.auto_default === true
+    && source.default_line_id === lineId.value);
+});
+const selectedOnlineSources = computed(() => onlineSourceIds.value
+  .map((id) => onlineSources.value.find((source) => source.source_id === id))
+  .filter(Boolean));
+const selectedOnlineSource = computed(() => selectedOnlineSources.value[0] || null);
+const hasInput = computed(() => Boolean(props.analysisTarget) || (useOnlineSource.value && selectedOnlineSources.value.length > 0));
+const canCreate = computed(() => hasInput.value && !creatingRun.value
   && (!lineId.value || (!loadingLines.value && !lineLoadError.value && !!selectedLine.value && selectedLine.value.member_role !== 'read')));
 const effectiveReferences = computed(() => knowledgeMode.value === 'on_demand' ? references.value : []);
 const formShared = computed(() => effectiveReferences.value.length > 0 || datasets.value.length > 0);
+
+function isLineDefaultSource(source) {
+  return Boolean(lineId.value && source?.auto_default === true && source.default_line_id === lineId.value);
+}
+
+function applyDefaultOnlineSelection({ forceOn = null } = {}) {
+  const boundIds = lineDefaultSources.value.map((source) => source.source_id);
+  if (boundIds.length > 0) {
+    onlineSourceIds.value = boundIds;
+    if (forceOn === true) useOnlineSource.value = true;
+    else if (forceOn === false) useOnlineSource.value = false;
+    else useOnlineSource.value = !props.analysisTarget;
+    return;
+  }
+  const validIds = new Set(onlineSources.value.map((source) => source.source_id));
+  const kept = onlineSourceIds.value.filter((id) => validIds.has(id));
+  onlineSourceIds.value = kept.length ? kept : (onlineSources.value[0] ? [onlineSources.value[0].source_id] : []);
+  if (forceOn !== true) useOnlineSource.value = false;
+}
+
+function onOnlineToggle() {
+  onlineSelectionTouched.value = true;
+}
+
+function onOnlineToolChange() {
+  onlineSelectionTouched.value = true;
+}
+
+function restoreLineDefaults() {
+  onlineSelectionTouched.value = false;
+  onlineHours.value = '';
+  applyDefaultOnlineSelection({ forceOn: lineDefaultSources.value.length > 0 ? true : null });
+}
 
 watch(lineId, () => {
   knowledgeMode.value = 'disabled';
@@ -459,7 +599,31 @@ watch(lineId, () => {
   references.value = [];
   datasets.value = [];
   createError.value = '';
+  onlineSelectionTouched.value = false;
+  onlineHours.value = '';
+  // Re-apply the newly selected line's bound default API tools.
+  applyDefaultOnlineSelection();
 });
+
+async function loadDataSources() {
+  if (loadingSources.value) return;
+  loadingSources.value = true;
+  sourcesLoadError.value = false;
+  try {
+    const result = await api.listDataSources();
+    dataSources.value = result?.sources ?? [];
+    if (onlineSelectionTouched.value) {
+      const validIds = new Set(onlineSources.value.map((source) => source.source_id));
+      onlineSourceIds.value = onlineSourceIds.value.filter((id) => validIds.has(id));
+    } else {
+      applyDefaultOnlineSelection();
+    }
+  } catch {
+    sourcesLoadError.value = true;
+  } finally {
+    loadingSources.value = false;
+  }
+}
 
 async function loadProductionLines() {
   if (loadingLines.value) return;
@@ -479,6 +643,7 @@ async function loadProductionLines() {
 // The ids mirror ANALYSIS_INTENTS in the backend (claude-client.mjs); a
 // non-default intent re-points the run at the matching skill protocol.
 const INTENTS = [
+  { id: 'auto', icon: '✦' },
   { id: 'deep-diagnosis', icon: '◎' },
   { id: 'stability-report', icon: '∿' },
   { id: 'quick-screen', icon: '⌖' },
@@ -488,10 +653,11 @@ const INTENTS = [
   { id: 'improvement-advisory', icon: '✚' },
 ];
 // Intents whose runs consume an ontology directive — mirrors ONTOLOGY_INTENTS
-// in the backend guard (ontology-intent-guard.mjs).
+// in the backend guard (ontology-intent-guard.mjs). `auto` lets the router
+// skill choose the specialist intent (and that skill prepares its ontology).
 const ONTOLOGY_INTENTS = ['deep-diagnosis', 'doe-analysis', 'stability-report', 'quick-screen',
   'improvement-advisory'];
-const analysisIntent = ref('deep-diagnosis');
+const analysisIntent = ref('auto');
 const elapsed = ref('0:00');
 const currentPhase = ref('');
 const progressPct = ref(0);
@@ -544,6 +710,8 @@ const currentQuestion = computed(() => {
   if (!question) return null;
   return dismissedQuestionId.value === question.questionId ? null : question;
 });
+const pendingHil = computed(() => snapshot.value?.pendingHil || null);
+const hilSubmitting = ref(false);
 const hitlRequest = computed(() => snapshot.value?.hitlRequest || null);
 const hitlPending = computed(() => !!hitlRequest.value);
 const hitlId = computed(() => hitlRequest.value?.hitlId || null);
@@ -738,11 +906,23 @@ async function start() {
   if (maxTurns.value > 0) payload.maxTurns = maxTurns.value;
   if (modelSel.value) payload.model = modelSel.value;
   if (permSel.value) payload.permissionMode = permSel.value;
-  if (target.mode === 'multi') {
+  if (useOnlineSource.value && selectedOnlineSources.value.length > 0) {
+    // The backend pulls the named source(s) first; no data path is sent.
+    if (selectedOnlineSources.value.length > 1) {
+      payload.sourceIds = selectedOnlineSources.value.map((source) => source.source_id);
+      // Multiple sources on a stability report must be time-axis merged, not
+      // silently reduced to one primary table.
+      if (analysisIntent.value === 'stability-report') payload.preprocessingMode = 'integrate_merge';
+    } else {
+      payload.sourceId = selectedOnlineSources.value[0].source_id;
+    }
+    const hours = Number(onlineHours.value);
+    if (onlineHours.value !== '' && Number.isFinite(hours) && hours > 0) payload.sourceRange = { hours };
+  } else if (target?.mode === 'multi') {
     payload.dataPaths = target.files.map(f => (typeof f === 'string' ? f : f.path));
-  } else if (target.mode === 'folder') {
+  } else if (target?.mode === 'folder') {
     payload.folderPath = target.path;
-  } else {
+  } else if (target) {
     payload.dataPath = target.file.path;
   }
 
@@ -804,7 +984,12 @@ function runErrorText(err) {
     LINE_FORBIDDEN: 'lines.actionUnavailable',
     LINE_INPUT_UNAVAILABLE: 'lines.inputUnavailable',
   };
-  return t(messages[err.code] || 'lines.runActionError');
+  // A refused online pull carries its own safe message and correction hint.
+  if (typeof err?.code === 'string' && err.code.startsWith('LINEAPI_') && err.message) {
+    return err.hint ? `${err.message} — ${err.hint}` : err.message;
+  }
+  const base = t(messages[err.code] || 'lines.runActionError');
+  return err?.hint ? `${base} — ${err.hint}` : base;
 }
 
 async function executePending() {
@@ -875,6 +1060,28 @@ async function onAnswer({ questionId, toolUseId, answers }) {
 
 function onSkipQuestion() {
   dismissedQuestionId.value = currentQuestion.value?.questionId || null;
+}
+
+async function submitHilResponse(response) {
+  const hil = pendingHil.value;
+  if (!runId.value || !hil) return;
+  hilSubmitting.value = true;
+  runActionError.value = '';
+  try {
+    await api.submitRunHil(runId.value, hil.hilId, response);
+  } catch (err) {
+    runActionError.value = t('hil.submitFailed', { error: err?.message || String(err) });
+  } finally {
+    hilSubmitting.value = false;
+  }
+}
+
+function onHilSubmit(response) {
+  return submitHilResponse(response);
+}
+
+function onHilCancel() {
+  return submitHilResponse({ cancelled: true });
 }
 
 async function onSendMessage(message) {
@@ -950,7 +1157,8 @@ watch(() => props.analysisTarget, (target) => {
   progressPct.value = 0;
   createError.value = '';
   clearActiveRun();
-  if (target) loadProductionLines();
+  // The line picker serves the online-source path too, so it loads without a data target.
+  loadProductionLines();
   if (target?.mode === 'file' && !sceneName.value) {
     sceneName.value = target.file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9]/g, '_');
   } else if (target?.mode === 'folder' && !sceneName.value) {
@@ -1030,6 +1238,7 @@ onMounted(() => {
   // Only refresh catalog data when entering this page
   refreshCatalog();
   refreshOntologyScenes();
+  loadDataSources();
 });
 
 async function refreshOntologyScenes() {
@@ -1049,9 +1258,14 @@ onUnmounted(() => {
 .line-scope :is(h3, p) { margin: 0; }
 .line-scope p { color: var(--text2); font-size: .85rem; }
 .scope-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .45rem; }
+.scope-head-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
 .scope-field { display: grid; gap: .3rem; font-size: .85rem; }
 .scope-field select { width: 100%; min-width: 0; }
-.scope-check { display: flex; align-items: baseline; gap: .4rem; font-size: .85rem; }
+.scope-check { display: flex; align-items: center; gap: .4rem; font-size: .85rem; }
+.online-source-list { display: grid; gap: .3rem; padding: .45rem .55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface2); }
+.online-source-item { cursor: pointer; flex-wrap: wrap; align-items: center; }
+.online-source-bound { font-size: .68rem; padding: .05rem .35rem; border-radius: 999px; border: 1px solid var(--accent); color: var(--accent); white-space: nowrap; }
+.line-scope .hint.warn { color: var(--accent); }
 .line-scope .scope-warning { color: var(--accent); }
 .run-knowledge-region { flex-shrink: 0; min-height: 0; max-height: 48%; overflow: auto; }
 .run-knowledge-pending { flex: 1; max-height: none; }

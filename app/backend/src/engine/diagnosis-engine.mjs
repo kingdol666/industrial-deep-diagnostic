@@ -32,6 +32,42 @@ function stallWarnMinutes() {
   return Number.isFinite(configured) && configured >= 0 ? configured : DEFAULT_STALL_WARN_MINUTES;
 }
 
+/** engine.stall_abort_minutes — abort after this much progress-silence; 0 disables. */
+function stallAbortMinutes(warnMinutes) {
+  const configured = Number(engineConfig?.stall_abort_minutes);
+  if (Number.isFinite(configured) && configured >= 0) return configured;
+  const w = Number(warnMinutes);
+  return Number.isFinite(w) && w > 0 ? Math.max(w * 3, 30) : 0;
+}
+
+// The service layer owns the real stop path (DB status, queue drain, schedule
+// reconciliation). The engine only decides WHEN; the handler does the abort.
+let stallAbortHandler = null;
+export function setStallAbortHandler(handler) {
+  stallAbortHandler = typeof handler === 'function' ? handler : null;
+}
+
+/**
+ * A `wait` poll is the parent agent asking about a subagent — it is not engine
+ * progress, so it must not move the progress anchor. Without this a stalled
+ * subagent (the parent polling `wait` every few minutes, each poll a fresh
+ * event) kept the whole run un-stalled until the global max-time cap.
+ */
+function isWaitPollEvent(event, run) {
+  const type = event?.type;
+  const data = event?.data || {};
+  if (type === 'tool_use') {
+    const tool = data.tool || data.name;
+    if (tool === 'wait' && data.id) run.waitCallIds?.add(data.id);
+    return tool === 'wait';
+  }
+  if (type === 'tool_result' && data.toolUseId && run.waitCallIds?.has(data.toolUseId)) {
+    run.waitCallIds.delete(data.toolUseId);
+    return true;
+  }
+  return false;
+}
+
 /**
  * Pure stall decision for one run — extracted so the semantics are
  * unit-testable without timers or the event bus.
@@ -76,19 +112,55 @@ export function classifyStall({
  */
 export function sweepStalledRuns(now = Date.now()) {
   const thresholdMinutes = stallWarnMinutes();
+  const abortThreshold = stallAbortMinutes(thresholdMinutes);
   for (const [runId, run] of runs) {
+    // The stall anchor is the last PROGRESS event (wait polls excluded).
+    const progressTs = Number.isFinite(run.lastProgressTs) ? run.lastProgressTs : run.lastEventTs;
     const verdict = classifyStall({
       status: run.status,
-      lastEventTs: run.lastEventTs,
+      lastEventTs: progressTs,
       now,
       thresholdMinutes,
       lastWarnedFor: run.lastWarnedFor,
     });
+    const progressIdleMs = Number.isFinite(progressTs) ? Math.max(0, now - progressTs) : null;
+
+    // Escalation: a run that makes no progress past the abort threshold is
+    // stopped honestly instead of burning the whole max-time budget on a
+    // stalled subagent. Warn-once/silence rules above are unchanged.
+    if (run.status === 'running' && abortThreshold > 0 && progressIdleMs !== null
+        && progressIdleMs >= abortThreshold * 60_000 && !run.stallAbortFired) {
+      run.stallAbortFired = true;
+      const idleMinutes = Math.round(progressIdleMs / 60_000);
+      run.lastWarnedFor = progressTs;
+      logger.warn(
+        `Run aborted as stalled — no progress for ${idleMinutes} min (abort threshold ${abortThreshold} min)`,
+        { context: 'Engine', runId, idleMinutes },
+      );
+      emit(runId, {
+        type: 'run_stalled_abort',
+        data: {
+          runId,
+          status: run.status,
+          idleMinutes,
+          abortThresholdMinutes: abortThreshold,
+          message: `运行已 ${idleMinutes} 分钟没有任何进展（中止阈值 ${abortThreshold} 分钟），已按停滞中止。`,
+        },
+      }, { activity: false });
+      try {
+        if (stallAbortHandler) stallAbortHandler(runId, { idleMinutes, abortThresholdMinutes: abortThreshold });
+        else run.child?.kill?.();
+      } catch (err) {
+        logger.error(`Stall abort handler failed for ${runId}: ${err.message}`, { context: 'Engine', runId });
+      }
+      continue;
+    }
+
     if (!verdict.stalled) continue;
 
     const idleMinutes = Math.round((verdict.idleMs || 0) / 60_000);
     logger.warn(
-      `Run appears stalled — status=running, no event for ${idleMinutes} min (threshold ${thresholdMinutes} min)`,
+      `Run appears stalled — status=running, no progress for ${idleMinutes} min (threshold ${thresholdMinutes} min)`,
       { context: 'Engine', runId, idleMinutes },
     );
 
@@ -103,10 +175,10 @@ export function sweepStalledRuns(now = Date.now()) {
         status: run.status,
         idleMinutes,
         thresholdMinutes,
-        message: `运行已 ${idleMinutes} 分钟没有新事件（阈值 ${thresholdMinutes} 分钟），可能卡在引擎子进程或会话等待中。`,
+        message: `运行已 ${idleMinutes} 分钟没有新进展（阈值 ${thresholdMinutes} 分钟），可能卡在引擎子进程或会话等待中。`,
       },
     }, { activity: false });
-    run.lastWarnedFor = run.lastEventTs;
+    run.lastWarnedFor = verdict.mark;
   }
 }
 
@@ -152,10 +224,15 @@ export function createRun(runId) {
     status: 'pending',
     meta: {},
     nextSeq,
-    // Stall watchdog state: the idle clock starts at creation and every emit()
-    // below moves it forward; `lastWarnedFor` disarms an already-warned window.
+    // Stall watchdog state: `lastEventTs` moves on every real event; the stall
+    // anchor is `lastProgressTs`, which `wait` polls do not advance. Both start
+    // at creation; `lastWarnedFor` disarms an already-warned window and
+    // `stallAbortFired` makes the abort escalation one-shot per idle window.
     lastEventTs: Date.now(),
+    lastProgressTs: Date.now(),
+    waitCallIds: new Set(),
     lastWarnedFor: null,
+    stallAbortFired: false,
   });
 }
 
@@ -169,7 +246,10 @@ export function resetRun(runId) {
     existing.nextSeq = existing.nextSeq ?? existing.events.length;
     // A reopened run starts a fresh idle window.
     existing.lastEventTs = Date.now();
+    existing.lastProgressTs = existing.lastEventTs;
+    existing.waitCallIds?.clear();
     existing.lastWarnedFor = null;
+    existing.stallAbortFired = false;
   } else {
     createRun(runId);
   }
@@ -201,7 +281,10 @@ export function updateStatus(runId, status) {
   // starts its idle clock now (a long pending/queued wait is not a stall) and
   // a run leaving `running` clears the window, so a later resume warns afresh.
   run.lastEventTs = Date.now();
+  run.lastProgressTs = run.lastEventTs;
+  run.waitCallIds?.clear();
   run.lastWarnedFor = null;
+  run.stallAbortFired = false;
 }
 
 export function getStatus(runId) {
@@ -224,8 +307,17 @@ export function emit(runId, event, { activity = true } = {}) {
   // Stall watchdog choke point: a real event (from any engine or the service
   // layer) moves the idle clock forward. A warned window is left disarmed
   // until this happens (a production anchor is ≥ threshold old, so a later
-  // real event always carries a strictly larger timestamp).
-  if (activity) run.lastEventTs = enriched._ts;
+  // real event always carries a strictly larger timestamp). `wait` polls and
+  // their results are NOT progress: the parent asking about a silent subagent
+  // must not keep the run alive.
+  if (activity) {
+    run.lastEventTs = enriched._ts;
+    if (!isWaitPollEvent(event, run)) {
+      run.lastProgressTs = enriched._ts;
+      // Real progress after a (possibly failed) abort attempt re-arms the one-shot.
+      run.stallAbortFired = false;
+    }
+  }
 
   run.events.push(enriched);
   if (run.events.length > MAX_EVENT_BUFFER) {

@@ -41,6 +41,12 @@ These principles transfer across ALL process types:
 **Signals**: thickness, optical properties, temperature profile, speed, tension, defects
 **Common issues**: thickness variation, haze, optical defects, wrinkles, scratches, gel spots, bubbles
 
+**Process order (two-stage biaxial film line, BOPET/BOPP — use this fixed physical sequence):**
+Raw-material drying → main + co-extrusion melt extrusion → melt filtration → T-die & casting / chill roll → **MDO (machine-direction stretching: preheat → MD stretch → anneal/cool)** → **TDO (transverse-direction stretching / stenter: preheat → TD stretch → heat-setting → cooling)** → optional in-line surface coating **only after TDO**, if the line is configured for it → haul-off / thickness gauge → winding → slitting.
+- **After MDO the next stage is TDO, not coating.** Coating between MDO and TDO is not the standard two-stage biaxial line order.
+- Do not assign channel semantics from tag prefixes alone: validate against the site tag mapping / parameter mapping (e.g., `W1C*` on one line may be MDO roller speeds/torques and extruder screw speeds, not a coating actuator; `MD_TH*` is MDO roll temperature, while TDO zone temperatures would be a separate `TD*`/TDO tag family).
+- If the export contains no TDO zone-temperature / rail-width / clip-chain-speed / heat-setting channels, model TDO as an unobserved downstream stage and declare it as a boundary/confounder — never replace it with a fabricated coating stage.
+
 **Quantitative Physics:**
 
 | Relationship | Formula/Rule of Thumb | Source |
