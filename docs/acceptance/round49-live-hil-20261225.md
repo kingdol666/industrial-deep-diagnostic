@@ -5,7 +5,7 @@
   1. 原生 HIL（Human-in-the-Loop）真正可用：OMP 原生 HIL（`extension_ui_request` / `ask` 工具）与其他 Harness 原生 HIL 消息块即时消费，前端提供对应交互选项并实时作业；覆盖对话集成、诊断任务集成与外部 API 集成；
   2. 再次启动真实项目做实机演示与端到端测试：多 API 在线接入、定时作业、Skill 集成（Auto）、产线隔离、会话诊断与继续对话、前端渲染与双语；
   3. 测试→修复→复测，全部无误后提交推送。
-- 结论：**全部功能实机通过**。原生 HIL 在真实 OMP 诊断运行、OMP 独立对话、诊断会话续聊三条链路均完成实时 UI 问答并原生续跑（同一进程，无重启）；真实 OMP Auto 多源在线任务 42.1 / D 级完成；真实 OMP 定时在线快筛任务完成（370 告警）；产线隔离 / i18n / 12 页签渲染 / 回归测试全绿。共 **95/95 实机检查项通过**；合并 `origin/main`（4 commits）并修复跨卷上传后，后端全套串行 **807/807**、Auto router **61/61**、sentinel **200/200**、RAG 引擎合并用例 **8/8**，前端构建、i18n 审计、skill 镜像与文档门禁全通过。
+- 结论：**全部功能实机通过**。原生 HIL 在真实 OMP 诊断运行、OMP 独立对话、诊断会话续聊三条链路均完成实时 UI 问答并原生续跑（同一进程，无重启）；真实 OMP Auto 多源在线任务 42.1 / D 级完成；真实 OMP 定时在线快筛任务完成（370 告警）；产线隔离 / i18n / 12 页签渲染 / 回归测试全绿。共 **95/95 实机检查项通过**；合并 `origin/main`（4 commits）并完成生产化复核（重启恢复 / 干净启动 / 跨卷上传）后，后端全套串行 **809/809**、Auto router **61/61**、sentinel **200/200**、RAG 引擎合并用例 **8/8**，前端构建、i18n 审计、skill 镜像与文档门禁全通过。
 - 实机证据目录：`.runtime/acceptance/round49-live-hil-20261225/`
 
 ---
@@ -162,7 +162,7 @@
 
 | 门禁 | 结果 |
 |---|---|
-| 后端全套（串行 `--test-concurrency=1`，`IDD_TEST_PORT=3971`，合并 `origin/main` 后含远端新增用例） | **807/807 pass** |
+| 后端全套（串行 `--test-concurrency=1`，`IDD_TEST_PORT=3971`，合并 `origin/main` 并含生产化复核新增用例） | **809/809 pass** |
 | 新增 HIL 测试（protocol 6 / omp-query 4 / e2e 3 / engines 4 / frontend-contract 3） | **20/20 pass** |
 | `industrial-sentinel` tests（含远端合并用例） | **200/200 pass** |
 | RAG 引擎合并用例（`test_injection_metadata` + `test_storage_stats`） | **8/8 pass** |
@@ -196,6 +196,7 @@
 | `screens/r49-01..20-*.png`、`r49-walk-en-*.png` | 实机 HIL 表单（中/英）、填写、续聊 HIL、定时/结果/历史/Chat 持久化等截图 |
 | `logs/backend-full-serial.log` | 合并前后端全套串行 759/759（另 24/24、6/6 端口隔离） |
 | `logs/backend-full-serial-postrebase.log` | 合并 `origin/main` 并修复跨卷上传后后端全套串行 807/807 |
+| `logs/backend-full-serial-prodcheck.log` | 生产化复核修复后后端全套串行 **809/809** |
 | `logs/frontend-build.log` | 前端构建日志 |
 | `scripts/r49_*.{mjs,py}` | 可复跑实机验收脚本 |
 
@@ -206,7 +207,27 @@
 
 ---
 
-## 7. 边界
+## 7. 生产化复核与修复（第二轮，2026-12-25）
+
+针对“生产服务器直接安装即可正常作业”的要求，再次审查启动、崩溃恢复与异常路径，并修复以下问题：
+
+| 问题 | 修复 | 验证 |
+|---|---|---|
+| `default.yaml` 注释中的示例 `${VAR}` 被配置加载器当成真实环境变量展开，每次启动都会打印缺变量警告 | `config/loader.mjs` 按 YAML 行拆分值/注释（尊重引号），注释中的 `${VAR}` 不再展开也不产生告警 | 新增 `config-loader.test.mjs`；全新目录启动 `err.log` 为空 |
+| RAG 知识库为空时后端预热调用 `/retrieve` 会冷加载 embedding 模型并超时，每次启动最多打 3 条 warn | `rag-supervisor.mjs` 预热前先看 `/health` 的 `kb_ready/total_chunks`，空库时记录一条 info 并跳过真实检索 | 实机重启后日志为 info `skipping warmup retrieve`，无超时 warn |
+| 后端在 HIL 等待期间崩溃/重启后：诊断 run 的持久化 `hil_request` 无法作答（404）；聊天行的 `active` 与 `hil_request` 残留会让前端复活一个永远答不了的提示 | `submitRunHil` 对无 live handler 的持久化 HIL 提供恢复路径（有 session 时按结构化答案续跑并标记 `recovered:true`，取消则关闭并停止 awaiting_input run）；`chat.service.mjs` 新增启动对账：重置 `active` 聊天行并把孤儿 `hil_request` 关闭为 `server_restart` | 新增 `hil-recovery.test.mjs`（真实后端 kill→重启→诊断恢复续跑 + 聊天孤儿清理） |
+| 过期 `hilId` 提交可能误答当前更新的 HIL 提示 | `resolveScopedHil` 仅在未提供 `hilId` 时回退取最新待答；显式 `hilId` 必须精确匹配 | `hil-protocol.test.mjs` 增加 stale-id 断言 |
+| 用户手动对 watch/定时 run 点“继续对话”时，`sessionChat` 被误判为无人值守导致原生 HIL 被自动取消 | `makeRunHil` 仅对非 `sessionChat` 的 run 应用无人值守自动取消 | 代码路径审查 + 全套回归 |
+| 有持久化待答 HIL 时直接发新聊天消息会绕过提示 | `sendChatMessage` 同时检查 live 与持久化 pending HIL，返回 `RUN_AWAITING_INPUT` | `hil-e2e` / `hil-recovery` 覆盖 |
+| 前端提交 HIL 遇到 404 `HIL_NOT_FOUND`（超时/另一标签已答）后提示残留 | 诊断页/聊天页清理本地 `pendingHil` 并记录错误；store 新增 `clearPendingHil` | `hil-frontend-contract.test.mjs` 标记校验 + 前端构建 |
+| OMP `--mode=rpc-ui` 的 MCP 工具异步就绪在慢机器上可能超过原 ~4s 预算 | 启动 `get_state` 轮询预算 8→24 次（约 4s→12s），成功即放行，超时仍按真实错误码失败 | `hil-omp-query` / `omp-binary-chain` / `tool-runtime` 全过 |
+| 启动日志 `Data dir` 硬编码显示 `PROJECT_ROOT/data`，绝对 `DATA_DIR` 部署时误导排障 | 改为输出实际解析后的 `READINESS_DATA_DIR` | 生产式启动日志核对 |
+
+**生产式全新启动验证**：临时目录作为绝对 `DATA_DIR` + 全新 DB，`NODE_ENV=production`、`AUTH_ENABLED=1`、`RAG_AUTOSTART=0`，`/api/health` 200、`/`（构建后的前端 dist）200、`err.log` 为空、`out.log` 无 warn/error。
+
+---
+
+## 8. 边界
 
 1. **Claude 真实 HIL 实机未执行**：Claude `AskUserQuestion` / 权限审批的 `canUseTool` 契约已按官方能力实现并有单元测试（含 `updatedInput.answers` 映射），但本轮实机时 Anthropic 端点持续返回 HTTP 502，未做真实 Claude LLM 的 HIL 实机；OMP 原生 HIL 为真实 LLM 实机验证。
 2. **其他 Harness**：ACP/Codex 权限 HIL 用真实子进程 fake fixture 覆盖允许/拒绝/取消；OpenCode question/permission 路由与 API 映射已实现并单测，但未跑真实 OpenCode 模型 HIL。一次性引擎（gemini/copilot 等）无原生交互通道，不提供 HIL。

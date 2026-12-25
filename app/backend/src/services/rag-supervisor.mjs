@@ -44,6 +44,7 @@ const state = {
   startedAt: null,
   lastError: null,
   warmed: null,       // null=unknown, true/false after the warmup retrieve
+  warmupEmptyLogged: false,
   child: null,
   stderrTail: '',
 };
@@ -109,6 +110,25 @@ function snapshot() {
 /** Best-effort deep check: one real /retrieve so "usable" means the retrieval
  * path (ChromaDB + embedding model) actually answers, not just /health. */
 async function warmupVerify() {
+  // An empty knowledge base has nothing to retrieve; /retrieve would cold-load
+  // the embedding model and can hang until timeout. Skip it instead of logging
+  // a misleading failure on every boot/first health poll.
+  try {
+    const healthRes = await fetch(`http://${ragSettings().host}:${ragSettings().port}/health`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (healthRes.ok) {
+      const health = await healthRes.json().catch(() => null);
+      if (health && (health.kb_ready === false || Number(health.total_chunks || 0) === 0)) {
+        state.warmed = false;
+        if (!state.warmupEmptyLogged) {
+          state.warmupEmptyLogged = true;
+          logger.info('RAG knowledge base is empty — skipping warmup retrieve until knowledge is indexed', { context: 'RagSupervisor' });
+        }
+        return;
+      }
+    }
+  } catch { /* health probe failed — fall through to the real retrieve */ }
   try {
     const res = await fetch(`http://${ragSettings().host}:${ragSettings().port}/retrieve`, {
       method: 'POST',

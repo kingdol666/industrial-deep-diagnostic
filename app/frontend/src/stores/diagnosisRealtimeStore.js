@@ -588,6 +588,13 @@ export function clearActiveRun() {
   state.activeRunId = null;
 }
 
+// Clear a prompt the server no longer holds (e.g. it was answered/timed out in
+// another tab and the submit answered 404 HIL_NOT_FOUND).
+export function clearPendingHil(runId) {
+  const snapshot = runId ? state.runSnapshots[runId] : null;
+  if (snapshot) snapshot.pendingHil = null;
+}
+
 export function useDiagnosisRealtimeStore() {
   const activeSnapshot = computed(() => (
     state.activeRunId ? state.runSnapshots[state.activeRunId] || null : null
@@ -616,6 +623,7 @@ export function useDiagnosisRealtimeStore() {
     hydrateRun,
     refreshCatalog,
     clearActiveRun,
+    clearPendingHil,
     setRunStatusLocally,
     ensureRunSnapshot,
   };

@@ -218,6 +218,16 @@ test('HIL manager opens, resolves, cancels by scope and matches native ids', asy
   assert.equal(settled.status, 'answered');
   assert.equal(getPendingHil('run', 'run1'), null);
 
+  const c = openHil({ scope: 'run', targetId: 'run1', harness: 'omp', kind: 'input', payload: { title: 'Next?' } });
+  assert.equal(
+    resolveScopedHil('run', 'run1', a.hilId, { value: 'stale' }),
+    null,
+    'a stale hilId must not settle a newer pending prompt',
+  );
+  assert.equal(getPendingHil('run', 'run1')?.hilId, c.hilId);
+  assert.equal(resolveScopedHil('run', 'run1', c.hilId, { value: 'fresh' }).status, 'answered');
+  assert.equal((await c.promise).response.value, 'fresh');
+
   const b = openHil({ scope: 'chat', targetId: 'chat1', harness: 'claude', kind: 'approval', payload: { title: 't' } });
   assert.equal(getPendingHil('chat', 'chat1').hilId, b.hilId);
   assert.equal(cancelScope('chat', 'chat1', 'stopped'), 1);

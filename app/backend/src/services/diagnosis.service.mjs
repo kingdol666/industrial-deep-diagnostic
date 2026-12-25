@@ -1207,7 +1207,11 @@ export async function sendChatMessage(runId, message, viewer = INTERNAL, { maxTu
     err.code = 'CHAT_TURN_BUSY';
     throw err;
   }
-  if (getPendingHil('run', runId)) {
+  const pendingHil = getPendingHil('run', runId) || (() => {
+    const { events } = getRunEventStreamTail(runId, SNAPSHOT_EVENTS_DEFAULT);
+    return derivePendingHilFromEvents(events);
+  })();
+  if (pendingHil) {
     const err = new Error(`Run ${runId} is waiting for a human answer — submit the HIL response first`);
     err.status = 409;
     err.code = 'RUN_AWAITING_INPUT';
@@ -1541,7 +1545,9 @@ function makeRunHil(runId, run, { sessionChat = false } = {}) {
       const createdAt = new Date().toISOString();
       // Unattended runs (watch / scheduled / dispatched) must never park on a
       // human prompt: surface the attempt and cancel the native request at once.
-      if (isUnattendedRun(runId, run)) {
+      // A session-chat turn is always explicitly human-initiated (Continue chat
+      // on a scheduled/watch run), so it stays interactive.
+      if (!sessionChat && isUnattendedRun(runId, run)) {
         const hilId = `hil_run_${runId}_unattended_${Date.now().toString(36)}`;
         emit(runId, { type: 'hil_request', data: { ...payload, hilId, kind, harness, status: 'pending', unattended: true, createdAt } });
         emit(runId, { type: 'system', subtype: 'hil_unattended', data: { message: 'Unattended run: native HIL prompt auto-cancelled.', kind, harness } });
@@ -1659,7 +1665,64 @@ export function submitRunHil(runId, submission = {}, viewer = INTERNAL) {
       })();
   const response = rawResponse && typeof rawResponse === 'object' ? rawResponse : {};
   const status = response.cancelled === true || body.cancelled === true ? 'cancelled' : 'answered';
-  return resolveScopedHil('run', runId, hilId, response, status);
+  const live = resolveScopedHil('run', runId, hilId, response, status);
+  if (live) return live;
+
+  // Restart recovery: the backend died while an engine prompt was pending, so
+  // the live HIL handler is gone even though the persisted hil_request remains.
+  // Close the prompt cleanly, and for an answer resume the run's session with
+  // the structured response as a follow-up (same semantics as legacy /answer).
+  const pending = getRunPendingHil(runId, viewer);
+  if (!pending) return null;
+  if (hilId && pending.hilId && String(hilId) !== String(pending.hilId)) return null;
+  if (!hasRun(runId)) createRun(runId);
+  const timestamp = new Date().toISOString();
+  if (status === 'cancelled') {
+    emit(runId, {
+      type: 'hil_result',
+      data: { hilId: pending.hilId, status: 'cancelled', response, timestamp, reason: 'server_restart' },
+    });
+    if (pending.kind === 'question') {
+      emit(runId, { type: 'question_result', data: { questionId: pending.hilId, answers: null, timestamp } });
+    }
+    if (run.status === 'awaiting_input') {
+      try { stopDiagnosis(runId, viewer); } catch (err) {
+        logger.warn(`Failed to stop awaiting_input run ${runId} after restart-HIL cancel: ${err.message}`, { context: 'Diagnosis', runId });
+      }
+    }
+    return { hilId: pending.hilId, status: 'cancelled', response };
+  }
+  if (!run.session_id) return null;
+  const answerText = formatHilAnswerText(pending.kind, pending, response);
+  if (!answerText) return null;
+  emit(runId, {
+    type: 'hil_result',
+    data: { hilId: pending.hilId, status: 'answered', response, timestamp, recovered: true },
+  });
+  if (pending.kind === 'question') {
+    emit(runId, {
+      type: 'question_result',
+      data: { questionId: pending.hilId, answers: response?.answers || null, timestamp },
+    });
+  }
+  emit(runId, {
+    type: 'user_message',
+    data: { role: 'user', content: answerText, source: 'question_answer', hilId: pending.hilId },
+  });
+  try {
+    stmts.insertLog.run({ runId, role: 'user', content: answerText, messageType: 'text', toolName: null });
+  } catch { /* audit log is best-effort */ }
+  const followUpMessage = [
+    '以下是对你上一轮原生 HIL 交互的正式回答，请基于这些答案继续当前诊断，不要再次重复提问，除非确有新的关键缺失信息：',
+    answerText,
+  ].join('\n\n');
+  try {
+    continueDiagnosis(runId, followUpMessage, { emitUserMessage: false, viewer });
+  } catch (err) {
+    logger.error(`Failed to resume run ${runId} after restart-HIL answer: ${err.message}`, { context: 'Diagnosis', runId });
+    return null;
+  }
+  return { hilId: pending.hilId, status: 'answered', response };
 }
 
 // Submit answer to AskUserQuestion (legacy endpoint) — resolves the live HIL
@@ -1680,6 +1743,7 @@ export function answerQuestion(runId, questionId, toolUseId, answers, viewer = I
         .map(([q, a]) => `- ${q}: ${Array.isArray(a) ? a.join(', ') : a}`)
         .join('\n');
       const hid = pendingQuestion.questionId || questionId || null;
+      if (!hasRun(runId)) createRun(runId);
       if (hid) {
         emit(runId, {
           type: 'hil_result',

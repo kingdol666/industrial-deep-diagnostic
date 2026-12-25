@@ -504,6 +504,7 @@ const {
   hydrateRun,
   refreshCatalog,
   clearActiveRun,
+  clearPendingHil,
   setRunStatusLocally,
 } = useDiagnosisRealtimeStore();
 
@@ -1070,6 +1071,7 @@ async function submitHilResponse(response) {
   try {
     await api.submitRunHil(runId.value, hil.hilId, response);
   } catch (err) {
+    if (err?.status === 404 || err?.code === 'HIL_NOT_FOUND') clearPendingHil(runId.value);
     runActionError.value = t('hil.submitFailed', { error: err?.message || String(err) });
   } finally {
     hilSubmitting.value = false;

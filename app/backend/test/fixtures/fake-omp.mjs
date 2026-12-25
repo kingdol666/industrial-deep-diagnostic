@@ -13,6 +13,8 @@ function trace(kind, payload = {}) {
   } catch { /* ignore */ }
 }
 
+trace('spawn', { args: argv });
+
 if (argv.includes('--version')) {
   process.stdout.write('omp/0.0-fake-hil\n');
   process.exit(0);
@@ -35,7 +37,7 @@ function handlePrompt(message) {
   promptCounter += 1;
   const id = `prompt_${promptCounter}`;
   const unattended = /无人值守纪律/.test(message || '');
-  trace('prompt', { id, unattended, length: String(message || '').length });
+  trace('prompt', { id, unattended, length: String(message || '').length, preview: String(message || '').slice(0, 160) });
   send({ type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: String(message || '').slice(0, 300) }] } });
   const toolCallId = `call_ask_${id}`;
   send({

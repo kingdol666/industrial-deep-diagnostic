@@ -18,15 +18,38 @@ const STRICT = process.env.CONFIG_STRICT === '1';
 // process, and CONFIG_STRICT=1 turns it into a hard failure naming the variable.
 const missingEnvVars = new Set();
 
-function interpolateEnvVars(raw) {
-  return raw.replace(/\$\{(\w+)\}/g, (_, name) => {
-    const value = process.env[name];
-    if (value === undefined || value === '') {
-      missingEnvVars.add(name);
-      return '';
+// Split a YAML line into (value part, comment part) while respecting quoted
+// scalars, so `${VAR}` inside documentation comments is never expanded.
+function splitYamlComment(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (quote === '"' && ch === '\\') { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
     }
-    return value;
-  });
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+      return [line.slice(0, i), line.slice(i)];
+    }
+  }
+  return [line, ''];
+}
+
+function interpolateEnvVars(raw) {
+  return String(raw).split(/\r?\n/).map((line) => {
+    const [code, comment] = splitYamlComment(line);
+    const expanded = code.replace(/\$\{(\w+)\}/g, (_, name) => {
+      const value = process.env[name];
+      if (value === undefined || value === '') {
+        missingEnvVars.add(name);
+        return '';
+      }
+      return value;
+    });
+    return expanded + comment;
+  }).join('\n');
 }
 
 // Load YAML file, return {} if missing or unparseable

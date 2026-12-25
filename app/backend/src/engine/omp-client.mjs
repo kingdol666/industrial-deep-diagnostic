@@ -328,7 +328,7 @@ export function createOmpQuery(proc, { runKey, maxTurns = 0, label = 'omp', time
   let startupAttempts = 0;
   let startupSawState = false;
   const STARTUP_POLL_MS = 500;
-  const MAX_STARTUP_POLLS = 8; // ~4s budget for async MCP loading in rpc-ui mode
+  const MAX_STARTUP_POLLS = 24; // ~12s budget for async MCP loading in rpc-ui mode
   let wakeStartup;
   const startup = new Promise((resolve) => { wakeStartup = resolve; });
   let sawAgentEnd = false;

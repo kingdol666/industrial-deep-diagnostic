@@ -120,10 +120,13 @@ export function cancelHil(hilId, reason = 'cancelled') {
   return resolveHil(hilId, { cancelled: true, reason }, 'cancelled');
 }
 
-/** Settle a specific hilId (or the latest pending one) only inside its scope. */
+/** Settle a specific hilId (or the latest pending one when hilId is omitted)
+ * only inside its scope. A stale hilId must never settle a newer prompt. */
 export function resolveScopedHil(scope, targetId, hilId, response, status = 'answered') {
-  let entry = hilId ? pending.get(hilId) : null;
-  if (!entry) {
+  let entry = null;
+  if (hilId) {
+    entry = pending.get(hilId) || null;
+  } else {
     const set = byScope.get(scopeKey(scope, targetId));
     if (set && set.size) entry = pending.get([...set][set.size - 1]);
   }

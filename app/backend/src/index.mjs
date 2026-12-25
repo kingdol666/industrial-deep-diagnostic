@@ -80,6 +80,21 @@ async function initialize() {
     }
   }
 
+  // Active chat engines do not survive a restart either: reset stale `active`
+  // rows and close orphaned persisted HIL prompts (server_restart).
+  try {
+    const { reconcileOrphanedChats } = await import('./services/chat.service.mjs');
+    const chatRecovery = reconcileOrphanedChats();
+    if (chatRecovery.stopped || chatRecovery.hilClosed) {
+      logger.info(
+        `Chat startup recovery: ${chatRecovery.stopped} active session(s) stopped, ${chatRecovery.hilClosed} orphaned HIL prompt(s) cancelled`,
+        { context: 'Init' },
+      );
+    }
+  } catch (err) {
+    logger.warn(`Chat startup recovery failed: ${err.message}`, { context: 'Init' });
+  }
+
   const reconcile = reconcileSessionIds();
   if (reconcile.recovered.length) {
     logger.info(
@@ -634,7 +649,7 @@ initialize().then(() => {
     logger.info(`HTTP + WebSocket server on http://localhost:${PORT}`, { context: 'Server' });
     logger.info(`WebSocket endpoint: ws://localhost:${PORT}/ws`, { context: 'Server' });
     logger.info(`Project root: ${PROJECT_ROOT}`, { context: 'Server' });
-    logger.info(`Data dir: ${join(PROJECT_ROOT, 'data')}`, { context: 'Server' });
+    logger.info(`Data dir: ${READINESS_DATA_DIR}`, { context: 'Server' });
 
     // RAG retrieval engine (fire-and-forget): adopt-or-spawn per config.rag.
     // Failures never block the API — the pipeline's own degradation still

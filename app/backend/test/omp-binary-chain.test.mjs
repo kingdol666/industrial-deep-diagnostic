@@ -179,7 +179,7 @@ function useKnowledgeFixture(t, badState) {
     rmSync(join(PROJECT_ROOT, 'workspace', '.omp-sessions', runId), { recursive: true, force: true });
   });
   return {
-    run: { runId, analysisTarget: { mode: 'resume' }, userQuestion: 'Synthetic QA', sceneName: 'test', timeoutMinutes: 0.15 },
+    run: { runId, analysisTarget: { mode: 'resume' }, userQuestion: 'Synthetic QA', sceneName: 'test', timeoutMinutes: 0.3 },
     records: () => readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse),
   };
 }
@@ -218,7 +218,7 @@ for (const [badState, reason] of [['model', 'omp_knowledge_model_mismatch'], ['e
   test(`OMP knowledge rejects mismatched ${badState} before sending the prompt`, async (t) => {
     const { run, records } = useKnowledgeFixture(t, badState);
     const built = startDiagnosis({ ...run, knowledgeTransport });
-    const result = findResult(await drain(built.query));
+    const result = findResult(await drain(built.query, { timeoutMs: 30000 }));
     assert.equal(result.subtype, 'error_during_execution');
     assert.equal(result.stop_reason, reason);
     const [spawn, state, ...rest] = records();

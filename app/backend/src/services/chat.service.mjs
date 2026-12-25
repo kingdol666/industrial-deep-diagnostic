@@ -266,15 +266,9 @@ export function answerChatHil(chatId, submission = {}, viewer = INTERNAL) {
   return resolveScopedHil('chat', chatId, hilId, response, status);
 }
 
-/** Pending HIL visible to a viewer: live manager first, then persisted events. */
-export function getChatPendingHil(chatId, viewer = INTERNAL) {
-  const stored = stmts.getChatSessionByChatId.get(chatId);
-  if (stored && !canViewChat(viewer, stored)) return null;
-  const live = getPendingHil('chat', chatId);
-  if (live) return live;
-  const messages = stmts.getChatMessagesByChatId.all(chatId) || [];
+function derivePendingChatHilFromRows(messages) {
   let pending = null;
-  for (const row of messages) {
+  for (const row of messages || []) {
     if (row.event_type === 'hil_request') {
       try { pending = JSON.parse(row.content || '{}'); } catch { pending = null; }
     } else if (row.event_type === 'hil_result') {
@@ -285,6 +279,57 @@ export function getChatPendingHil(chatId, viewer = INTERNAL) {
     }
   }
   return pending;
+}
+
+/** Pending HIL visible to a viewer: live manager first, then persisted events. */
+export function getChatPendingHil(chatId, viewer = INTERNAL) {
+  const stored = stmts.getChatSessionByChatId.get(chatId);
+  if (stored && !canViewChat(viewer, stored)) return null;
+  const live = getPendingHil('chat', chatId);
+  if (live) return live;
+  return derivePendingChatHilFromRows(stmts.getChatMessagesByChatId.all(chatId) || []);
+}
+
+/**
+ * Startup recovery: no chat engine survives a backend restart. Any chat row
+ * left `active` is reset to `stopped`, and any persisted hil_request without a
+ * matching hil_result is closed as cancelled so the UI does not resurrect a
+ * prompt that can never be answered.
+ */
+export function reconcileOrphanedChats() {
+  const out = { stopped: 0, hilClosed: 0 };
+  let rows = [];
+  try { rows = stmts.getAllChatSessions.all() || []; } catch { return out; }
+  for (const row of rows) {
+    const messages = stmts.getChatMessagesByChatId.all(row.chat_id) || [];
+    const pending = derivePendingChatHilFromRows(messages);
+    if (pending?.hilId) {
+      persistChatHil(row.chat_id, 'hil_result', {
+        hilId: pending.hilId,
+        status: 'cancelled',
+        response: { cancelled: true, reason: 'server_restart' },
+        kind: pending.kind || null,
+        timestamp: new Date().toISOString(),
+      });
+      out.hilClosed += 1;
+    }
+    if (row.status === 'active') {
+      try {
+        stmts.updateChatSession.run({
+          chatId: row.chat_id,
+          title: null,
+          sessionId: row.session_id || null,
+          originSessionId: row.origin_session_id || row.session_id || null,
+          permissionMode: null,
+          cwd: null,
+          harness: null,
+          status: 'stopped',
+        });
+        out.stopped += 1;
+      } catch { /* best effort */ }
+    }
+  }
+  return out;
 }
 
 /**

@@ -48,7 +48,7 @@ test('DiagnosisView and ChatView host the shared HIL prompt and answer through t
   for (const marker of [
     "import HilPrompt from './HilPrompt.vue'", '<HilPrompt', ':hil="pendingHil"', ':busy="hilSubmitting"',
     '@submit="onHilSubmit"', '@cancel="onHilCancel"', 'pendingHil = computed', 'api.submitRunHil',
-    "v-if=\"!pendingHil\"", 'hilSubmitting',
+    "v-if=\"!pendingHil\"", 'hilSubmitting', 'clearPendingHil', 'HIL_NOT_FOUND',
   ]) {
     assert.ok(view.includes(marker), `DiagnosisView wires ${marker}`);
   }
@@ -57,12 +57,12 @@ test('DiagnosisView and ChatView host the shared HIL prompt and answer through t
     "import HilPrompt from '../diagnosis/HilPrompt.vue'", '<HilPrompt', 'activePanel.pendingHil',
     'submitActiveHil', 'cancelActiveHil', 'api.submitChatHil', 'api.submitRunHil',
     'applyHilEvent', "event.type === 'hil_request'", "event.type === 'hil_result'",
-    'pendingHil: null', 'panel.pendingHil', 'payload.pendingHil',
+    'pendingHil: null', 'panel.pendingHil', 'payload.pendingHil', 'HIL_NOT_FOUND',
   ]) {
     assert.ok(chat.includes(marker), `ChatView wires ${marker}`);
   }
   const store = read('stores/diagnosisRealtimeStore.js');
-  for (const marker of ['pendingHil: null', "event.type === 'hil_request'", "event.type === 'hil_result'", 'payload.pendingHil']) {
+  for (const marker of ['pendingHil: null', "event.type === 'hil_request'", "event.type === 'hil_result'", 'payload.pendingHil', 'clearPendingHil']) {
     assert.ok(store.includes(marker), `realtime store wires ${marker}`);
   }
   const api = read('api/index.js');

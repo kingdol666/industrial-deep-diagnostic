@@ -1014,7 +1014,9 @@ async function submitActiveHil(response) {
     }
     if (panel.pendingHil?.hilId === hil.hilId) panel.pendingHil = null;
   } catch (err) {
-    console.error('HIL submit failed:', err);
+    if (err?.status === 404 || err?.code === 'HIL_NOT_FOUND') {
+      if (panel.pendingHil?.hilId === hil.hilId) panel.pendingHil = null;
+    }
     appendPanelEvent(panel, {
       type: 'system',
       subtype: 'hil_error',
