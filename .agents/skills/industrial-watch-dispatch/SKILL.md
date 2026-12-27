@@ -39,7 +39,7 @@ Everything substantive is executed by existing owners:
    it sits under `00_input/`). Only if data is missing, use `idd_linedata`:
    `list_sources` → `fetch_window` (lands the CSV in this run's
    `00_input/data/` and returns its `data_path`) → `stage_to_run` (makes it
-   `00_input/watch_window.csv`); at most 3 fetches. A failed call returns
+   `00_input/watch_window.csv`); at most 8 fetches. A failed call returns
    `{ ok:false, code, retryable, hint }` — follow the hint once; a
    non-retryable code ends the data attempt (report `needs_more_data`).
 3. **Analyse.** Follow the sentinel quick-screen scripts

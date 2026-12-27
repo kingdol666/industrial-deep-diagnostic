@@ -142,7 +142,7 @@ import { authorizeBoundInputs } from './line-input.service.mjs';
 import {
   normalizeKnowledgeBinding, requireLineAction,
 } from './production-line.service.mjs';
-import { classifyProviderError, tagProviderError } from './provider-error.service.mjs';
+import { classifyProviderError, tagProviderError, withProviderCause } from './provider-error.service.mjs';
 import {
   config, diagnosis as diagConfig, security as secConfig,
   pipeline as pipeConfig, engine as engConfig,
@@ -1980,6 +1980,15 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
     });
 
     const privateToolUses = new Set();
+    // Last provider failure reported by the engine during this run (quota /
+    // rate limit / auth / unavailable). OMP ends a provider-rejected turn
+    // cleanly (`agent_end` → result success), so the terminal verdict comes
+    // from the false-success guard below; without this the run would read
+    // "ended without required artifacts" and hide the real cause (live
+    // 2026-12-27: a 422 ExceededBudget run, zero turns, looked like an agent
+    // that forgot to write its report).
+    let providerFailure = null;
+    const terminalError = (base) => withProviderCause(providerFailure, base);
     const query = result.query;
     attemptQuery = query;
     setChild(runId, query);
@@ -2016,6 +2025,13 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
       if (parsed.type === 'system') {
         const subtype = parsed.subtype || 'system';
         emit(runId, { type: 'system', subtype, data: parsed });
+        if (subtype === 'notice' && parsed.data?.provider_error) {
+          providerFailure = {
+            code: parsed.data.provider_error,
+            label: parsed.data.provider_label || null,
+            message: String(parsed.data.message || '').slice(0, 300),
+          };
+        }
         if (parsed.subtype === 'init') {
           stmts.insertLog.run({
             runId, role: 'system',
@@ -2147,12 +2163,12 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
             // the pipeline stalled before writing report.md. Success without
             // a report (and without a prior report on this run) is a failure.
             if (missingRequired.length) {
-              const error = `Run ended without required artifacts (${missingRequired.join(', ')}) — marked failed to prevent false success`;
+              const error = terminalError(`Run ended without required artifacts (${missingRequired.join(', ')}) — marked failed to prevent false success`);
               updateStatus(runId, 'failed');
               stmts.failRun.run({ runId, error });
               syncRunManifestStatus(runId, 'failed', runDir);
-              emit(runId, { type: 'status', data: { status: 'failed', runId, error } });
-              emit(runId, { type: 'complete', data: { status: 'failed', runId, error } });
+              emit(runId, { type: 'status', data: { status: 'failed', runId, error, provider_error: providerFailure?.code || null } });
+              emit(runId, { type: 'complete', data: { status: 'failed', runId, error, provider_error: providerFailure?.code || null } });
               // False-success forks are terminal failures like any other: the
               // schedule row must reconcile (else last_status sticks at
               // started and auto-pause never accumulates) and the unattended
@@ -2171,17 +2187,17 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
                 logger.warn(`Dispatch failure bookkeeping failed for ${runId}: ${e.message}`, { context: 'Dispatch', runId });
               }
             } else if (!reportPath && !run.report_path) {
-              const error = 'Agent ended without producing report.md (pipeline incomplete at end_turn) — marked failed to prevent false success';
+              const error = terminalError('Agent ended without producing report.md (pipeline incomplete at end_turn) — marked failed to prevent false success');
               updateStatus(runId, 'failed');
               stmts.failRun.run({ runId, error });
               syncRunManifestStatus(runId, 'failed', runDir);
               emit(runId, {
                 type: 'status',
-                data: { status: 'failed', runId, error },
+                data: { status: 'failed', runId, error, provider_error: providerFailure?.code || null },
               });
               emit(runId, {
                 type: 'complete',
-                data: { status: 'failed', runId, error },
+                data: { status: 'failed', runId, error, provider_error: providerFailure?.code || null },
               });
               const { reconcileRunOutcome } = await import('./schedule.service.mjs');
               reconcileRunOutcome(runId, { status: 'failed', error });
@@ -2292,17 +2308,17 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
               // Do not overwrite it with `failed`.
               logger.info(`Run ${runId} ended after explicit stop — keeping stopped status`, { context: 'Diagnosis', runId });
             } else {
-              const error = `Query stopped: ${parsed.stop_reason || parsed.subtype}`;
+              const error = terminalError(`Query stopped: ${parsed.stop_reason || parsed.subtype}`);
               updateStatus(runId, 'failed');
               stmts.failRun.run({ runId, error });
               syncRunManifestStatus(runId, 'failed');
               emit(runId, {
                 type: 'status',
-                data: { status: 'failed', runId, error },
+                data: { status: 'failed', runId, error, provider_error: providerFailure?.code || null },
               });
               emit(runId, {
                 type: 'complete',
-                data: { status: 'failed', runId, error },
+                data: { status: 'failed', runId, error, provider_error: providerFailure?.code || null },
               });
               try {
                 const { reconcileRunOutcome } = await import('./schedule.service.mjs');

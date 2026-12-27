@@ -57,6 +57,9 @@ rag:
   port: 8764
   startup_timeout_ms: 45000   # /health wait budget before marking down
   python: ""                  # Optional explicit interpreter; default = rag-retrieval-engine/.venv python, else PATH
+  auto_index: true            # An EMPTY knowledge base (kb_ready=false / 0 chunks) is indexed once from
+                              # rag-retrieval-engine/config.yaml `index_sources` before the warmup retrieve;
+                              # false = leave an empty KB empty and log it instead
 
 # --- Developer tool modules (native tools for claude/omp) ---
 # Built-in modules (idd_ontology, idd_memory) always load. Point modules_dir at

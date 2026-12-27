@@ -881,6 +881,30 @@ export const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 20,
+    name: 'version-registry',
+    detect: (db) => tableExists(db, 'system_versions'),
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS system_versions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          version TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL,
+          created_by INTEGER,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+      `);
+      // First recorded release of the version business itself.
+      db.prepare(
+        "INSERT OR IGNORE INTO system_versions(version, title, description) VALUES ('4.3.0', ?, ?)",
+      ).run(
+        '连接测试台与版本登记',
+        '产线 API 连接测试台（自动预检、真实调用、取证信封、凭证全程脱敏）与"用于诊断/正式拉取"业务衔接；provider 配额失败保留根因；稳定性协议新增必做的历史对照步骤；本版本登记业务上线。',
+      );
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);

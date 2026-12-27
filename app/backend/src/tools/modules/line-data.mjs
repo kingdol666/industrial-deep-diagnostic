@@ -18,7 +18,7 @@ import { lineApiFail } from '../../services/line-api/errors.mjs';
 import { isInside } from '../../utils/pathGuard.mjs';
 import { PROJECT_ROOT } from '../../../../../config/loader.mjs';
 
-const MAX_FETCHES_PER_ATTEMPT = 3;
+const MAX_FETCHES_PER_ATTEMPT = 8;
 const WATCH_WINDOW = 'watch_window.csv';
 
 const failUnavailable = () => Object.assign(new Error('执行尝试已结束'), { code: 'LINE_DATA_UNAVAILABLE', status: 404 });
@@ -76,7 +76,7 @@ export function createLineDataModule({
     safeErrorCodes: /^(LINEAPI|DATA_SOURCE)_[A-Z0-9_]+$/,
     prompt: () => {
       const lines = [
-        'Data discipline: fetch_window lands the window inside this run (`00_input/data/`) and returns `data_path` — use that path as the analysis input. Call `list_sources` for parameters; pass at most 3 fetches per attempt; give `range` only when the question names a window. Never invent a URL or a source id.',
+        'Data discipline: call `list_sources` first to read each source\'s typed params, returns and time_range. `fetch_window` lands the dataset inside this run (`00_input/data/`) and returns `data_path` + `column_names` + a short `preview` (first rows) — use that path as the analysis input; never invent a URL or a source id. Give `range: {start,end}` when the question names a window (time-series source = primary analysis data; catalog/table sources such as node mapping, product schedule or test performance = supplementary context for the requested window). For node mapping tables, join process columns on `virtual_id` and use `physical_meaning` / `unit` / `meaning_confidence` instead of guessing column meaning. Pass at most 8 fetches per attempt.',
       ];
       // The index is a convenience: a registry problem must never block a spawn.
       let list = null;

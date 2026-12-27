@@ -5,9 +5,12 @@
 //   POST   /:lineId/api-tools                 manage   create (201) — session only
 //   GET    /:lineId/api-tools/cache           read     data-cache usage + policy
 //   POST   /:lineId/api-tools/cache/sweep     manage   sweep now (dry_run / before_days)
+//   POST   /:lineId/api-tools/preflight       manage   resolve a DRAFT: request, params, policy, cURL — no request sent — session only
+//   POST   /:lineId/api-tools/test            manage   real request for a DRAFT { spec, params, range }, lands nothing — session only
 //   GET    /:lineId/api-tools/:toolId         read     detail (contract; credentials as env: refs)
 //   PATCH  /:lineId/api-tools/:toolId         manage   edit / enable / disable — session only
 //   DELETE /:lineId/api-tools/:toolId         manage   delete — session only
+//   POST   /:lineId/api-tools/:toolId/preflight  manage   the same pre-flight for a saved tool — session only
 //   POST   /:lineId/api-tools/:toolId/test    manage   real request, lands nothing
 //   POST   /:lineId/api-tools/:toolId/pull    run      formal pull, lands the dataset
 //   GET    /:lineId/api-tools/:toolId/calls   read     recent calls
@@ -70,8 +73,22 @@ router.post('/:lineId/api-tools', wrap((req) => {
   requireSession(req);
   return service.createLineTool(req.user, lineOf(req), req.body || {});
 }, { status: 201 }));
+// Console test bench on the editor page: works on the definition being edited,
+// before it is saved. Literal paths, registered before the `/:toolId` family.
+router.post('/:lineId/api-tools/preflight', pullRateLimit, wrap((req) => {
+  requireSession(req);
+  return service.preflightLineToolDraft(req.user, lineOf(req), req.body || {});
+}));
+router.post('/:lineId/api-tools/test', pullRateLimit, wrap((req) => {
+  requireSession(req);
+  return service.testLineToolDraft(req.user, lineOf(req), req.body || {});
+}));
 
 router.get('/:lineId/api-tools/:toolId', wrap((req) => service.getLineTool(req.user, lineOf(req), req.params.toolId)));
+router.post('/:lineId/api-tools/:toolId/preflight', pullRateLimit, wrap((req) => {
+  requireSession(req);
+  return service.preflightLineTool(req.user, lineOf(req), req.params.toolId, req.body || {});
+}));
 router.patch('/:lineId/api-tools/:toolId', wrap((req) => {
   requireSession(req);
   return service.updateLineTool(req.user, lineOf(req), req.params.toolId, req.body || {});

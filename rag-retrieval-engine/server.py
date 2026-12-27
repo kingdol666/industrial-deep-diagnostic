@@ -461,6 +461,17 @@ async def build_index(req: IndexRequest, _api_key: str = Depends(_require_api_ke
         except Exception:
             r._collection = None
 
+    # Seed-capable on a FRESH knowledge base (2026-12-27): `retriever.collection`
+    # only *gets* an existing collection, so a first-ever /index without rebuild
+    # skipped every upsert (the `r.collection is not None` gate below) and still
+    # answered "completed" with 0 chunks. Same rule as /index/upload and
+    # /index/dir: make sure the collection exists, then upsert unconditionally.
+    if r._collection is None:
+        try:
+            r._collection = r.client.create_collection(r.collection_name)
+        except Exception:
+            r._collection = None
+
     # Iterate configured sources
     for src in kb_cfg.get("index_sources", []):
         config_path = Path(src["path"])
@@ -548,8 +559,15 @@ async def build_index(req: IndexRequest, _api_key: str = Depends(_require_api_ke
         except Exception as e:
             errors.append({"source": str(config_path), "error": str(e)})
 
+    # Honest status: sources visited but nothing indexed is NOT "completed"
+    # (the caller — backend rag-supervisor auto-index — decides on this value).
+    if total_chunks_created == 0 and not errors:
+        status = "empty"
+    else:
+        status = "completed" if not errors else "partial"
+
     return {
-        "status": "completed" if not errors else "partial",
+        "status": status,
         "indexed_sources": len(indexed),
         "total_chunks_created": total_chunks_created,
         "sources": indexed,

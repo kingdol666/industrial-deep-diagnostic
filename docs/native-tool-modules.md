@@ -48,8 +48,8 @@ app/backend/src/engine/memory-http.mjs             openToolHttp()（loopback MCP
 | 模块 | 条件 |
 |---|---|
 | `idd_ontology` | claude / omp 的每次 run，**包括 resume**；scene key 由 run 解析（`meta.ontology.scene_key` 或 `deriveSceneKey(run.scene_name)`），模型传入的 scene/run 参数会被 schema 丢弃 |
-| `idd_memory` | 仅当 `preflightKnowledgeRun` 返回 actor：产线绑定 + `knowledgePolicy.mode=on_demand` + `IDD_TRUSTED_KNOWLEDGE_RUNTIME=1`；每次 resume 都会重新执行该 preflight 授权（成员/归属/引用/受信运行时/runner 门禁）。读：`memory_search/get`；写提案：`memory_propose`（人工确认后才可检索） |
-| `idd_linedata` | 每次 claude / omp run 都会挂载；列表只显示本 run 产线（`run.line_id`）上已启用且调用者有访问权的数据源（无授权 actor 时列表为空）。`fetch_window` 受每次执行 3 次拉取预算约束 |
+| `idd_memory` | 仅当 `preflightKnowledgeRun` 返回 actor：产线绑定 + `knowledgePolicy.mode=on_demand` + `IDD_TRUSTED_KNOWLEDGE_RUNTIME=1`；每次 resume 都会重新执行该 preflight 授权（成员/归属/引用/受信运行时/runner 门禁）。读：`memory_search/get`；写提案：`memory_propose`（人工确认后才可检索）。目录提示同时给出按需读取纪律（何时搜、何时 `memory_get`、L5 先验核验义务）与 harness 对应的精确命令名（OMP 用 `mcp__idd_memory_memory_*`，claude 用裸名） |
+| `idd_linedata` | 每次 claude / omp run 都会挂载；列表只显示本 run 产线（`run.line_id`）上已启用且调用者有访问权的数据源（无授权 actor 时列表为空）。`fetch_window` 受每次执行 8 次拉取预算约束 |
 | 外部模块 | `config.tools.modules_dir` 下通过校验的 `*.mjs` |
 
 工具调用被 `knowledge_retrievals` 审计（记忆读取）；`sensitive: true` 的工具在事件流里输入与结果都会脱敏，只保留"调用发生"这一事实。
@@ -60,14 +60,14 @@ app/backend/src/engine/memory-http.mjs             openToolHttp()（loopback MCP
 
 | 工具 | 输入 | 结果 |
 |---|---|---|
-| `list_sources` | 无 | `{ ok:true, line_id, max_fetches:3, sources:[{ source_id, name, description, profile, returns, params(类型/位置/必填/默认/说明), time_range, default_intent, sample_interval_s }] }`（仅元数据，不含 URL 或凭证） |
-| `fetch_window` | `source_id`, `params?`, `range?: { hours } \| { start, end }` | 成功：取数信封（`ok:true`、`data_path`、`run_path`、`rows`、`time_range`、`sha256`、`warnings` …，试调用另有 `preview`）；失败：`{ ok:false, code, message, retryable, hint, details? }` 且 `isError:true` |
+| `list_sources` | 无 | `{ ok:true, line_id, max_fetches:8, sources:[{ source_id, name, description, profile, returns, params(类型/位置/必填/默认/说明), time_range, default_intent, sample_interval_s }] }`（仅元数据，不含 URL 或凭证） |
+| `fetch_window` | `source_id`, `params?`, `range?: { hours } \| { start, end }` | 成功：取数信封（`ok:true`、`data_path`、`run_path`、`rows`、`time_range`、`sha256`、`warnings` …，正式拉取与 `/test` 试调用都带 `preview`：前 5 行 × 前 20 列）；失败：`{ ok:false, code, message, retryable, hint, details? }` 且 `isError:true` |
 | `stage_to_run` | `data_path` | 把已落地窗口复制为 `00_input/watch_window.csv`（+ `00_input/report_context.json`）；只接受数据缓存或本 run `00_input` 内的路径；深诊断直接读 `data_path`，只有值守快筛需要固定名 |
 
 - **在 run 内取数直接落到该 run**：`<runDir>/00_input/data/<tool>-<start>_<end>.csv` + `.report_context.json` / `.manifest.json` 旁路文件，并在 `<runDir>/00_input/report_context.json` 写一份；信封里 `in_run:true`、`landing:'run'`、`run_path:'00_input/data/<file>.csv'`，模型把 `data_path` 交给分析协议即可。
 - **系统提示词索引**：`prompt(ctx)` 在工具目录里列出本线工具（`- \`id\` — 名称: 说明 [profile · default Xh · params: a, b*]`，`*` = 必填）；运行里没有授权 actor 或该线没有工具时如实说明"无可用数据源"，不阻塞 spawn。
 - **错误可自纠**：模块声明 `safeErrorCodes: /^(LINEAPI|DATA_SOURCE)_[A-Z0-9_]+$/`，引擎抛出的类型化错误原样过工具边界（`ok:false` + `retryable` + `hint`）；未声明类型的内部错误仍只返回模块 `fallbackError`（`LINE_DATA_UNAVAILABLE`），不泄漏内部细节。
-- **取值纪律（协议 W）**：`industrial-watch-dispatch` 的 `watch.md`/`SKILL.md` 已同步指引：缺数据时 `list_sources → fetch_window → stage_to_run`（≤3 次）；非可重试的失败码结束取数尝试并如实报告 `needs_more_data`。
+- **取值纪律（协议 W）**：`industrial-watch-dispatch` 的 `watch.md`/`SKILL.md` 已同步指引：缺数据时 `list_sources → fetch_window → stage_to_run`（≤8 次）；非可重试的失败码结束取数尝试并如实报告 `needs_more_data`。
 
 ### 记忆写入闭环（Agent 提案 → 人工确认）
 

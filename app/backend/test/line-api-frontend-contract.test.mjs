@@ -33,7 +33,9 @@ test('i18n: the lineapi tab and section exist with zh/en parity and compilable m
     assert.deepEqual(enKeys, zhKeys, `zh/en lines.${section} key sets are identical`);
     for (const key of ['kicker', 'title', 'hint', 'newTool', 'test', 'pull', 'cache.title', 'cache.sweep', 'cache.preview',
       'lineDefaultHint', 'lineDefaultBadge',
-      'result.retryable', 'editor.toolId', 'editor.tokenRefHint', 'editor.authTypes.api_key', 'editor.delimiters.\\t']) {
+      'result.retryable', 'editor.toolId', 'editor.tokenRefHint', 'editor.authTypes.api_key', 'editor.delimiters.\\t',
+      'bench.title', 'bench.send', 'bench.tab.request', 'bench.tab.response', 'bench.tab.diagnose', 'bench.source.supplied',
+      'bench.check.auth', 'bench.check.policy', 'bench.biz.save', 'bench.biz.diagnose', 'bench.errors.send']) {
       assert.ok(zhKeys.includes(key), `zh has lines.${section}.${key}`);
     }
   }
@@ -41,7 +43,8 @@ test('i18n: the lineapi tab and section exist with zh/en parity and compilable m
 
   // vue-i18n compiles `{x}` as a named placeholder and treats `@` / `|` /
   // literal `{{` specially: only the placeholders the components pass are allowed.
-  const allowed = new Set(['{hours}', '{n}', '{name}', '{files}', '{bytes}', '{raw}']);
+  const allowed = new Set(['{hours}', '{n}', '{name}', '{files}', '{bytes}', '{raw}',
+    '{tz}', '{ref}', '{host}', '{addresses}', '{rows}', '{cols}', '{reason}']);
   const offenders = [];
   const walk = (obj, path) => {
     for (const [key, value] of Object.entries(obj)) {
@@ -63,9 +66,15 @@ test('api client exposes every line-API endpoint', () => {
   for (const method of [
     'listLineApiTools', 'getLineApiTool', 'createLineApiTool', 'updateLineApiTool', 'deleteLineApiTool',
     'testLineApiTool', 'pullLineApiTool', 'listLineApiCalls', 'getLineApiCache', 'sweepLineApiCache',
+    'preflightLineApiDraft', 'testLineApiDraft', 'preflightLineApiTool',
   ]) {
     assert.ok(api.includes(`${method}:`), `api.${method} exists`);
   }
+  // The bench's two surfaces: the unsaved draft (`/api-tools/preflight`, `/api-tools/test`)
+  // and the saved tool (`/api-tools/:toolId/preflight`).
+  assert.ok(api.includes('api-tools/preflight`'), 'draft pre-flight path');
+  assert.ok(api.includes('api-tools/test`'), 'draft test path');
+  assert.ok(api.includes('api-tools/${encodeURIComponent(toolId)}/preflight`'), 'saved-tool pre-flight path');
   // Typed service errors reach the UI: hint and retryable ride on ApiError.
   assert.ok(api.includes('hint: data.hint, retryable: data.retryable'), 'ApiError carries hint + retryable');
 });
@@ -107,15 +116,94 @@ test('the editor handles credentials as env:VAR references only — there is no 
   }
 });
 
-test('test call / pull card shows the engine envelope or the typed failure; the pull feeds the cache card', () => {
-  const tryCard = read('components/lineapi/LineApiTryCard.vue');
-  for (const marker of ['testLineApiTool', 'pullLineApiTool', 'LineApiCallResult', "emit('pulled'", 'retryable', 'hint', 'lineapi-test', 'lineapi-pull']) {
-    assert.ok(tryCard.includes(marker), `LineApiTryCard wires ${marker}`);
+test('the connection test bench makes the real test call and the formal pull, and shows the engine envelope or the typed failure; the pull feeds the cache card', () => {
+  const bench = read('components/lineapi/LineApiBench.vue');
+  for (const marker of [
+    'preflightLineApiDraft', 'preflightLineApiTool', 'testLineApiDraft', 'testLineApiTool', 'pullLineApiTool', 'LineApiCallResult',
+    "emit('pulled'", "emit('save'", "emit('use-in-diagnosis'", 'result.retryable', 'result.hint', 'result.code', 'result.empty', 'result.warnings',
+    'lineapi-test', 'lineapi-pull', 'lineapi-bench-request', 'lineapi-bench-response', 'lineapi-bench-diagnose', 'lineapi-bench-preview', 'lineapi-bench-curl',
+    'lineapi-bench-sources', 'lineapi-bench-raw', 'lineapi-bench-checks', 'lineapi-bench-issue-', 'lineapi-bench-use-diagnosis', 'lineapi-bench-biz',
+  ]) {
+    assert.ok(bench.includes(marker), `LineApiBench wires ${marker}`);
   }
+  // One test id, one element. Static ids must not repeat, and must not squat on
+  // a dynamic id whose value set is closed (tab / window mode / check / response sub-tab).
+  const ids = [...bench.matchAll(/data-testid="(lineapi-[\w-]+)"/g)].map((m) => m[1]);
+  const duplicates = ids.filter((id, i) => ids.indexOf(id) !== i);
+  assert.deepEqual(duplicates, [], `LineApiBench repeats test ids: ${duplicates.join(', ')}`);
+  const closed = [
+    ...['request', 'response', 'diagnose'].map((tab) => `lineapi-bench-tab-${tab}`),
+    ...['default', 'hours', 'range'].map((mode) => `lineapi-bench-window-${mode}`),
+    ...['contract', 'params', 'auth', 'policy'].map((key) => `lineapi-bench-check-${key}`),
+    ...['table', 'raw', 'headers'].map((sub) => `lineapi-bench-resp-${sub}`),
+  ];
+  const squatters = ids.filter((id) => closed.includes(id));
+  assert.deepEqual(squatters, [], `static test ids shadow dynamic ones: ${squatters.join(', ')}`);
+  // Both call examples name their endpoint, not only the body.
+  assert.match(bench, /'POST \/api\/diagnosis\/start → runId, then POST \/api\/diagnosis\/execute\/<runId>'/);
+  assert.match(bench, /'POST \/api\/schedules',\s*\n\s*JSON\.stringify\(\{/);
   const result = read('components/lineapi/LineApiCallResult.vue');
   for (const marker of ['result.hint', 'result.retryable', 'result.code', 'result.data_path', 'result.empty', 'result.warnings']) {
     assert.ok(result.includes(marker), `LineApiCallResult renders ${marker}`);
   }
+});
+
+test('the bench: pre-flight is automatic and sends nothing; "Send" runs the draft or the saved tool; a dead call lands on Diagnose', () => {
+  const bench = read('components/lineapi/LineApiBench.vue');
+  // Pre-flight only ever calls the pre-flight endpoints.
+  const preflightBody = bench.slice(bench.indexOf('async function runPreflight()'), bench.indexOf('let preflightTimer'));
+  assert.ok(preflightBody.includes('api.preflightLineApiDraft(') && preflightBody.includes('api.preflightLineApiTool('));
+  assert.equal(preflightBody.includes('api.testLineApi'), false, 'pre-flight never sends the request');
+  assert.ok(preflightBody.includes('if (id !== preflightSeq) return;'), 'a stale pre-flight result is dropped');
+  assert.ok(bench.includes('PREFLIGHT_DEBOUNCE_MS'), 'pre-flight is debounced');
+  const sendBody = bench.slice(bench.indexOf('async function send()'), bench.indexOf('// ── checks'));
+  assert.ok(sendBody.includes('api.testLineApiDraft(') && sendBody.includes('api.testLineApiTool('));
+  assert.ok(sendBody.includes("view.value = envelope.ok || envelope.debug?.http ? 'response' : 'diagnose'"), 'a call that never reached the wire is explained under Diagnose');
+  // Pull and "use in diagnosis" act on the SAVED tool only: the definition a run fetches is the stored one.
+  assert.match(bench, /<template v-if="hasSaved">[\s\S]*?data-testid="lineapi-pull"[\s\S]*?data-testid="lineapi-bench-use-diagnosis"/);
+  assert.match(bench, /<button v-if="isDraft"[^>]*data-testid="lineapi-bench-save"/, 'a draft offers save, not pull');
+  // Nothing secret is ever put on screen: only the engine's masked request is rendered.
+  assert.ok(bench.includes('pre.request.headers'), 'the masked request headers are what gets rendered');
+  // A wide preview table scrolls inside its panel instead of widening the page.
+  assert.match(bench, /class="table-scroll"[\s\S]{0,200}?<table[^>]*class="preview"/);
+  assert.match(bench, /\.table-scroll\s*\{[^}]*overflow-x:\s*auto/);
+});
+
+test('the editor embeds the bench on the unsaved form content (outside the form), the list page reuses it for a saved tool, and "use in diagnosis" reaches the workbench', () => {
+  const editor = read('components/lineapi/LineApiToolEditor.vue');
+  assert.ok(editor.includes('<LineApiBench'), 'the bench is embedded in the create/edit page');
+  assert.ok(editor.includes(':spec="liveSpec"'), 'what is tested is the live form content');
+  assert.ok(editor.includes('const liveSpec = computed(() => toSpec(form.value))'));
+  assert.ok(editor.includes(':tool="tool"'), 'the saved tool unlocks pull / use in diagnosis');
+  assert.ok(editor.includes('@save="save({ stay: true })"'), 'saving from the bench keeps the editor open');
+  assert.ok(editor.includes("emit('saved', { stay, toolId: spec.tool_id, tool: saved })"));
+  assert.ok(editor.includes('data-testid="lineapi-editor-test"'), 'a header button jumps to the bench');
+  assert.ok(editor.indexOf('</form>') < editor.indexOf('<LineApiBench'), 'the bench sits outside <form>: Enter sends a test, it does not submit the tool');
+  assert.ok(editor.includes('@submit.prevent="save()"'), 'the form submit never reads the submit event as options');
+
+  const tryCard = read('components/lineapi/LineApiTryCard.vue');
+  assert.ok(tryCard.includes('<LineApiBench'), 'the list page quick test is the same bench');
+  assert.ok(tryCard.includes(':tool="detail || tool"') && tryCard.includes('getLineApiTool'), 'acting on the stored definition');
+  assert.equal(tryCard.includes('api.testLineApiTool'), false, 'the card no longer runs its own call');
+
+  const panel = read('components/lineapi/LineApiToolsPanel.vue');
+  assert.ok(panel.includes('async function onSaved({ stay = false, toolId = null } = {})'), 'a bench save stays on the tool');
+  assert.ok(panel.includes('@use-in-diagnosis="onUseInDiagnosis"'));
+  assert.ok(panel.includes("emit('use-in-diagnosis', { lineId, sourceId })"));
+  const page = read('components/lineapi/LineApiToolsPage.vue');
+  assert.ok(page.includes('@use-in-diagnosis="$emit(\'use-in-diagnosis\', $event)"'), 'the page forwards the hand-off');
+
+  const app = read('App.vue');
+  assert.ok(app.includes('@use-in-diagnosis="onPrepareLineRun($event.lineId, $event.sourceId)"'));
+  assert.ok(app.includes('function onPrepareLineRun(lineId, sourceId = \'\')'));
+  assert.ok(app.includes(':initial-source-id="intendedSourceId"'), 'the workbench receives the tool to pre-select');
+  assert.ok(app.includes("selectTab(analysisTarget.value || intendedSourceId.value ? 'diagnose' : 'data')"), 'with a tool the workbench opens ready to run');
+
+  const workbench = read('components/diagnosis/DiagnosisView.vue');
+  assert.ok(workbench.includes('initialSourceId: { type: String, default: \'\' }'));
+  assert.ok(workbench.includes('function applyInitialSource()'), 'the handed-over tool is pre-selected once');
+  assert.match(workbench, /async function loadDataSources\(\)[\s\S]*?applyInitialSource\(\);/, 'after the default selection, so it wins');
+  assert.ok(workbench.includes('if (!source) return;'), 'an unknown or foreign-line tool id is ignored');
 });
 
 test('cache cleanup is preview-then-confirm and never offered without manage rights', () => {

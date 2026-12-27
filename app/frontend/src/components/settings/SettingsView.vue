@@ -123,6 +123,82 @@
         </table>
       </div>
     </section>
+
+    <!-- ── Versions ────────────────────────────────────────────── -->
+    <section class="panel" data-testid="settings-versions">
+      <div class="panel-head">
+        <span class="panel-icon">◍</span>
+        <h2 class="panel-title">{{ $t('settings.versionsTitle') }}</h2>
+        <span v-if="versionCurrent" class="head-pill" data-testid="version-current">v{{ versionCurrent.version }}</span>
+      </div>
+
+      <p class="tokens-intro">{{ $t('settings.versionsIntro') }}</p>
+
+      <div v-if="versionError" class="error-banner" role="alert" data-testid="version-error">{{ versionError }}</div>
+      <div v-if="versionNotice" class="ok-banner" data-testid="version-created">{{ versionNotice }}</div>
+
+      <div v-if="versions.length" class="table-wrap">
+        <table class="token-table">
+          <thead>
+            <tr>
+              <th>{{ $t('settings.versionColVersion') }}</th>
+              <th>{{ $t('settings.versionColTitle') }}</th>
+              <th>{{ $t('settings.versionColDesc') }}</th>
+              <th>{{ $t('settings.versionColBy') }}</th>
+              <th>{{ $t('settings.versionColTime') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(v, i) in versions" :key="v.id" :data-testid="`version-item-${v.version}`">
+              <td class="td-name">
+                <b>v{{ v.version }}</b>
+                <span v-if="i === 0" class="status-pill is-active">{{ $t('settings.versionLatest') }}</span>
+              </td>
+              <td>{{ v.title }}</td>
+              <td class="version-desc">{{ v.description }}</td>
+              <td>{{ v.created_by_name || '—' }}</td>
+              <td class="td-time">{{ fmtTime(v.created_at) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-else class="empty-row" data-testid="version-empty">{{ $t('settings.versionEmpty') }}</p>
+
+      <form v-if="isAdmin" class="create-row version-form" @submit.prevent="recordVersion">
+        <input
+          v-model.trim="newVersion"
+          class="field-input version-input"
+          data-testid="version-input"
+          :placeholder="$t('settings.fieldVersion')"
+          maxlength="24"
+          required
+        />
+        <input
+          v-model.trim="newVersionTitle"
+          class="field-input version-input"
+          data-testid="version-title-input"
+          :placeholder="$t('settings.fieldVersionTitle')"
+          maxlength="120"
+          required
+        />
+        <textarea
+          v-model.trim="newVersionDesc"
+          class="field-input version-desc-input"
+          data-testid="version-desc-input"
+          :placeholder="$t('settings.fieldVersionDesc')"
+          rows="3"
+          maxlength="4000"
+          required
+        ></textarea>
+        <button
+          class="btn btn-accent"
+          type="submit"
+          data-testid="version-add"
+          :disabled="versionBusy"
+        >{{ versionBusy ? $t('settings.versionCreating') : $t('settings.versionAdd') }}</button>
+      </form>
+      <p v-else class="empty-row">{{ $t('settings.versionAdminOnly') }}</p>
+    </section>
   </div>
 </template>
 
@@ -254,9 +330,55 @@ async function revoke(tk) {
   }
 }
 
+// ── 版本登记 ─────────────────────────────────────────────────────────────
+const versions = ref([]);
+const versionCurrent = ref(null);
+const versionError = ref('');
+const versionNotice = ref('');
+const versionBusy = ref(false);
+const newVersion = ref('');
+const newVersionTitle = ref('');
+const newVersionDesc = ref('');
+const isAdmin = computed(() => account.value?.role === 'admin');
+
+async function loadVersions() {
+  versionError.value = '';
+  try {
+    const data = await api.listVersions();
+    versions.value = data.versions || [];
+    versionCurrent.value = data.current || null;
+  } catch (err) {
+    versionError.value = err.message || t('settings.errVersionLoad');
+  }
+}
+
+async function recordVersion() {
+  if (!newVersion.value || !newVersionTitle.value || !newVersionDesc.value || versionBusy.value) return;
+  versionBusy.value = true;
+  versionError.value = '';
+  versionNotice.value = '';
+  try {
+    const created = await api.createVersion({
+      version: newVersion.value,
+      title: newVersionTitle.value,
+      description: newVersionDesc.value,
+    });
+    versionNotice.value = t('settings.versionCreated', { version: created.version });
+    newVersion.value = '';
+    newVersionTitle.value = '';
+    newVersionDesc.value = '';
+    await loadVersions();
+  } catch (err) {
+    versionError.value = err.message || t('settings.errVersionCreate');
+  } finally {
+    versionBusy.value = false;
+  }
+}
+
 onMounted(() => {
   loadAccount();
   loadTokens();
+  loadVersions();
 });
 </script>
 
@@ -579,6 +701,30 @@ onMounted(() => {
 .status-pill.is-revoked { color: var(--red); background: var(--red-soft); border-color: var(--red-border); }
 
 /* ── Narrow viewport ─────────────────────────────────────── */
+/* ── Versions ────────────────────────────────────────────── */
+.ok-banner {
+  margin: 0 18px;
+  padding: 8px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--green-border);
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: 12.5px;
+}
+.version-form { flex-direction: column; }
+.version-input { flex: 1 1 220px; min-width: 0; width: 100%; }
+.version-desc-input {
+  width: 100%;
+  min-height: 72px;
+  height: auto;
+  padding: 8px 11px;
+  line-height: 1.5;
+  resize: vertical;
+  font-family: var(--font-ui);
+}
+.version-desc { max-width: 380px; white-space: pre-wrap; word-break: break-word; }
+.td-name .status-pill { margin-left: 8px; }
+
 @media (max-width: 760px) {
   .account-body { flex-direction: column; align-items: flex-start; }
   .account-grid { grid-template-columns: 1fr; }

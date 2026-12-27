@@ -130,7 +130,7 @@ test('list_sources → fetch_window over the mounted MCP server lands the CSV in
   const listed = body(await client.callTool({ name: 'list_sources', arguments: {} }));
   assert.equal(listed.ok, true);
   assert.equal(listed.line_id, LINE);
-  assert.equal(listed.max_fetches, 3);
+  assert.equal(listed.max_fetches, 8);
   assert.equal(listed.sources.length, 1);
   assert.equal(listed.sources[0].source_id, 'agent_trend');
   assert.equal(listed.sources[0].name, '纵拉趋势');

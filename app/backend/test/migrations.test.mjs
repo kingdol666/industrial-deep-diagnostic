@@ -63,7 +63,7 @@ describe('migrations — fresh database', () => {
       assert.equal(res.toVersion, LATEST_SCHEMA_VERSION);
       assert.deepEqual(res.applied, MIGRATIONS.map((m) => m.version));
       assert.equal(res.legacyStamped, false);
-      assert.equal(LATEST_SCHEMA_VERSION, 19);
+      assert.equal(LATEST_SCHEMA_VERSION, 20);
 
       for (const t of [
         'diagnostic_runs', 'diagnosis_logs', 'diagnosis_event_stream', 'data_folders',
@@ -312,12 +312,13 @@ describe('migrations — legacy databases (no schema_version)', () => {
       const res = run(db);
       assert.equal(res.legacyStamped, true);
       assert.equal(res.fromVersion, 19);
-      assert.deepEqual(res.applied, []);
-      assert.equal(getSchemaVersion(db), 19);
+      assert.deepEqual(res.applied, [20], 'a legacy v19 DB migrates forward through the new migrations');
+      assert.equal(getSchemaVersion(db), 20);
 
       // Legacy rows survive the guarded migration (no clear/drop).
       assert.equal(db.prepare('SELECT COUNT(*) AS n FROM line_api_tools').get().n, 1);
       assert.equal(db.prepare('SELECT COUNT(*) AS n FROM line_api_calls').get().n, 1);
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM system_versions WHERE version = '4.3.0'").get().n, 1, 'the forward migration seeds the version registry');
     } finally {
       db.close();
     }

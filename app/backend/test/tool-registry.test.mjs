@@ -109,11 +109,22 @@ test('omp catalog mandates the shell command form; claude keeps the plain form',
   assert.match(omp, /mcp__idd_memory_memory_search -j/);
   assert.match(omp, /NOT Python\/JS functions/);
   assert.match(omp, /NameError/);
+  assert.match(omp, /`mcp__idd_memory_memory_search`/, 'OMP catalog lists the exact shell command per tool');
+  assert.match(omp, /`mcp__idd_ontology_ontology_lookup`/, 'OMP catalog lists non-memory module commands too');
+  assert.match(omp, /Read discipline: call `mcp__idd_memory_memory_search`/, 'OMP read guidance uses the exact shell command');
+  // Live 2026-12-27 (run b93c051b): an unattended run whose question never
+  // said "memory" performed zero retrievals. A skill protocol step that asks
+  // for a memory check must count as a need in the catalog's own words.
+  assert.match(omp, /a skill protocol step that asks for a memory check is such a need, on unattended runs too/);
+  assert.match(omp, /L5 historical priors/);
   const claude = registry.catalog({ sceneKey: 'demo', run: { harness: 'claude' } });
   assert.doesNotMatch(claude, /shell command/);
   assert.match(claude, /Call a tool directly by name/);
+  assert.match(claude, /`memory_search`/, 'Claude catalog keeps the bare tool name');
+  assert.match(claude, /Read discipline: call `memory_search`/);
   const plain = registry.catalog({ sceneKey: 'demo' });
   assert.doesNotMatch(plain, /shell command/);
+  assert.match(plain, /Read discipline: call `memory_search`/);
 });
 
 test('developer modules load from a directory and skip private/broken files', async (t) => {

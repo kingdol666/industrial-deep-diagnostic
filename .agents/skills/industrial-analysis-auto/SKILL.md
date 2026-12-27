@@ -298,6 +298,8 @@ stop and report the audit to the user instead of proceeding.
 
 Read `skill://industrial-data-preprocessor` for the full adaptation matrix.
 
+**Line-bound online API tools (`idd_linedata`)**: when the runtime tool catalog includes `idd_linedata`, the question may require supplementary line APIs in addition to the primary data path — call `list_sources` first (typed params, returns, `time_range`), then `fetch_window` with the requested `range` (≤8 fetches per attempt). Fetch what the question names: product/model schedule, node physical-meaning mapping, test/performance data, or a specific process sub-window. Read returned `data_path`s; for node mapping join data columns on `virtual_id` and cite `physical_meaning`/`unit`/`meaning_confidence` — never guess column meanings. Keep these supplementary datasets as evidence in the run report; never discard them silently.
+
 ### Step 1: Inspect
 
 ```bash

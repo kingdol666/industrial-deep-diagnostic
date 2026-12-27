@@ -10,10 +10,15 @@
 const RULES = [
   // Quota first: the budget message also carries a 429, and "budget" is the
   // actionable fact (top up / switch key), not generic rate limiting.
+  // Two gateway wordings exist: the older "429 Budget has been exceeded! …
+  // Max budget: …" and the LiteLLM budget table (live 2026-12-27, HTTP 422):
+  // "ExceededBudget: Key over 3h budget. Spend=$30.04, Limit=$30.00
+  // (type=budget_exceeded param=422)" — no 429 and no "max budget", so it
+  // used to fall through unclassified and the run read as an agent failure.
   {
     code: 'provider_quota',
     label: 'provider 预算/配额已用尽',
-    re: /budget\s+(?:has\s+been\s+exceeded|exceeded)|insufficient[_\s-]?quota|max\s+budget|credit\s+balance|余额不足|配额/i,
+    re: /budget[_\s-]*(?:has\s+been\s+)?exceeded|exceeded\s*budget|key\s+over\s+\S+\s+budget|insufficient[_\s-]?quota|max\s+budget|credit\s+balance|余额不足|配额/i,
   },
   {
     code: 'provider_rate_limit',
@@ -51,6 +56,20 @@ export function tagProviderError(text) {
   const c = classifyProviderError(text);
   if (!c) return { text: String(text || ''), category: null };
   return { text: `[${c.code}] ${text}`, category: c };
+}
+
+/**
+ * Terminal message for a run that ended without its artifacts after the
+ * provider had already rejected a turn. The false-success guard text stays
+ * (it is what the run actually observed); the category prefix keeps DB rows
+ * queryable and the root cause stops the failure from reading like an agent
+ * that forgot to write its report.
+ */
+export function withProviderCause(providerFailure, base) {
+  const text = String(base || '');
+  if (!providerFailure?.code) return text;
+  const cause = String(providerFailure.message || providerFailure.label || '').slice(0, 300);
+  return `[${providerFailure.code}] ${text}${cause ? ` — root cause: ${cause}` : ''}`;
 }
 
 const lastByHarness = new Map();

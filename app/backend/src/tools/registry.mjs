@@ -91,7 +91,7 @@ function buildCatalog(modules, ctx) {
   // claude calls these as native SDK tools and must keep the plain text.
   const shellForm = ctx?.run?.harness === 'omp';
   const invocation = shellForm
-    ? 'Invoke a tool by running its full name as ONE shell command, e.g. `mcp__idd_memory_memory_search -j \'{"query":"..."}\'` (pass the body with `-j \'<json>\'`). These are shell commands, NOT Python/JS functions: calling them inside eval/code cells raises NameError, and the name must keep its single underscores exactly as printed.'
+    ? 'Invoke a tool by running its exact command shown below as ONE shell command, e.g. `mcp__idd_memory_memory_search -j \'{"query":"..."}\'` (pass the body with `-j \'<json>\'`). These are shell commands, NOT Python/JS functions: calling them inside eval/code cells raises NameError, and the command must keep its single underscores exactly as printed.'
     : 'Call a tool directly by name (optionally `-j \'<json>\'`). Do not run `--help` first, and do not wrap the call in other programs.';
   const lines = [
     '',
@@ -107,7 +107,8 @@ function buildCatalog(modules, ctx) {
     lines.push(mod.description);
     for (const toolDef of mod.tools) {
       const hint = toolDef.inputHint && toolDef.inputHint !== '' ? ` (${toolDef.inputHint})` : '';
-      lines.push(`- \`${toolDef.name}\`${hint} — ${toolDef.description}`);
+      const shown = shellForm ? `mcp__${mod.id}_${toolDef.name}` : toolDef.name;
+      lines.push(`- \`${shown}\`${hint} — ${toolDef.description}`);
     }
     const extra = typeof mod.prompt === 'function' ? mod.prompt(ctx) : '';
     if (extra) lines.push(extra);

@@ -43,6 +43,8 @@ import {
   windowSlug, projectPath, safeName,
 } from './line-api/landing.mjs';
 import { lineApiSettings } from './line-api/settings.mjs';
+import { testDebug } from './line-api/console.mjs';
+import { maskSecrets } from './line-api/redact.mjs';
 
 export const ingestRoot = ingestDataDir;
 
@@ -352,6 +354,25 @@ export async function pullDataSource(input) {
   const lineId = authorizeLine(source, input.user);
   if (source.kind === 'legacy') return pullLegacySource(input, source);
   return pullContractTool(input, source.tool, lineId);
+}
+
+/**
+ * Run one contract tool the caller already holds — the console test bench
+ * testing an unsaved draft. Same authorization as a pull of the registered
+ * tool (`run` on its line) and the same engine path; the caller decides the
+ * purpose and whether anything lands.
+ * @param {{ user: object, tool: object, params?: object, range?: object,
+ *   purpose?: string, land?: boolean, filename?: string, now?: number,
+ *   fetchImpl?: Function, policy?: object }} input
+ */
+export async function pullContract(input) {
+  const { tool } = input;
+  if (!tool?.contract || typeof tool.contract !== 'object') {
+    throw lineApiFail('LINEAPI_CONTRACT_INVALID', '缺少工具定义', { path: 'spec' });
+  }
+  if (tool.enabled === false) throw lineApiFail('LINEAPI_TOOL_DISABLED', `工具已停用: ${tool.tool_id}`);
+  const lineId = authorizeLine({ kind: 'contract', lineId: tool.line_id }, input.user);
+  return pullContractTool(input, tool, lineId);
 }
 
 /** Project-relative folder of a landed dataset (the folder that holds its sidecars). */
@@ -969,12 +990,18 @@ function prepareDataset(material, contract, { tool, keyLine, fetchedAt }) {
   };
 }
 
-function previewOf(csv) {
+/**
+ * First rows × leading columns of the landed CSV. A preview is a display
+ * surface (console, agent tool result), so a plant that echoed the request's
+ * credential into its data never sees that credential repeated back; the
+ * landed CSV itself is data and is left byte-for-byte.
+ */
+function previewOf(csv, secrets = []) {
   try {
     const parsed = parseDelimited(csv, ',');
     return {
       columns: parsed[0].slice(0, PREVIEW_COLUMNS),
-      rows: parsed.slice(1, 1 + PREVIEW_ROWS).map((row) => row.slice(0, PREVIEW_COLUMNS)),
+      rows: parsed.slice(1, 1 + PREVIEW_ROWS).map((row) => row.slice(0, PREVIEW_COLUMNS).map((cell) => maskSecrets(cell, secrets))),
     };
   } catch {
     return { columns: [], rows: [] };
@@ -1023,12 +1050,18 @@ async function pullContractTool(input, tool, keyLine) {
 
   let audit = { params: input.params ?? {}, range: input.range ?? null };
   let httpStatus = null;
+  let builtRequest = null;
+  // A completed exchange stays reachable for the test bench when the ENGINE
+  // then rejects the body (e.g. LINEAPI_EMPTY): the person still gets the
+  // raw response the plant sent, not "no response body".
+  let completedExchange = null;
   const auditBase = {
     call_id: callId, tool_id: tool.tool_id, line_id: lineId, purpose, run_id: runId ?? null,
     actor_user_id: input.user?.id ?? null, params_json: audit,
   };
   try {
     const request = buildRequest(contract, { params: input.params, range: input.range, now, env: input.env ?? process.env });
+    builtRequest = request;
     audit = request.redacted;
     auditBase.params_json = audit;
     if (incrementalMeta && request.window) {
@@ -1045,9 +1078,13 @@ async function pullContractTool(input, tool, keyLine) {
       secretHeaders: request.secretHeaders,
     };
     const exchange = await httpExchange(request, ctx);
+    completedExchange = exchange;
     httpStatus = exchange.status;
     const material = await adaptResponse(exchange, contract, ctx);
     const fetchedAt = new Date(now).toISOString();
+    // A test call (nothing landed) also reports what it observed — what the
+    // console test bench shows. Never attached to a real pull.
+    const debug = land ? null : testDebug({ tool, callId, request, exchange, material, startedAt });
 
     // ── file mode: original bytes, path + size + sha256 only ──
     if (material.mode === 'file') {
@@ -1096,7 +1133,7 @@ async function pullContractTool(input, tool, keyLine) {
         next: landed.landing === 'run'
           ? '文件已在本次运行的 00_input/data/ 下：用数据预处理 skill 把 data_path 转成 CSV 后再分析'
           : '用 stage_to_run 把 data_path 放入 00_input，用数据预处理 skill 转成 CSV 后再分析',
-        ...(land ? {} : { test: true }),
+        ...(land ? {} : { test: true, debug }),
       };
     }
 
@@ -1220,7 +1257,11 @@ async function pullContractTool(input, tool, keyLine) {
       ...(tool.line_id ? { default_line_id: tool.line_id } : {}),
       ...(contract.dataset.defaultIntent ? { default_intent: contract.dataset.defaultIntent } : {}),
       content_type: material.contentType || null, fetched_at: fetchedAt,
-      ...(land ? {} : { test: true, preview: previewOf(dataset.csv) }),
+      ...(land ? {} : { test: true, debug }),
+      // Both test calls and real pulls expose a short preview (first rows ×
+      // leading columns) so an agent/user can verify the schema before reading
+      // the landed CSV; the full dataset stays in data_path.
+      preview: previewOf(dataset.csv, request.secrets),
       next: !land
         ? '试调用成功；正式取数请调用 fetch_window / pull'
         : landed.landing === 'run'
@@ -1234,6 +1275,18 @@ async function pullContractTool(input, tool, keyLine) {
       duration_ms: Date.now() - startedAt,
       error_message: err?.message || String(err),
     });
+    // A failed test call still shows the request it attempted, the status it
+    // died on and — when the plant answered with an error — that answer's
+    // headers. Agent- and user-facing envelopes copy `debug` explicitly, so
+    // this extra property changes nothing for the other callers.
+    if (!land && err && typeof err === 'object') {
+      err.debug = testDebug({
+        tool, callId, request: builtRequest, startedAt,
+        exchange: err.exchange ?? completedExchange,
+        errorBody: err?.details?.upstream_body ?? null,
+        status: httpStatus ?? err?.details?.upstream_status ?? null,
+      });
+    }
     throw err;
   }
 }

@@ -92,6 +92,34 @@ def _pick_data(run_dir, data_arg):
     return None
 
 
+def _analyzed_table(run_dir):
+    """The table the host analysis actually scored, when it recorded one.
+
+    ``line_report/stability_report.json`` carries ``data.path`` — absolute, or
+    repo-root-relative depending on how the analyzer was invoked. It is the
+    authoritative input of a stability run: a primary table that is none of
+    DATA_CANDIDATES (e.g. an in-run landed online-API CSV under
+    ``00_input/data/``, live 2026-12-27) used to end the advisory step with
+    "no analysis data file found in run dir".
+    """
+    rep = _read(run_dir / "line_report" / "stability_report.json")
+    data = rep.get("data") if isinstance(rep, dict) else None
+    raw = data.get("path") if isinstance(data, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    p = Path(raw.strip())
+    if p.is_absolute():
+        return p if p.is_file() else None
+    candidates = [run_dir / p, Path.cwd() / p]
+    candidates += [ancestor / p for ancestor in run_dir.parents]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    # Recorded against another root: a unique same-named file inside the run.
+    matches = [m for m in run_dir.rglob(p.name) if m.is_file()]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _derive_stability_objective(run_dir, numeric_cols):
     rep = _read(run_dir / "line_report" / "stability_report.json")
     if not isinstance(rep, dict):
@@ -267,7 +295,10 @@ def run(run_dir, *, origin, data=None, time_col=None, objective=None,
         _append_event(run_dir, "advisory_step_skipped", "skipped", [], payload)
         return payload
 
-    data_path = _pick_data(run_dir, data)
+    # The analysis that produced this run already names its input table: use
+    # it before the fixed candidates, so the advice is computed on exactly the
+    # data the stability report scored (same rows, same sha256).
+    data_path = _pick_data(run_dir, data or _analyzed_table(run_dir))
     if data_path is None or not Path(data_path).is_file():
         payload = dict(base_status, status="failed", exit_code=2,
                        reason="no analysis data file found in run dir")

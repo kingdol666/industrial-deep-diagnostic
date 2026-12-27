@@ -82,7 +82,7 @@ test('line-data module registers the three tools; only this line\'s enabled sour
   );
   const result = tool(mod, 'list_sources').handler({});
   assert.equal(result.ok, true);
-  assert.equal(result.max_fetches, 3);
+  assert.equal(result.max_fetches, 8);
   assert.deepEqual(result.sources.map((source) => source.source_id), ['line_a_dcs']);
   const [card] = result.sources;
   assert.equal(card.url, undefined, 'no URL leak');
@@ -120,9 +120,9 @@ test('fetch_window rejects a foreign source and enforces the per-attempt budget 
   const fetch = tool(mod, 'fetch_window');
   await assert.rejects(() => fetch.handler({ source_id: 'other_line' }), typed('LINEAPI_TOOL_UNKNOWN'));
   await assert.rejects(() => fetch.handler({ source_id: 'disabled_src' }), typed('LINEAPI_TOOL_UNKNOWN'));
-  for (let i = 0; i < 3; i += 1) await fetch.handler({ source_id: 'line_a_dcs' });
+  for (let i = 0; i < 8; i += 1) await fetch.handler({ source_id: 'line_a_dcs' });
   await assert.rejects(() => fetch.handler({ source_id: 'line_a_dcs' }), typed('LINEAPI_BUDGET_EXCEEDED'));
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 8);
   // No run directory yet: the pull lands in the cache and carries no target.
   assert.deepEqual(calls[0], { user: actor, sourceId: 'line_a_dcs', params: undefined, range: undefined, purpose: 'agent', runId: 'ld_run' });
 });
@@ -142,7 +142,7 @@ test('fetch_window lands inside the run that asked for it and passes the window 
   assert.equal(out.in_run, true);
   assert.equal(out.data_path, 'workspace/diagnostic-runs/r/00_input/data/line_a_dcs-a_b.csv');
   assert.equal(out.fetch_number, 1);
-  assert.equal(out.max_fetches, 3);
+  assert.equal(out.max_fetches, 8);
 });
 
 test('stage_to_run makes a cached window the run\'s fixed screening input', () => {

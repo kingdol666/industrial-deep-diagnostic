@@ -30,6 +30,7 @@
         :key="lineId"
         :line-id="lineId"
         :member-role="selectedLine?.member_role || 'read'"
+        @use-in-diagnosis="$emit('use-in-diagnosis', $event)"
       />
       <p v-else class="hint">{{ $t('lines.lineapi.selectLine') }}</p>
     </div>
@@ -43,6 +44,9 @@ import { api } from '../../api/index.js';
 import LineApiToolsPanel from './LineApiToolsPanel.vue';
 
 const { t } = useI18n();
+// `use-in-diagnosis`: { lineId, sourceId } — forwarded to the app shell, which
+// opens the diagnosis workbench with this line and this tool.
+const emit = defineEmits(['use-in-diagnosis']);
 const lines = ref([]);
 const lineId = ref('');
 const loading = ref(false);

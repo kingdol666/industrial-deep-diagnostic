@@ -45,6 +45,7 @@ const state = {
   lastError: null,
   warmed: null,       // null=unknown, true/false after the warmup retrieve
   warmupEmptyLogged: false,
+  autoIndexAttempted: false, // one empty-KB auto-index attempt per supervisor lifecycle
   child: null,
   stderrTail: '',
 };
@@ -86,7 +87,11 @@ export async function ragHealthCheck() {
   }
   // The first warmup can time out while the embedding model cold-loads; retry
   // a bounded number of times so the flag converges on reality.
-  if (state.status === 'ok' && state.warmed !== true && warmupAttempts < 3) {
+  // Only the managing process warms the retrieval path up: a side process
+  // (autostart off — test batteries, CLI helpers) that merely observes a
+  // shared engine must not add warmup retrievals to that engine's log
+  // (measured 2026-12-27: one regression battery added 8).
+  if (s.autostart && state.status === 'ok' && state.warmed !== true && warmupAttempts < 3) {
     warmupAttempts += 1;
     void warmupVerify();
   }
@@ -107,34 +112,90 @@ function snapshot() {
   return out;
 }
 
-/** Best-effort deep check: one real /retrieve so "usable" means the retrieval
- * path (ChromaDB + embedding model) actually answers, not just /health. */
-async function warmupVerify() {
-  // An empty knowledge base has nothing to retrieve; /retrieve would cold-load
-  // the embedding model and can hang until timeout. Skip it instead of logging
-  // a misleading failure on every boot/first health poll.
+const ragBase = () => `http://${ragSettings().host}:${ragSettings().port}`;
+const kbEmpty = (health) => Boolean(health) && (health.kb_ready === false || Number(health.total_chunks || 0) === 0);
+
+async function fetchHealth(timeoutMs = 5000) {
   try {
-    const healthRes = await fetch(`http://${ragSettings().host}:${ragSettings().port}/health`, {
-      signal: AbortSignal.timeout(5000),
-    });
-    if (healthRes.ok) {
-      const health = await healthRes.json().catch(() => null);
-      if (health && (health.kb_ready === false || Number(health.total_chunks || 0) === 0)) {
-        state.warmed = false;
-        if (!state.warmupEmptyLogged) {
-          state.warmupEmptyLogged = true;
-          logger.info('RAG knowledge base is empty — skipping warmup retrieve until knowledge is indexed', { context: 'RagSupervisor' });
-        }
-        return;
-      }
+    const res = await fetch(`${ragBase()}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return null;
+    return await res.json().catch(() => null);
+  } catch {
+    return null;
+  }
+}
+
+/** A fresh deployment starts with an empty Chroma collection; build the index
+ * from the configured sources once so a healthy engine with kb_ready=false does
+ * not silently disable retrieval. Opt out with `rag.auto_index: false`. */
+async function autoIndexIfEmpty(health) {
+  if (!kbEmpty(health)) return health;
+  const cfg = config.rag || {};
+  // Only a process that manages RAG (autostart) may mutate its knowledge base:
+  // with autostart off (test batteries, side processes) a health probe can
+  // still see a shared engine, and indexing/rebuilding it from here would race
+  // the owner's own indexing.
+  if (cfg.auto_index === false || cfg.autostart === false || state.autoIndexAttempted) return health;
+  state.autoIndexAttempted = true;
+  logger.info('RAG knowledge base is empty — auto-indexing configured sources', { context: 'RagSupervisor' });
+  const run = async (rebuild) => {
+    try {
+      const res = await fetch(`${ragBase()}/index`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rebuild }),
+        signal: AbortSignal.timeout(120000),
+      });
+      const result = await res.json().catch(() => null);
+      const chunks = Number(result?.total_chunks_in_kb || 0);
+      const detail = `HTTP ${res.status}, status=${result?.status ?? 'unknown'}, sources=${result?.indexed_sources ?? '?'}, chunks=${chunks}`
+        + (Array.isArray(result?.errors) && result.errors.length ? `, errored sources=${result.errors.length}` : '')
+        + (result?.detail ? `, detail=${String(result.detail).slice(0, 200)}` : '');
+      return { ok: res.ok, chunks, detail };
+    } catch (err) {
+      return { ok: false, chunks: 0, detail: `request failed: ${err.message}` };
     }
-  } catch { /* health probe failed — fall through to the real retrieve */ }
+  };
+  let outcome = await run(false);
+  // Bootstrap fallback (live 2026-12-27): an engine whose Chroma collection
+  // does not exist yet can answer a non-rebuild /index with 0 chunks (older
+  // engine builds answered "completed"), or fail outright. We only get here on
+  // an EMPTY knowledge base, so one rebuild attempt cannot lose indexed
+  // knowledge — it is what makes the collection exist.
+  if (!outcome.ok || outcome.chunks === 0) {
+    logger.warn(`RAG auto-index produced no chunks (${outcome.detail}) — retrying once with rebuild`, { context: 'RagSupervisor' });
+    outcome = await run(true);
+  }
+  if (outcome.ok && outcome.chunks > 0) logger.info(`RAG auto-index finished: ${outcome.detail}`, { context: 'RagSupervisor' });
+  else logger.warn(`RAG auto-index left the knowledge base empty (${outcome.detail}) — retrieval stays degraded until knowledge is indexed`, { context: 'RagSupervisor' });
+  return fetchHealth();
+}
+
+/** Best-effort deep check: index an empty KB once, then one real /retrieve so
+ * "usable" means the retrieval path (ChromaDB + embedding model) actually
+ * answers, not just /health. */
+export async function warmupVerify() {
+  const health = await autoIndexIfEmpty(await fetchHealth());
+  // Still empty after the one automatic index attempt: /retrieve would
+  // cold-load the embedding model and can hang, so skip it and log once.
+  if (kbEmpty(health)) {
+    state.warmed = false;
+    if (!state.warmupEmptyLogged) {
+      state.warmupEmptyLogged = true;
+      logger.info('RAG knowledge base is empty — skipping warmup retrieve until knowledge is indexed', { context: 'RagSupervisor' });
+    }
+    return;
+  }
   try {
-    const res = await fetch(`http://${ragSettings().host}:${ragSettings().port}/retrieve`, {
+    // local_only on purpose: the warmup verifies the local ChromaDB + embedding
+    // path, not web search. The default `hybrid` mode also runs web queries and
+    // exceeded a 15s budget on a freshly indexed KB (live 2026-12-27), leaving
+    // `warmed=false` next to a perfectly usable engine.
+    const res = await fetch(`${ragBase()}/retrieve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scenario: 'BOPET film production line stability', top_k: 3 }),
-      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({ scenario: 'BOPET film production line stability', mode: 'local_only', top_k: 3 }),
+      signal: AbortSignal.timeout(30000),
     });
     state.warmed = res.ok;
     if (res.ok) logger.info('RAG warmup retrieve OK (ChromaDB path verified)', { context: 'RagSupervisor' });

@@ -213,20 +213,30 @@ export function buildRequest(contract, { params, range, now = Date.now(), env = 
     throw lineApiFail('LINEAPI_RANGE_INVALID', '该工具没有声明 time_range，请直接给出参数值（不支持 range）');
   }
 
+  // Where each value came from — the console test bench shows it so a person
+  // can see whether a parameter was typed, templated or defaulted.
+  const resolutions = [];
+  const note = (param, source, value, extra = {}) => resolutions.push({
+    name: param.name, in: param.in, type: param.type, required: Boolean(param.required), source, value, ...extra,
+  });
   for (const param of contract.params) {
     if (coerced[param.name] !== undefined) {
       values[param.name] = param.type === 'datetime' ? renderInstant(coerced[param.name], param.format, timeZone) : coerced[param.name];
+      note(param, 'supplied', values[param.name]);
       continue;
     }
     if (param.template) {
       values[param.name] = renderInstant(evaluateTemplate(param.template, { window, now }), param.format, timeZone);
+      note(param, 'template', values[param.name], { template: param.template });
       continue;
     }
     if (param.default !== undefined) {
       values[param.name] = param.default;
+      note(param, 'default', values[param.name]);
       continue;
     }
     if (param.required) throw lineApiFail('LINEAPI_PARAM_REQUIRED', `缺少必填参数: ${param.name}`, { param: param.name });
+    note(param, 'empty', null);
   }
 
   // Assemble. Path placeholders are substituted on the URL template itself —
@@ -259,12 +269,16 @@ export function buildRequest(contract, { params, range, now = Date.now(), env = 
     }
   }
 
+  // Every resolved credential value, kept only so response text can be masked
+  // before it is shown; never part of `redacted` and never returned as-is.
+  const secrets = [];
   const resolveEnv = (ref, where) => {
     const name = String(ref).slice(4);
     const value = env?.[name];
     if (typeof value !== 'string' || value === '') {
       throw lineApiFail('LINEAPI_AUTH_UNRESOLVED', `凭证环境变量 ${name} 未设置`, { path: where });
     }
+    secrets.push(value);
     return value;
   };
 
@@ -324,8 +338,10 @@ export function buildRequest(contract, { params, range, now = Date.now(), env = 
     ...(body !== undefined ? { body } : {}),
     window,
     values,
+    resolutions,
     secretHeaders,
     secretParams,
+    secrets,
     redacted: redactRequest({ url: target, method: contract.request.method, headers, body }, { secretHeaders, secretParams }),
   };
 }
@@ -377,8 +393,10 @@ export function buildLegacyRequest(contract, params) {
     ...(body !== undefined ? { body } : {}),
     window: null,
     values: Object.fromEntries(entries),
+    resolutions: [],
     secretHeaders: new Set(),
     secretParams: new Set(),
+    secrets: [],
     redacted: redactRequest({ url: url.toString(), method: contract.request.method, headers, body }),
   };
 }

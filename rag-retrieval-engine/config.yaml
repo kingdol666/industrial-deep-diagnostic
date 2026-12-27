@@ -35,9 +35,10 @@ knowledge_base:
   embedding_dim: 384
 
   # Source documents to index on startup
-  # (paths fixed 2026-10-05: the old `industrial-deep-diagnostic` skill was
-  # split into named skills — these files now live under ontology-builder /
-  # diagnostician; stale paths made POST /index a silent 0-chunk no-op)
+  # (paths fixed 2026-10-05 / 2026-12-27: the old `industrial-deep-diagnostic`
+  # skill was split into named skills — these files now live under
+  # ontology-builder / diagnostician; a stale path made POST /index return
+  # partial with a File-not-found error, so keep every entry resolvable)
   index_sources:
     - path: "../.claude/skills/industrial-ontology-builder/resources/process_knowledge_base.md"
       type: markdown
@@ -51,9 +52,12 @@ knowledge_base:
     - path: "../.claude/skills/industrial-diagnostician/resources/diagnosis_method.md"
       type: markdown
       scenario: generic
-    - path: "../.claude/skills/industrial-deep-diagnostic/resources/diagnostician_dual_drive_reference.md"
+    - path: "../.claude/skills/industrial-diagnostician/resources/diagnostician_dual_drive_reference.md"
       type: markdown
       scenario: generic
+    - path: "../docs/knowledge/lekai-fw3-mdo-process.md"
+      type: markdown
+      scenario: multi
 
 retrieval:
   # Max chunks per query perspective

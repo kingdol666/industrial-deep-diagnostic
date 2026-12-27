@@ -7,7 +7,7 @@ import { db } from '../src/db/database.mjs';
 import { config } from '../../../config/loader.mjs';
 import {
   createSchedule, getSchedule, listSchedules, setScheduleEnabled, deleteSchedule,
-  listScheduleRuns, tickSchedules,
+  updateSchedule, listScheduleRuns, tickSchedules,
 } from '../src/services/schedule.service.mjs';
 
 const suffix = `${process.pid}_${Date.now().toString(36)}`;
@@ -164,5 +164,55 @@ describe('due claim and execution', () => {
     const deleted = deleteSchedule(actor(alice, 'alice'), scheduleId);
     assert.equal(deleted.deleted, true);
     assert.throws(() => getSchedule(actor(alice, 'alice'), scheduleId), (e) => e.code === 'SCHEDULE_NOT_FOUND');
+  });
+});
+
+describe('schedule knowledge policy — shared experience partition', () => {
+  test('shared policy is normalized, persisted and forwarded to the scheduled run', async () => {
+    const row = createSchedule(actor(alice, 'alice'), {
+      lineId, sourceId: 'sched_line', cadence_seconds: 60, startNow: true,
+      knowledgePolicy: { mode: 'on_demand', own_line: true, shared: { enabled: true, kinds: ['experience'], limit: 3 } },
+    });
+    assert.deepEqual(row.knowledge_policy, {
+      mode: 'on_demand', own_line: true, references: [],
+      shared: { enabled: true, kinds: ['experience'], limit: 3 },
+    });
+    setScheduleEnabled(actor(alice, 'alice'), row.schedule_id, false);
+    setScheduleEnabled(actor(alice, 'alice'), row.schedule_id, true); // due now
+    let created = null;
+    await tickSchedules(new Date(Date.now() + 1000).toISOString(), {
+      lineId,
+      pull: async () => ({ data_path: 'data/ingest-sched/shared.csv' }),
+      createRun: (args) => { created = args; return { runId: 'sched_shared_run' }; },
+      trigger: () => {},
+    });
+    assert.deepEqual(created.knowledgePolicy, row.knowledge_policy, 'shared policy reaches createDiagnosisRun');
+    deleteSchedule(actor(alice, 'alice'), row.schedule_id);
+  });
+
+  test('shared shape is validated and updateSchedule persists it (defaults applied)', () => {
+    const row = createSchedule(actor(alice, 'alice'), {
+      lineId, sourceId: 'sched_line', cadence_seconds: 60, knowledgePolicy: policy,
+    });
+    for (const bad of [
+      { enabled: 'yes' },
+      { enabled: true, kinds: ['dataset'] },
+      { enabled: true, kinds: [] },
+      { enabled: true, limit: 0 },
+      { enabled: true, limit: 11 },
+      { enabled: true, unknown: 1 },
+    ]) {
+      assert.throws(() => updateSchedule(actor(alice, 'alice'), row.schedule_id, {
+        knowledgePolicy: { ...policy, shared: bad },
+      }), (e) => e.code === 'SCHEDULE_POLICY_INVALID', JSON.stringify(bad));
+    }
+    const updated = updateSchedule(actor(alice, 'alice'), row.schedule_id, {
+      knowledgePolicy: { ...policy, shared: { enabled: true } },
+    });
+    assert.deepEqual(updated.knowledge_policy.shared, { enabled: true, kinds: ['experience', 'memory_excerpt'], limit: 5 });
+    // Shared is opt-in: omitting it keeps the legacy policy shape.
+    const plain = updateSchedule(actor(alice, 'alice'), row.schedule_id, { knowledgePolicy: policy });
+    assert.deepEqual(plain.knowledge_policy, { mode: 'on_demand', own_line: true, references: [] });
+    deleteSchedule(actor(alice, 'alice'), row.schedule_id);
   });
 });

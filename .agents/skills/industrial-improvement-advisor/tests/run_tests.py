@@ -279,6 +279,42 @@ def main(argv):
         check("T12 target equality means no direction",
               obj.required_lever_sign("target", 0.01, current=13.0,
                                       target_value=13.0) == 0)
+
+        # -------------- T14 stability-origin input resolution (2026-12-27)
+        # A stability run whose scored table is NOT one of DATA_CANDIDATES (an
+        # in-run landed online-API CSV under 00_input/data/) used to end the
+        # advisory step with "no analysis data file found in run dir". The
+        # adapter now takes the table from stability_report.json `data.path`.
+        iaspec = importlib.util.spec_from_file_location(
+            "ima_integrated_advisory", SCRIPTS / "integrated_advisory.py")
+        ia = importlib.util.module_from_spec(iaspec)
+        iaspec.loader.exec_module(ia)
+        stab = work / "stability_landed"
+        shutil.copytree(explicit, stab)
+        for d in ("advisory", "02_evidence", "01_ontology", "06_experience"):
+            p = stab / d
+            if p.exists():
+                shutil.rmtree(p)
+        landed_dir = stab / "00_input" / "data"
+        landed_dir.mkdir(parents=True)
+        landed = landed_dir / "line_api-window.csv"
+        shutil.copy2(stab / "00_input" / "data.csv", landed)
+        (stab / "00_input" / "data.csv").unlink()
+        (stab / "line_report").mkdir()
+        for label, recorded in (("relative", "00_input/data/line_api-window.csv"),
+                                ("absolute", str(landed))):
+            (stab / "line_report" / "stability_report.json").write_text(
+                json.dumps({"data": {"path": recorded}}), encoding="utf-8")
+            resolved = ia._pick_data(stab, ia._analyzed_table(stab))
+            check(f"T14 scored table resolved from stability_report ({label} data.path)",
+                  resolved == landed, str(resolved))
+        check("T14 fixed candidates alone do not match the landed table",
+              ia._pick_data(stab, None) is None, str(ia._pick_data(stab, None)))
+        step = ia.run(stab, origin="stability", store_dir=str(work / "_store"))
+        check("T14 stability-origin advisory runs on the scored table",
+              step.get("status") == "used" and Path(str(step.get("data_path"))) == landed,
+              json.dumps({k: step.get(k) for k in ("status", "reason", "exit_code")},
+                         ensure_ascii=False))
     finally:
         if not keep:
             shutil.rmtree(work, ignore_errors=True)

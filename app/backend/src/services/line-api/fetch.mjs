@@ -9,6 +9,7 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import { Agent, EnvHttpProxyAgent, fetch as undiciFetch } from 'undici';
 import { lineApiFail } from './errors.mjs';
 import { pinnedLookup } from './policy.mjs';
+import { maskSecrets } from './redact.mjs';
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 3;
@@ -73,6 +74,13 @@ async function readSnippet(res) {
   }
 }
 
+// An upstream error page may repeat the request (URL with `?token=…`, an
+// echoed Authorization header): the snippet that travels in `details` is
+// masked with the very values this exchange sent.
+async function errorSnippet(res, secrets) {
+  return maskSecrets(await readSnippet(res), secrets);
+}
+
 function stripCredentials(headers, secretHeaders) {
   for (const name of Object.keys(headers)) {
     const lower = name.toLowerCase();
@@ -92,6 +100,7 @@ export async function httpExchange(first, opts) {
   const {
     authorize, timeoutMs, maxBytes, fetchImpl, lookup = dnsLookup,
     tlsInsecureSkipVerify = false, sameHostOnly = false,
+    secretValues = first.secrets || [],
   } = opts;
   const secretHeaders = first.secretHeaders || new Set();
   const originalHost = new URL(first.url).host;
@@ -165,9 +174,13 @@ export async function httpExchange(first, opts) {
     }
 
     if (res.status < 200 || res.status >= 300) {
-      const snippet = await readSnippet(res);
+      const snippet = await errorSnippet(res, secretValues);
+      const error = upstreamStatusError(res.status, snippet);
+      // Kept off `details` (which is model-facing): the console test bench
+      // reads the status line and the headers of the refused response.
+      error.exchange = { status: res.status, headers: res.headers, url: current.url, hops, failed: true };
       if (agent) await agent.close().catch(() => {});
-      throw upstreamStatusError(res.status, snippet);
+      throw error;
     }
     const bytes = await readCapped(res.body, maxBytes);
     if (agent) await agent.close().catch(() => {});

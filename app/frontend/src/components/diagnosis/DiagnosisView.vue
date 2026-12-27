@@ -452,6 +452,9 @@ const props = defineProps({
   harness: { type: String, default: 'claude' },
   harnessName: { type: String, default: '' },
   initialLineId: { type: String, default: '' },
+  // Handed over by the API-tool test bench: pre-select this online tool (and
+  // switch online data on) once the sources are loaded. Applied once.
+  initialSourceId: { type: String, default: '' },
 });
 
 // The run started from this view runs on the harness selected in the sidebar;
@@ -606,6 +609,18 @@ watch(lineId, () => {
   applyDefaultOnlineSelection();
 });
 
+let initialSourceApplied = false;
+/** Once: select the handed-over tool and switch online data on (a no-op for an unknown or foreign-line id). */
+function applyInitialSource() {
+  if (initialSourceApplied || !props.initialSourceId) return;
+  const source = onlineSources.value.find((entry) => entry.source_id === props.initialSourceId);
+  if (!source) return;
+  initialSourceApplied = true;
+  onlineSelectionTouched.value = true;
+  if (!onlineSourceIds.value.includes(source.source_id)) onlineSourceIds.value = [...onlineSourceIds.value, source.source_id];
+  useOnlineSource.value = true;
+}
+
 async function loadDataSources() {
   if (loadingSources.value) return;
   loadingSources.value = true;
@@ -619,6 +634,7 @@ async function loadDataSources() {
     } else {
       applyDefaultOnlineSelection();
     }
+    applyInitialSource();
   } catch {
     sourcesLoadError.value = true;
   } finally {

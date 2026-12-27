@@ -19,6 +19,7 @@ import knowledgePublicationRoutes from './routes/knowledge-publication.routes.mj
 import knowledgeRoutes from './routes/knowledge.routes.mjs';
 import productionLineRoutes from './routes/production-line.routes.mjs';
 import lineApiToolRoutes from './routes/line-api-tool.routes.mjs';
+import versionRoutes from './routes/version.routes.mjs';
 import scheduleRoutes from './routes/schedule.routes.mjs';
 import watchRoutes from './routes/watch.routes.mjs';
 import { startNotifier, stopNotifier } from './services/notify.service.mjs';
@@ -462,6 +463,7 @@ app.use('/api', knowledgePublicationRoutes);
 app.use('/api', watchRoutes);
 app.use('/api/lines', productionLineRoutes);
 app.use('/api/lines', lineApiToolRoutes);
+app.use('/api/versions', versionRoutes);
 app.use('/api', knowledgePromoteRoutes);
 app.use('/api', reviewQueueRoutes);
 app.use('/api/schedules', scheduleRoutes);

@@ -1,8 +1,10 @@
 <template>
   <!-- Create / edit one line API tool. The form speaks the tool spec
        (snake_case) the backend validates; credentials are env:VAR references
-       only, so nothing secret is ever typed or stored here. -->
-  <form class="work-panel lineapi-editor" data-testid="lineapi-editor" @submit.prevent="save">
+       only, so nothing secret is ever typed or stored here.
+       The connection test bench sits BELOW the form, outside <form>, so Enter
+       in a bench input sends a test request instead of submitting the tool. -->
+  <form class="work-panel lineapi-editor" data-testid="lineapi-editor" @submit.prevent="save()">
     <header class="panel-head">
       <div>
         <p class="eyebrow">{{ $t('lines.lineapi.kicker') }}</p>
@@ -10,6 +12,7 @@
       </div>
       <div class="head-actions">
         <button type="button" class="btn btn-sm" :disabled="busy" @click="$emit('cancel')">{{ $t('lines.lineapi.editor.cancelEdit') }}</button>
+        <button type="button" class="btn btn-sm" data-testid="lineapi-editor-test" @click="focusBench">{{ $t('lines.lineapi.editor.testConnection') }}</button>
         <button type="submit" class="btn btn-sm btn-primary" :disabled="busy" data-testid="lineapi-editor-save">
           {{ busy ? $t('lines.lineapi.editor.saving') : $t('lines.lineapi.editor.save') }}
         </button>
@@ -219,19 +222,33 @@
       </div>
     </fieldset>
   </form>
+
+  <!-- The bench tests the form's CURRENT content (saved or not); the saved tool
+       (when there is one) unlocks the formal pull and the diagnosis hand-off. -->
+  <LineApiBench
+    ref="bench"
+    :line-id="lineId"
+    :spec="liveSpec"
+    :tool="tool"
+    :can-run="true"
+    @save="save({ stay: true })"
+    @pulled="$emit('pulled', $event)"
+    @use-in-diagnosis="$emit('use-in-diagnosis', { lineId, sourceId: tool.tool_id })"
+  />
 </template>
 
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '../../api/index.js';
+import LineApiBench from './LineApiBench.vue';
 
 const props = defineProps({
   lineId: { type: String, required: true },
   /** A list-view tool to edit, or null to create. */
   tool: { type: Object, default: null },
 });
-const emit = defineEmits(['saved', 'cancel']);
+const emit = defineEmits(['saved', 'cancel', 'pulled', 'use-in-diagnosis']);
 const { t } = useI18n();
 
 // Option labels come from i18n and must stay reactive across a locale switch.
@@ -444,7 +461,9 @@ async function load() {
   error.value = '';
   errorHint.value = '';
   issues.value = [];
-  form.value = blankForm();
+  // Switching from "new" to "the tool just saved" keeps what was typed.
+  const sameTool = props.tool && clean(form.value.tool_id).toLowerCase() === props.tool.tool_id;
+  if (!sameTool) form.value = blankForm();
   if (!props.tool) return;
   busy.value = true;
   try {
@@ -467,7 +486,21 @@ watch(() => form.value.window.enabled, (on) => {
   }
 });
 
-async function save() {
+// ── connection test bench ──
+
+/** The form as the spec the engine runs — what the bench tests, live. */
+const liveSpec = computed(() => toSpec(form.value));
+const bench = ref(null);
+
+function focusBench() {
+  bench.value?.$el?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+}
+
+/**
+ * `stay` (the bench's "save" button) keeps the editor open on the saved tool,
+ * so the person can go on testing → pulling → using it without losing context.
+ */
+async function save({ stay = false } = {}) {
   const spec = toSpec(form.value);
   if (!spec.tool_id || !spec.name || !spec.description || !spec.request.url) {
     error.value = t('lines.lineapi.editor.invalid');
@@ -478,9 +511,10 @@ async function save() {
   errorHint.value = '';
   issues.value = [];
   try {
-    if (props.tool) await api.updateLineApiTool(props.lineId, props.tool.tool_id, spec);
-    else await api.createLineApiTool(props.lineId, spec);
-    emit('saved');
+    const saved = props.tool
+      ? await api.updateLineApiTool(props.lineId, props.tool.tool_id, spec)
+      : await api.createLineApiTool(props.lineId, spec);
+    emit('saved', { stay, toolId: spec.tool_id, tool: saved });
   } catch (err) {
     error.value = err.message || t('lines.lineapi.errors.save');
     errorHint.value = err.hint || '';

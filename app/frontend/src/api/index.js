@@ -101,6 +101,10 @@ export const api = {
   createToken: (params) => request('/auth/tokens', { method: 'POST', body: JSON.stringify(params) }),
   revokeToken: (id) => request(`/auth/tokens/${id}`, { method: 'DELETE' }),
 
+  // Version registry — the release ledger (GET any user, POST admin)
+  listVersions: () => request('/versions'),
+  createVersion: (params) => request('/versions', { method: 'POST', body: JSON.stringify(params) }),
+
   // Data files
   listData: (folder) => request(folder ? `/files/data/${folder}` : '/files/data'),
   browseData: (path = '') => request(`/files/data/browse?path=${encodeURIComponent(path)}`),
@@ -182,6 +186,12 @@ export const api = {
   updateLineApiTool: (lineId, toolId, patch) => jsonRequest(`/lines/${encodeURIComponent(lineId)}/api-tools/${encodeURIComponent(toolId)}`, 'PATCH', patch),
   deleteLineApiTool: (lineId, toolId) => request(`/lines/${encodeURIComponent(lineId)}/api-tools/${encodeURIComponent(toolId)}`, { method: 'DELETE' }),
   testLineApiTool: (lineId, toolId, body = {}) => jsonRequest(`/lines/${encodeURIComponent(lineId)}/api-tools/${encodeURIComponent(toolId)}/test`, 'POST', body),
+  // 连接测试台：预检不发请求，只解析"将要发送什么"（请求 / 参数来源 / 凭证状态 / 出站策略 / cURL）。
+  // `…/preflight` 与 `…/test` 作用于编辑器里尚未保存的定义（{ spec, params, range }）；
+  // `…/:toolId/preflight` 作用于已保存的工具。问题以 { ok:false, issues:[…] } 返回，不抛错。
+  preflightLineApiDraft: (lineId, body = {}) => jsonRequest(`/lines/${encodeURIComponent(lineId)}/api-tools/preflight`, 'POST', body),
+  testLineApiDraft: (lineId, body = {}) => jsonRequest(`/lines/${encodeURIComponent(lineId)}/api-tools/test`, 'POST', body),
+  preflightLineApiTool: (lineId, toolId, body = {}) => jsonRequest(`/lines/${encodeURIComponent(lineId)}/api-tools/${encodeURIComponent(toolId)}/preflight`, 'POST', body),
   pullLineApiTool: (lineId, toolId, body = {}) => jsonRequest(`/lines/${encodeURIComponent(lineId)}/api-tools/${encodeURIComponent(toolId)}/pull`, 'POST', body),
   listLineApiCalls: (lineId, toolId, limit) => request(`/lines/${encodeURIComponent(lineId)}/api-tools/${encodeURIComponent(toolId)}/calls${buildQuery({ limit })}`),
   getLineApiCache: (lineId) => request(`/lines/${encodeURIComponent(lineId)}/api-tools/cache`),

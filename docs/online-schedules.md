@@ -44,7 +44,12 @@ Create body:
   "intent": "quick-screen",
   "harness": "omp",
   "params": { "window": "latest" },
-  "knowledgePolicy": { "mode": "on_demand", "own_line": true, "references": [] },
+  "knowledgePolicy": {
+    "mode": "on_demand",
+    "own_line": true,
+    "references": [],
+    "shared": { "enabled": true, "kinds": ["experience", "memory_excerpt"], "limit": 5 }
+  },
   "question": "先检索本线经验，再完成本轮快筛",
   "reportLanguage": "zh",
   "timeoutMinutes": 15,
@@ -64,6 +69,12 @@ Create body:
   watch policy save / enable is refused with `409 WATCH_CADENCE_TOO_LARGE`.
 - `knowledgePolicy.mode=on_demand` requires `IDD_TRUSTED_KNOWLEDGE_RUNTIME=1`;
   otherwise use `disabled`.
+- `knowledgePolicy.shared` is optional and uses the same shape as a direct run:
+  `{ enabled: boolean, kinds?: ['experience'|'memory_excerpt'], limit?: 1..10 }`
+  (unsupported fields/kinds/limits fail with `400 SCHEDULE_POLICY_INVALID`). It
+  is persisted on the schedule and forwarded to the run, so scheduled runs can
+  retrieve published shared-partition experiences on demand (requires `mode=on_demand`).
+  Omitting `shared` keeps the legacy `{ mode, own_line, references: [] }` policy.
 - `startNow` (default false) sets the first due time to now; otherwise the first
   run is after one cadence.
 

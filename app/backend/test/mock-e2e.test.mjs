@@ -340,6 +340,31 @@ describe('false-success guard — success result without report.md must fail', (
     const lastComplete = [...snap.data.events].reverse().find((e) => e.type === 'complete');
     assert.equal(lastComplete?.data?.status, 'failed');
   });
+
+  test('mock:provider-quota keeps the guard but names the provider root cause (live 2026-12-27: run cd93cbd5)', async () => {
+    // The gateway rejected the very first turn (422 ExceededBudget); OMP then
+    // ended cleanly, so the run reaches the same guard. Without the fix the
+    // row read "ended without required artifacts" and provider_error was null.
+    const { json: startJson } = await api('POST', '/api/diagnosis/start', {
+      harness: 'mock',
+      dataPath: 'data/smoke.csv',
+      sceneName: 'mock_e2e_provider_quota',
+      userQuestion: 'please mock:provider-quota this run',
+    });
+    const quotaRunId = startJson.data.runId;
+    await api('POST', `/api/diagnosis/execute/${quotaRunId}`);
+    const run = await waitForStatus(quotaRunId, ['failed'], 20000);
+    assert.equal(run.status, 'failed');
+    assert.match(run.error_message, /^\[provider_quota\] /);
+    assert.match(run.error_message, /false success/);
+    assert.match(run.error_message, / — root cause: OMP assistant turn failed: 422 ExceededBudget: Key over 3h budget/);
+    const { json: snap } = await api('GET', `/api/diagnosis/snapshot/${quotaRunId}`);
+    const lastComplete = [...snap.data.events].reverse().find((e) => e.type === 'complete');
+    assert.equal(lastComplete?.data?.status, 'failed');
+    assert.equal(lastComplete?.data?.provider_error, 'provider_quota');
+    const notice = snap.data.events.find((e) => e.type === 'system' && e.subtype === 'notice');
+    assert.equal(notice?.data?.data?.provider_error, 'provider_quota', 'the engine notice itself is classified');
+  });
 });
 
 describe('chat option validation — same catalog gate as diagnosis runs', () => {

@@ -124,6 +124,29 @@ function flatParams(value) {
   return out;
 }
 
+// `shared` uses the same shape as production-line.normalizeKnowledgeBinding:
+// { enabled, kinds?: ['experience'|'memory_excerpt'], limit?: 1..10 }. It lets
+// a scheduled run retrieve published shared-partition experience on demand
+// (previously only console/API runs could opt in; schedules silently dropped it).
+function policyShared(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)
+      || typeof value.enabled !== 'boolean'
+      || Object.keys(value).some((key) => !['enabled', 'kinds', 'limit'].includes(key))) {
+    fail(400, 'SCHEDULE_POLICY_INVALID', 'knowledgePolicy.shared 需要 enabled（可选 kinds/limit）');
+  }
+  const kinds = value.kinds === undefined ? ['experience', 'memory_excerpt'] : value.kinds;
+  if (!Array.isArray(kinds) || kinds.length === 0 || kinds.length > 2
+      || kinds.some((kind) => !['experience', 'memory_excerpt'].includes(kind))) {
+    fail(400, 'SCHEDULE_POLICY_INVALID', 'knowledgePolicy.shared.kinds 仅支持 experience/memory_excerpt');
+  }
+  const limit = value.limit === undefined ? 5 : Number(value.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 10) {
+    fail(400, 'SCHEDULE_POLICY_INVALID', 'knowledgePolicy.shared.limit 须为 1–10 的整数');
+  }
+  return { enabled: value.enabled, kinds: [...new Set(kinds)], limit };
+}
+
 function policy(value) {
   if (value === undefined || value === null) value = { ...DEFAULT_POLICY, references: [] };
   if (typeof value !== 'object' || Array.isArray(value)
@@ -135,7 +158,11 @@ function policy(value) {
     fail(409, 'SCHEDULE_KNOWLEDGE_UNTRUSTED',
       '按需记忆调度需要受信运行时（IDD_TRUSTED_KNOWLEDGE_RUNTIME=1）；请改用 disabled 或配置受信单租户环境');
   }
-  return { mode: value.mode, own_line: value.own_line, references: [] };
+  const shared = policyShared(value.shared);
+  return {
+    mode: value.mode, own_line: value.own_line, references: [],
+    ...(shared ? { shared } : {}),
+  };
 }
 
 function intent(value) {

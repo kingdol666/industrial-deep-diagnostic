@@ -141,7 +141,7 @@
             <span class="app-pill-dot" :class="wsStatusClass"></span>
             {{ wsStatusText }}
           </span>
-          <span class="app-pill app-pill-soft">v4.2</span>
+          <span class="app-pill app-pill-soft" data-testid="app-version">{{ appVersion }}</span>
         </div>
       </header>
 
@@ -162,6 +162,7 @@
           :harness="harness"
           :harness-name="activeHarnessMeta.name"
           :initial-line-id="intendedLineId"
+          :initial-source-id="intendedSourceId"
           @started="onDiagnosisStarted"
           @view-report="onViewReport"
           @go-data="selectTab('data')"
@@ -196,7 +197,7 @@
         </div>
 
         <div v-else-if="currentTab === 'lineapi'" class="app-view-frame">
-          <LineApiToolsPage />
+          <LineApiToolsPage @use-in-diagnosis="onPrepareLineRun($event.lineId, $event.sourceId)" />
         </div>
 
         <div v-else-if="currentTab === 'history'" class="app-view-frame">
@@ -278,11 +279,20 @@ const authed = ref(false);
 const authReady = ref(false);   // /me 探针是否已出结果（false → 渲染启动态）
 const authUser = ref(null);
 const authNotice = ref('');     // 非 401 启动失败的原因，展示在登录页
+// 顶栏徽标 = 版本登记（/api/versions）里最新的一条；未取到时用构建默认。
+const appVersion = ref('v4.3.0');
+async function refreshVersionBadge() {
+  try {
+    const data = await api.listVersions();
+    if (data?.current?.version) appVersion.value = `v${data.current.version}`;
+  } catch { /* 未登录或接口不可用：保留构建默认 */ }
+}
 
 function onAuthed(user) {
   authUser.value = user;
   authed.value = true;
   authNotice.value = '';
+  refreshVersionBadge();
   // 登录成功后（重）建立实时通道：cookie 会话下 WS 握手自动携带凭据
   teardown();
   init();
@@ -384,6 +394,9 @@ function reloadPage() {
 const currentTab = ref('data');
 const analysisTarget = ref(null);
 const intendedLineId = ref('');
+// Handed over together with the line by the API-tool test bench: the workbench
+// pre-selects this online tool instead of the line's default set.
+const intendedSourceId = ref('');
 const knowledgeVersionReceipts = ref([]);
 const autoOpenRunId = ref(null);
 const openReportPath = ref(null);
@@ -594,15 +607,22 @@ function onToggleLocale() {
 
 function clearLineWorkspace() {
   intendedLineId.value = '';
+  intendedSourceId.value = '';
   knowledgeVersionReceipts.value = [];
   analysisTarget.value = null;
   autoOpenRunId.value = null;
 }
 
-function onPrepareLineRun(lineId) {
+/**
+ * Open the workbench for a line (line register button), optionally with one
+ * online tool pre-selected (the API-tool test bench's "use in diagnosis").
+ * With a tool the workbench can start right away, so it opens on "diagnose".
+ */
+function onPrepareLineRun(lineId, sourceId = '') {
   intendedLineId.value = lineId;
+  intendedSourceId.value = sourceId || '';
   autoOpenRunId.value = null;
-  selectTab(analysisTarget.value ? 'diagnose' : 'data');
+  selectTab(analysisTarget.value || intendedSourceId.value ? 'diagnose' : 'data');
 }
 
 function onSelectFile(file) {

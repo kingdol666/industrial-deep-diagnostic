@@ -7,9 +7,10 @@ import logger from '../utils/logger.mjs';
 import { requireLineAction } from './production-line.service.mjs';
 import * as registry from './line-api-registry.mjs';
 import { validateToolSpec, contractToSpec, contractFingerprint } from './line-api/contract.mjs';
+import { draftTool, preflight as preflightCall, issueOf } from './line-api/console.mjs';
 import { lineApiFail, failureEnvelope } from './line-api/errors.mjs';
 import { lineApiSettings } from './line-api/settings.mjs';
-import { pullDataSource, listDataSources } from './data-source.service.mjs';
+import { pullContract, pullDataSource, listDataSources } from './data-source.service.mjs';
 import { cacheUsage, sweepLineApiCache, normalizeRel } from './line-api/landing.mjs';
 
 const OBJECT_KEYS = ['request', 'response', 'dataset'];
@@ -135,7 +136,74 @@ export async function testLineTool(actor, lineId, toolId, { params, range } = {}
   try {
     return await pullDataSource({ user: actor, sourceId: toolId, params, range, purpose: 'test', land: false });
   } catch (err) {
+    return withDebug(failureEnvelope(err), err);
+  }
+}
+
+// ── console test bench (the editor's Postman-like panel) ───────────────────
+//
+// The bench works on the definition the editor is SHOWING, saved or not, so a
+// person can iterate on a tool before it exists. Both endpoints go through the
+// same engine path as a pull of a registered tool: a passing test is a passing
+// pull, and nothing about a draft is ever stored.
+
+const EMPTY_PREFLIGHT = Object.freeze({
+  ok: false, issues: [], request: null, request_placeholder: false, params: [], window: null, auth_env: [], policy: null, curl: null,
+});
+
+/** The failure envelope plus what the call observed when it was a test call. */
+const withDebug = (envelope, err) => (err?.debug ? { ...envelope, debug: err.debug } : envelope);
+
+/** An unsaved definition → the tool object the engine runs; identity fields may still be blank. */
+function draftOf(lineId, spec) {
+  return draftTool(spec, lineId, lineApiSettings());
+}
+
+/**
+ * Everything about a call except the call itself — the editor's live "what
+ * will be sent" view: resolved request (credentials masked), where each
+ * parameter value came from, credential environment state, the outbound
+ * policy verdict and a reproducible cURL. Contract and parameter problems
+ * come back as `issues` with `ok: false`, never as a thrown error — the
+ * person is still typing.
+ */
+export async function preflightLineToolDraft(actor, lineId, { spec, params, range } = {}) {
+  requireLineAction(actor, lineId, 'manage');
+  let tool;
+  try {
+    tool = draftOf(lineId, spec);
+  } catch (err) {
+    return { draft: true, tool_id: typeof spec?.tool_id === 'string' ? spec.tool_id.toLowerCase() : null, ...EMPTY_PREFLIGHT, issues: [issueOf(err)] };
+  }
+  const result = await preflightCall({ tool, params, range, allowHosts: lineApiSettings().allowHosts });
+  return { draft: true, tool_id: tool.tool_id, ...result };
+}
+
+/** The same view for a saved tool (the list page's quick test). */
+export async function preflightLineTool(actor, lineId, toolId, { params, range } = {}) {
+  requireLineAction(actor, lineId, 'manage');
+  const tool = toolOf(lineId, toolId);
+  const result = await preflightCall({ tool, params, range, allowHosts: lineApiSettings().allowHosts });
+  return { draft: false, tool_id: tool.tool_id, ...result };
+}
+
+/**
+ * A real request for an UNSAVED definition: lands nothing, is audited as
+ * `purpose=test` under the draft's tool id (or `draft`), and reports what it
+ * observed in `debug`.
+ */
+export async function testLineToolDraft(actor, lineId, { spec, params, range } = {}) {
+  requireLineAction(actor, lineId, 'manage');
+  let tool;
+  try {
+    tool = draftOf(lineId, spec);
+  } catch (err) {
     return failureEnvelope(err);
+  }
+  try {
+    return await pullContract({ user: actor, tool, params, range, purpose: 'test', land: false });
+  } catch (err) {
+    return withDebug(failureEnvelope(err), err);
   }
 }
 

@@ -10,11 +10,16 @@
 // 触发失败剧本: userQuestion 含 "mock:fail" → result error（测试错误路径）。
 // 触发无报告剧本: userQuestion 含 "mock:noreport" → result success 但不写
 // report.md（测试完成层的 false-success 防护：成功必须有报告）。
+// 触发 provider 配额剧本: userQuestion 含 "mock:provider-quota" → 与真实 OMP 被
+// 网关 422 拒绝时相同的事件形态：先发 provider 失败通知（assistant turn 被
+// 拒，经同一个分类器），随后 agent 正常结束 → result success 且无任何产物
+// （测试 false-success 防护保留根因，2026-12-27 实机 run cd93cbd5）。
 
 import { mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { config, PROJECT_ROOT } from '../../../../config/loader.mjs';
 import { WORKSPACE_DIR } from './claude-client.mjs';
+import { classifyProviderError } from '../services/provider-error.service.mjs';
 import logger from '../utils/logger.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -65,6 +70,7 @@ function createMockQuery({ runId, sceneName, userQuestion, reportLanguage, isRes
   const zh = (reportLanguage || config.diagnosis.default_language) === 'zh';
   const shouldFail = /mock:fail/i.test(userQuestion || '');
   const shouldSkipReport = /mock:noreport/i.test(userQuestion || '');
+  const providerRejected = /mock:provider-quota/i.test(userQuestion || '');
 
   const push = (msg) => { queue.push(msg); if (wake) { wake(); wake = null; } };
 
@@ -84,11 +90,11 @@ function createMockQuery({ runId, sceneName, userQuestion, reportLanguage, isRes
       // run-dir linking); with mock:noreport it stays empty so the completion
       // layer sees a success result without report.md.
       runDir = mockRunDir(sceneName);
-      if (!shouldSkipReport) writeMockReport(runDir, sceneName);
+      if (!shouldSkipReport && !providerRejected) writeMockReport(runDir, sceneName);
       push({ type: 'system', subtype: 'run_dir', data: { runDir: runDir.replace(/\\/g, '/') } });
     }
 
-    const phases = zh
+    const phases = providerRejected ? [] : zh
       ? ['Phase 1/3: 读取数据与本体上下文（mock）', 'Phase 2/3: 统计分析 + 竞争性假设评估（mock）', 'Phase 3/3: 生成报告与审计（mock）']
       : ['Phase 1/3: data + ontology context (mock)', 'Phase 2/3: statistics + competing hypotheses (mock)', 'Phase 3/3: report + audit (mock)'];
 
@@ -118,6 +124,23 @@ function createMockQuery({ runId, sceneName, userQuestion, reportLanguage, isRes
 
     if (closed) return;
     await sleep(20);
+    if (providerRejected) {
+      // Same shape omp-client emits for stopReason=error: the classification
+      // goes through the real classifier, so this script also proves the regex.
+      const detail = 'OMP assistant turn failed: 422 ExceededBudget: Key over 3h budget. '
+        + 'Spend=$30.0366, Limit=$30.00 (type=budget_exceeded param=422)';
+      const provider = classifyProviderError(detail);
+      push({
+        type: 'system',
+        subtype: 'notice',
+        data: {
+          level: 'error',
+          message: detail,
+          provider_error: provider?.code || null,
+          provider_label: provider?.label || null,
+        },
+      });
+    }
     if (shouldFail) {
       push({
         type: 'result',

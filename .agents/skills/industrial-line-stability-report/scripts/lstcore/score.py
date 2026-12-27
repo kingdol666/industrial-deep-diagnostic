@@ -109,7 +109,9 @@ def parameter_score(entry: dict) -> dict:
     }
     total = sum(breakdown.values())
     breakdown["total"] = int(round(total))
-    return {"score": int(round(total)), "score_breakdown": breakdown}
+    # Parameter scores live on the 0-100 contract scale (schema minimum 0);
+    # penalties are capped so the worst case floors at 0, never below.
+    return {"score": max(0, int(round(total))), "score_breakdown": breakdown}
 
 
 def composite(parameters: list[dict], weights: dict | None = None) -> float | None:

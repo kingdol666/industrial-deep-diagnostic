@@ -457,6 +457,9 @@ test('cache usage and sweep: age-based removal, live-run protection, raw bounded
   useSources(t, { mdo_trend: trendTool(api.url) });
   const landed = [await pull({ sourceId: 'mdo_trend' }), await pull({ sourceId: 'mdo_trend' }), await pull({ sourceId: 'mdo_trend' })];
   assert.equal(new Set(landed.map((entry) => entry.data_path)).size, 3, 'three distinct windows');
+  // Landed pulls expose the same short schema preview as /test (first 5 rows).
+  assert.equal(landed[0].preview.columns.length, 3);
+  assert.equal(landed[0].preview.rows.length, 5);
   // Age the files on disk (the sweep works on mtime, not on the logical pull time).
   const age = (entry, at) => {
     for (const path of [entry.data_path, entry.context_path, entry.manifest_path]) utimesSync(join(PROJECT_ROOT, path), at / 1000, at / 1000);

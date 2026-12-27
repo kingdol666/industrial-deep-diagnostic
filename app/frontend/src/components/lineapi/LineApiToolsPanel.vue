@@ -28,6 +28,8 @@
       :tool="editing === 'new' ? null : editing"
       @saved="onSaved"
       @cancel="editing = null"
+      @pulled="onPulled"
+      @use-in-diagnosis="onUseInDiagnosis"
     />
 
     <p v-else-if="!tools.length" class="empty-state" data-testid="lineapi-empty">{{ $t('lines.lineapi.empty') }}</p>
@@ -112,7 +114,9 @@
       :line-id="lineId"
       :tool="trying"
       :can-manage="canManage"
+      :can-run="canRun"
       @pulled="onPulled"
+      @use-in-diagnosis="onUseInDiagnosis"
       @close="trying = null"
     />
 
@@ -132,6 +136,9 @@ const props = defineProps({
   lineId: { type: String, required: true },
   memberRole: { type: String, default: 'read' },
 });
+// `use-in-diagnosis`: { lineId, sourceId } — the bench hands this line and this
+// tool to the diagnosis workbench (the page forwards it to the app shell).
+const emit = defineEmits(['use-in-diagnosis']);
 const { t } = useI18n();
 
 // `manage` may configure and run test calls; `run` may pull; `read` only looks.
@@ -179,10 +186,23 @@ function startEdit(tool) {
   editing.value = tool;
 }
 
-async function onSaved() {
-  editing.value = null;
+async function onSaved({ stay = false, toolId = null } = {}) {
   notice.value = t('lines.lineapi.saved');
   await load();
+  if (stay && toolId) {
+    // Saved from the test bench: stay on the tool so the bench can go on
+    // (pull, use in diagnosis) instead of dropping back to the list.
+    editing.value = tools.value.find((tool) => tool.tool_id === toolId) || null;
+  } else {
+    editing.value = null;
+  }
+}
+
+function onUseInDiagnosis({ lineId, sourceId }) {
+  error.value = '';
+  errorHint.value = '';
+  notice.value = '';
+  emit('use-in-diagnosis', { lineId, sourceId });
 }
 
 async function toggle(tool) {
