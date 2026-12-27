@@ -219,6 +219,9 @@ export function buildRequest(contract, { params, range, now = Date.now(), env = 
   const note = (param, source, value, extra = {}) => resolutions.push({
     name: param.name, in: param.in, type: param.type, required: Boolean(param.required), source, value, ...extra,
   });
+  // Every required parameter nobody answered is named in ONE refusal, so the
+  // Agent completes its call in a single retry instead of one per parameter.
+  const missing = [];
   for (const param of contract.params) {
     if (coerced[param.name] !== undefined) {
       values[param.name] = param.type === 'datetime' ? renderInstant(coerced[param.name], param.format, timeZone) : coerced[param.name];
@@ -235,8 +238,18 @@ export function buildRequest(contract, { params, range, now = Date.now(), env = 
       note(param, 'default', values[param.name]);
       continue;
     }
-    if (param.required) throw lineApiFail('LINEAPI_PARAM_REQUIRED', `缺少必填参数: ${param.name}`, { param: param.name });
+    if (param.required) {
+      missing.push(param);
+      continue;
+    }
     note(param, 'empty', null);
+  }
+  if (missing.length) {
+    const names = missing.map((param) => param.name);
+    const where = Object.fromEntries(missing.map((param) => [param.name, param.in]));
+    throw lineApiFail('LINEAPI_PARAM_REQUIRED', `缺少必填参数: ${names.join('、')}`, {
+      param: names.join(' / '), missing: names, in: where,
+    });
   }
 
   // Assemble. Path placeholders are substituted on the URL template itself —

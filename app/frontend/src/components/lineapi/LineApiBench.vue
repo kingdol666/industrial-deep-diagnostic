@@ -66,14 +66,24 @@
 
         <fieldset class="bench-box">
           <legend>{{ $t('lines.lineapi.bench.params') }}</legend>
+          <!-- The inputs follow the calling standard: what the Agent passes is
+               edited here; what is fixed on the tool is left empty unless this
+               test overrides it; the window params come from the window above. -->
+          <p class="hint std-summary" data-testid="lineapi-bench-std-summary">
+            {{ $t('lines.lineapi.bench.stdSummary', { agent: agentParams.length, fixed: fixedParams.length, auto: autoCount }) }}
+          </p>
           <p v-if="!extraParams.length" class="hint">
             {{ $t(shape.timeRange ? 'lines.lineapi.bench.windowAuto' : 'lines.lineapi.bench.noParams') }}
           </p>
-          <label v-for="param in extraParams" :key="param.name" class="param-field" :class="{ required: param.required }">
+          <h5 v-if="agentParams.length" class="group-title agent">{{ $t('lines.lineapi.editor.origin.agent') }}</h5>
+          <label v-for="param in agentParams" :key="param.name" class="param-field" :class="{ required: param.required }">
             <span class="param-name">
-              {{ param.name }}<em v-if="param.required"> *</em>
+              <span class="p-title">
+                <b v-if="param.label">{{ param.label }}</b>
+                <code>{{ param.name }}</code><em v-if="param.required"> *</em>
+              </span>
               <small class="hint">
-                {{ $t(`lines.lineapi.editor.type.${param.type}`) }} · {{ $t(`lines.lineapi.editor.in.${param.in}`) }}{{ param.description ? ` · ${param.description}` : '' }}
+                {{ $t(`lines.lineapi.editor.type.${param.type}`) }} · {{ $t(`lines.lineapi.editor.in.${param.in}`) }}<template v-if="param.unit"> · {{ param.unit }}</template>{{ param.description ? ` · ${param.description}` : '' }}
               </small>
             </span>
             <select v-if="param.options?.length" v-model="values[param.name]" :data-testid="`lineapi-param-${param.name}`">
@@ -84,7 +94,30 @@
               v-else v-model="values[param.name]"
               :type="param.type === 'boolean' ? 'checkbox' : (['number', 'datetime'].includes(param.type) ? (param.type === 'datetime' ? 'datetime-local' : 'number') : 'text')"
               :step="param.type === 'datetime' ? '1' : undefined"
-              :placeholder="paramDefaultLabel(param)"
+              :placeholder="paramPlaceholder(param)"
+              :data-testid="`lineapi-param-${param.name}`"
+            />
+          </label>
+          <h5 v-if="fixedParams.length" class="group-title fixed">{{ $t('lines.lineapi.editor.origin.fixed') }}</h5>
+          <label v-for="param in fixedParams" :key="param.name" class="param-field fixed" :data-testid="`lineapi-bench-fixed-${param.name}`">
+            <span class="param-name">
+              <span class="p-title">
+                <b v-if="param.label">{{ param.label }}</b>
+                <code>{{ param.name }}</code>
+              </span>
+              <small class="hint">
+                {{ $t(`lines.lineapi.editor.type.${param.type}`) }} · {{ $t(`lines.lineapi.editor.in.${param.in}`) }} ·
+                {{ $t('lines.lineapi.bench.fixedValue', { value: fixedValueLabel(param) }) }}
+              </small>
+            </span>
+            <select v-if="param.options?.length" v-model="values[param.name]" :data-testid="`lineapi-param-${param.name}`">
+              <option value="">{{ fixedValueLabel(param) }}</option>
+              <option v-for="option in param.options" :key="option" :value="option">{{ option }}</option>
+            </select>
+            <input
+              v-else v-model="values[param.name]"
+              :type="param.type === 'boolean' ? 'checkbox' : (param.type === 'number' ? 'number' : 'text')"
+              :placeholder="fixedValueLabel(param)"
               :data-testid="`lineapi-param-${param.name}`"
             />
           </label>
@@ -119,13 +152,23 @@
               <pre class="code">{{ prettyJson(pre.request.body) }}</pre>
             </template>
             <h4>{{ $t('lines.lineapi.bench.sources') }}</h4>
+            <!-- Every parameter with its value, its place in the calling standard and where this request's value came from. -->
             <table class="kv sources" data-testid="lineapi-bench-sources">
-              <thead><tr><th></th><th></th><th></th><th></th></tr></thead>
+              <thead>
+                <tr>
+                  <th>{{ $t('lines.lineapi.bench.col.name') }}</th><th>{{ $t('lines.lineapi.bench.col.in') }}</th>
+                  <th>{{ $t('lines.lineapi.bench.col.value') }}</th><th>{{ $t('lines.lineapi.bench.col.origin') }}</th>
+                  <th>{{ $t('lines.lineapi.bench.col.source') }}</th>
+                </tr>
+              </thead>
               <tbody>
                 <tr v-for="param in pre.params" :key="param.name">
                   <td><b>{{ param.name }}</b></td>
                   <td>{{ $t(`lines.lineapi.editor.in.${param.in}`) }}</td>
                   <td><code>{{ param.value === null ? '—' : String(param.value) }}</code></td>
+                  <td>
+                    <span class="origin-badge" :class="originByName(param.name)">{{ $t(`lines.lineapi.editor.origin.${originByName(param.name)}`) }}</span>
+                  </td>
                   <td>
                     <span class="badge" :class="`src-${param.source}`" :data-testid="`lineapi-bench-source-${param.name}`">
                       {{ $t(`lines.lineapi.bench.source.${param.source}`) }}<template v-if="param.template"> · <code>{{ param.template }}</code></template>
@@ -274,6 +317,9 @@
         <pre class="code">{{ diagnosisCall }}</pre>
         <h4 class="with-action">{{ $t('lines.lineapi.bench.biz.callSchedule') }} <CopyButton :text="scheduleCall" /></h4>
         <pre class="code">{{ scheduleCall }}</pre>
+        <!-- What the Agent would run for exactly this test: tool name, the agent parameters typed above (their examples otherwise), the window. -->
+        <h4 class="with-action">{{ $t('lines.lineapi.bench.biz.callAgent') }} <CopyButton :text="agentCall" data-testid="lineapi-bench-copy-agent-call" /></h4>
+        <pre class="code" data-testid="lineapi-bench-agent-call">{{ agentCall }}</pre>
       </details>
     </footer>
   </section>
@@ -323,6 +369,22 @@ const timezone = computed(() => shape.value.timezone);
 const windowParams = computed(() => new Set(shape.value.timeRange ? [shape.value.timeRange.start_param, shape.value.timeRange.end_param] : []));
 const extraParams = computed(() => shape.value.params.filter((param) => !windowParams.value.has(param.name)));
 
+// The calling standard of each parameter (the backend's rule): window → auto,
+// template or default → fixed, everything else → the Agent supplies it.
+const originOf = (param) => {
+  if (windowParams.value.has(param.name)) return 'auto';
+  return (param.template !== undefined && param.template !== '') || param.default !== undefined ? 'fixed' : 'agent';
+};
+const originByName = (name) => {
+  const param = shape.value.params.find((entry) => entry.name === name);
+  return param ? originOf(param) : (windowParams.value.has(name) ? 'auto' : 'agent');
+};
+const agentParams = computed(() => extraParams.value
+  .filter((param) => originOf(param) === 'agent')
+  .sort((a, b) => Number(Boolean(b.required)) - Number(Boolean(a.required))));
+const fixedParams = computed(() => extraParams.value.filter((param) => originOf(param) === 'fixed'));
+const autoCount = computed(() => shape.value.params.length - extraParams.value.length);
+
 // ── inputs ──
 const windowMode = ref('default');
 const hours = ref('');
@@ -331,14 +393,20 @@ const windowEnd = ref('');
 const values = reactive({});
 
 // A parameter added or removed in the editor keeps the values already typed.
+// A fixed parameter starts EMPTY: the engine answers it with its default or
+// template exactly as it does for the Agent; typing a value overrides it for
+// this test only.
 watch(extraParams, (list) => {
   const next = {};
-  for (const param of list) next[param.name] = param.name in values ? values[param.name] : (param.default ?? '');
+  for (const param of list) next[param.name] = param.name in values ? values[param.name] : '';
   for (const key of Object.keys(values)) if (!(key in next)) delete values[key];
   Object.assign(values, next);
 }, { immediate: true });
 
-const paramDefaultLabel = (param) => (param.default === undefined || param.default === null ? '' : String(param.default));
+const fixedValueLabel = (param) => (param.template !== undefined && param.template !== '' ? param.template : String(param.default ?? ''));
+const paramPlaceholder = (param) => (param.example !== undefined && param.example !== null
+  ? String(param.example)
+  : (param.default === undefined || param.default === null ? '' : String(param.default)));
 
 /** `datetime-local` value → the wall-clock text the engine parses in the tool's time zone. */
 function toWallClock(value) {
@@ -603,7 +671,7 @@ const diagnosisCall = computed(() => {
       sourceId: showId.value,
       ...(range ? { sourceRange: range } : {}),
       ...(supplied ? { sourceParams: supplied } : {}),
-      knowledgePolicy: { mode: 'on_demand', own_line: true },
+      knowledgePolicy: { mode: 'on_demand', own_line: true, references: [] },
     }, null, 2),
   ].join('\n');
 });
@@ -617,10 +685,34 @@ const scheduleCall = computed(() => [
     // With an explicit window the schedule asks for exactly those rows every
     // tick; without one every tick pulls the tool's default window.
     ...(rangePayload.value ? { params: resolvedParams.value } : {}),
-    knowledgePolicy: { mode: 'on_demand', own_line: true },
+    knowledgePolicy: { mode: 'on_demand', own_line: true, references: [] },
     startNow: false,
   }, null, 2),
 ].join('\n'));
+
+/** The Agent's call for exactly what was tested: tool name, the agent parameters typed above (their examples otherwise), the resolved window. */
+const agentCall = computed(() => {
+  const typed = payload().params || {};
+  const params = {};
+  for (const param of agentParams.value) {
+    const value = typed[param.name];
+    if (value === undefined || value === '') params[param.name] = param.example ?? `<${param.type}>`;
+    else params[param.name] = param.type === 'number' ? Number(value) : value;
+  }
+  const resolved = pre.value?.window;
+  const range = resolved?.start
+    ? { start: wallClock(resolved.start), end: wallClock(resolved.end) }
+    : (rangePayload.value?.start ? rangePayload.value : undefined);
+  const last = result.value
+    ? `// last test: HTTP ${debug.value?.http?.status ?? '-'} · ${result.value.ok ? `${result.value.rows ?? '-'} rows × ${result.value.columns ?? '-'} cols` : result.value.code}\n`
+    : '';
+  return last + JSON.stringify({
+    tool: 'fetch_window',
+    source_id: showId.value,
+    ...(Object.keys(params).length ? { params } : {}),
+    ...(range ? { range } : {}),
+  }, null, 2);
+});
 </script>
 
 <style scoped>
@@ -650,6 +742,18 @@ const scheduleCall = computed(() => [
 .param-field.required .param-name em { color: var(--red); font-style: normal; }
 .param-name { display: flex; flex-direction: column; }
 .param-name small { font-weight: 400; }
+.std-summary { font-weight: 600; color: var(--text); }
+.group-title { margin: 0.2rem 0 0; font-size: 0.72rem; font-weight: 700; }
+.group-title.agent { color: #4338ca; }
+.group-title.fixed { color: var(--text3); }
+.p-title { display: flex; align-items: baseline; gap: 0.35rem; flex-wrap: wrap; }
+.p-title b { font-size: 0.82rem; }
+.p-title code { font-family: var(--font-mono); font-size: 0.76rem; font-weight: 600; }
+.param-field.fixed .p-title code { color: var(--text3); font-weight: 400; }
+.origin-badge { font-size: 0.66rem; font-weight: 700; padding: 0.05rem 0.4rem; border-radius: 999px; color: #fff; white-space: nowrap; }
+.origin-badge.agent { background: #6366f1; }
+.origin-badge.fixed { background: #64748b; }
+.origin-badge.auto { background: #0284c7; }
 .bench-box input:not([type="checkbox"]), .bench-box select {
   font: inherit; font-weight: 400; padding: 0.4rem 0.5rem; border-radius: 8px;
   border: 1px solid var(--border, #d1d5db); background: var(--surface, #fff); min-width: 0;
@@ -673,8 +777,9 @@ h4.with-action { display: flex; align-items: center; justify-content: space-betw
 .kv { border-collapse: collapse; font-size: 0.76rem; width: 100%; }
 .kv td { border-top: 1px solid var(--border, #e5e7eb); padding: 0.2rem 0.4rem; vertical-align: top; text-align: left; }
 .kv td:first-child { color: var(--text3); white-space: nowrap; width: 1%; }
-.kv thead th { padding: 0; height: 0; border: 0; }
+.kv thead th { text-align: left; font-size: 0.68rem; font-weight: 600; color: var(--text3); padding: 0 0.4rem 0.1rem; border: 0; }
 .kv.sources td:first-child { color: var(--text); white-space: normal; }
+.kv.sources td:nth-child(2) { white-space: nowrap; }
 .kv code, .facts code { font-family: var(--font-mono); font-size: 0.74rem; word-break: break-all; }
 .badge.src-supplied { background: color-mix(in srgb, var(--accent) 14%, var(--surface2)); }
 .badge.src-template, .badge.src-default { background: var(--surface2); }

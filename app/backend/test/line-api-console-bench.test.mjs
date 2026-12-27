@@ -118,7 +118,11 @@ after(async () => {
   rmSync(dbDir, { recursive: true, force: true });
 });
 
-/** The POST + JSON + bearer window tool the editor submits, plus one defaulted and one required parameter. */
+/**
+ * The POST + JSON + bearer window tool the editor submits, plus one defaulted
+ * and one required parameter. A parameter the Agent must supply carries a
+ * description (the save-time rule), plus label / unit / example.
+ */
 function benchSpec(overrides = {}) {
   return {
     tool_id: 'bench_tool',
@@ -128,8 +132,8 @@ function benchSpec(overrides = {}) {
       { name: 'beginTime', in: 'body', type: 'datetime', template: '{{start}}', format: 'YYYY-MM-DD HH:mm:ss' },
       { name: 'endTime', in: 'body', type: 'datetime', template: '{{end}}', format: 'YYYY-MM-DD HH:mm:ss' },
       { name: 'line', in: 'body', type: 'string', default: 'FW3' },
-      { name: 'limit', in: 'query', type: 'number', required: true },
-      { name: 'only', in: 'query', type: 'boolean' },
+      { name: 'limit', in: 'query', type: 'number', required: true, label: '行数上限', unit: '行', example: 100, description: '最多返回的数据行数（1–1000）' },
+      { name: 'only', in: 'query', type: 'boolean', example: true, description: '只返回有判异标记的行' },
     ],
     time_range: { start_param: 'beginTime', end_param: 'endTime', default_hours: 1 },
     request: {
@@ -155,7 +159,7 @@ function tableSpec({ url, auth = { type: 'none' } } = {}) {
     description: '连接测试',
     params: [
       { name: 'line', in: 'query', type: 'string', default: 'FW3' },
-      { name: 'limit', in: 'query', type: 'number', required: true },
+      { name: 'limit', in: 'query', type: 'number', required: true, description: '最多返回的数据行数' },
     ],
     time_range: null,
     request: { method: 'GET', url, auth },
@@ -356,7 +360,7 @@ test('draft test call: the real request runs on the unsaved definition, lands no
   assert.equal(debug.call_id, out.call_id);
   assert.equal(debug.request.method, 'POST');
   assert.equal(debug.request.url, `${api.url}/api/trend?limit=50`);
-  assert.equal(debug.request.headers.Authorization, '***');
+  assert.equal(debug.request.headers.Authorization, 'Bearer ***');
   assert.deepEqual(JSON.parse(debug.request.body), { beginTime: '2026-05-13 00:00:00', endTime: '2026-05-13 06:00:00', line: 'FW3' });
   assert.deepEqual(debug.params.map((p) => p.source), ['template', 'template', 'default', 'supplied', 'empty']);
   assert.equal(debug.window.hours, 6);
@@ -410,7 +414,7 @@ test('draft test call: HTTP error statuses keep the status and the request that 
     assert.equal(out.debug.http.status, status);
     assert.equal(out.debug.http.headers['x-request-id'], m === 'fail' ? 'req-500' : undefined);
     assert.equal(out.debug.request.method, 'POST');
-    assert.equal(out.debug.request.headers.Authorization, '***');
+    assert.equal(out.debug.request.headers.Authorization, 'Bearer ***');
     // The plant's error answer: the transport only read a short snippet of it.
     assert.equal(out.debug.response.error, true);
     assert.match(out.debug.response.snippet, m === 'fail' ? /boom/ : /denied/);
@@ -459,7 +463,7 @@ test('a response that echoes the credential is masked everywhere it is shown', a
 
   const echoSpec = {
     tool_id: 'bench_echo', name: 'Bench 回显', description: '连接测试',
-    params: [{ name: 'limit', in: 'query', type: 'number', required: true }],
+    params: [{ name: 'limit', in: 'query', type: 'number', required: true, description: '最多返回的数据行数' }],
     time_range: null,
     request: { method: 'GET', url: `${api.url}/echo`, auth: { type: 'bearer', token_ref: 'env:LINE_API_TOKEN' } },
     response: { kind: 'json_records', records_path: 'data', encoding: 'auto' },

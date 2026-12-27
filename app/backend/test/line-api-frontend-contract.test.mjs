@@ -44,7 +44,9 @@ test('i18n: the lineapi tab and section exist with zh/en parity and compilable m
   // vue-i18n compiles `{x}` as a named placeholder and treats `@` / `|` /
   // literal `{{` specially: only the placeholders the components pass are allowed.
   const allowed = new Set(['{hours}', '{n}', '{name}', '{files}', '{bytes}', '{raw}',
-    '{tz}', '{ref}', '{host}', '{addresses}', '{rows}', '{cols}', '{reason}']);
+    '{tz}', '{ref}', '{host}', '{addresses}', '{rows}', '{cols}', '{reason}',
+    // the calling standard: the editor's problem summary and the bench's class counts / fixed value
+    '{first}', '{agent}', '{fixed}', '{auto}', '{value}', '{required}']);
   const offenders = [];
   const walk = (obj, path) => {
     for (const [key, value] of Object.entries(obj)) {
@@ -214,6 +216,42 @@ test('cache cleanup is preview-then-confirm and never offered without manage rig
   assert.match(card, /plan\.value\?\.dry_run === true && plan\.value\.removed_files > 0/);
   assert.ok(card.includes('window.confirm('), 'a confirmation precedes the real sweep');
   assert.ok(card.includes('dry_run: dryRun'), 'the preview is a real dry run on the server');
+});
+
+test('the editor and the bench speak the calling standard: agent / fixed / auto, with a meaning for every Agent-supplied parameter', () => {
+  const editor = read('components/lineapi/LineApiToolEditor.vue');
+  for (const marker of [
+    'data-testid="lineapi-standard"', 'data-testid="lineapi-standard-agent"', 'data-testid="lineapi-standard-fixed"',
+    'data-testid="lineapi-standard-auto"', 'data-testid="lineapi-standard-call"',
+    // one card per parameter with its class badge, its description field and its warning line
+    'data-testid="`lineapi-param-origin-${i}`"', 'data-testid="`lineapi-param-desc-${i}`"', 'data-testid="`lineapi-param-warning-${i}`"',
+    // the Agent-facing fields survive the round trip to the backend spec
+    'if (clean(row.label)) param.label = clean(row.label);', 'if (clean(row.unit)) param.unit = clean(row.unit);',
+    'if (num(row.max_length, null)) param.max_length = num(row.max_length, null);', 'param.example = row.type',
+    'label: param.label || \'\'', 'unit: param.unit || \'\'', "example: param.example === undefined || param.example === null ? '' : String(param.example)",
+    // the backend's rules are told row by row before a save is attempted
+    'function rowProblem(row)', "const needsDescription = (row) => originOf(row) === 'agent' && row.required && !clean(row.description);",
+    "if (needsDescription(row)) return problem('missingDesc');", "if (row.in === 'body' && form.value.request.method === 'GET') return problem('getBody');",
+    'const problems = form.value.params.map((row) => rowProblem(row)).filter(Boolean);',
+    'function callingStandardOf(spec)', "tool: 'fetch_window'",
+  ]) {
+    assert.ok(editor.includes(marker), `LineApiToolEditor wires ${marker}`);
+  }
+  const bench = read('components/lineapi/LineApiBench.vue');
+  for (const marker of [
+    'data-testid="lineapi-bench-std-summary"', 'data-testid="lineapi-bench-agent-call"', 'data-testid="lineapi-bench-copy-agent-call"',
+    'data-testid="`lineapi-bench-fixed-${param.name}`"',
+    'const agentParams = computed(', 'const fixedParams = computed(', 'const originByName = ',
+    // a fixed parameter starts empty (the engine answers it like it does for the Agent); typing overrides it for this test
+    "param.name in values ? values[param.name] : ''",
+    "tool: 'fetch_window'", 'source_id: showId.value',
+  ]) {
+    assert.ok(bench.includes(marker), `LineApiBench wires ${marker}`);
+  }
+  // Both copy-ready business calls state the reference list: a backend that reads an omitted
+  // list as "at most 8" refused the diagnosis call (2026-12-28).
+  const policy = "knowledgePolicy: { mode: 'on_demand', own_line: true, references: [] }";
+  assert.equal(bench.split(policy).length - 1, 2, 'the diagnosis and the schedule call both carry references: []');
 });
 
 test('the workbench can start a run on an online source and shows the typed pull failure', async () => {

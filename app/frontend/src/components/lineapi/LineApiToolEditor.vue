@@ -107,34 +107,105 @@
         <span class="hint">{{ $t('lines.lineapi.editor.windowHint') }}</span>
         <button type="button" class="btn btn-sm" data-testid="lineapi-add-param" @click="addParam">{{ $t('lines.lineapi.editor.addParam') }}</button>
       </div>
-      <div v-for="(row, i) in form.params" :key="`param-${i}`" class="param-row">
-        <label>{{ $t('lines.lineapi.editor.paramName') }}<input v-model="row.name" maxlength="40" /></label>
-        <label>{{ $t('lines.lineapi.editor.paramIn') }}
-          <select v-model="row.in">
-            <option v-for="(label, value) in locations" :key="value" :value="value">{{ label }}</option>
-          </select>
-        </label>
-        <label>{{ $t('lines.lineapi.editor.paramType') }}
-          <select v-model="row.type">
-            <option v-for="(label, value) in types" :key="value" :value="value">{{ label }}</option>
-          </select>
-        </label>
-        <label class="inline">
-          <input v-model="row.required" type="checkbox" />{{ $t('lines.lineapi.editor.paramRequired') }}
-        </label>
-        <label>{{ $t('lines.lineapi.editor.paramDefault') }}<input v-model="row.default" /></label>
-        <template v-if="row.type === 'datetime'">
-          <label>{{ $t('lines.lineapi.editor.paramTemplate') }}
-            <input v-model="row.template" list="lineapi-time-templates" />
-            <datalist id="lineapi-time-templates">
-              <option v-for="(label, value) in timeTemplates" :key="value" :value="value" v-text="label" />
-            </datalist>
+      <p v-if="!form.params.length" class="hint">{{ $t('lines.lineapi.editor.noParams') }}</p>
+      <!-- One card per parameter. The badge is the calling standard's verdict for
+           this row: what the Agent passes, what is fixed on the tool, what the
+           time window fills. It follows the same rule the backend publishes. -->
+      <div v-for="(row, i) in form.params" :key="`param-${i}`" class="param-row" :class="`origin-${originOf(row)}`" :data-testid="`lineapi-param-${i}`">
+        <div class="param-head">
+          <span class="origin-badge" :class="originOf(row)" :data-testid="`lineapi-param-origin-${i}`">{{ $t(`lines.lineapi.editor.origin.${originOf(row)}`) }}</span>
+          <span class="hint">{{ $t(`lines.lineapi.editor.originHint.${originOf(row)}`) }}</span>
+          <button type="button" class="btn btn-sm" :aria-label="$t('lines.lineapi.editor.removeParam')" @click="form.params.splice(i, 1)">×</button>
+        </div>
+        <div class="param-grid">
+          <label>{{ $t('lines.lineapi.editor.paramName') }}<input v-model="row.name" maxlength="40" /></label>
+          <label>{{ $t('lines.lineapi.editor.paramLabel') }}<input v-model="row.label" maxlength="60" :placeholder="$t('lines.lineapi.editor.paramLabelHint')" /></label>
+          <label>{{ $t('lines.lineapi.editor.paramIn') }}
+            <select v-model="row.in">
+              <option v-for="(label, value) in locations" :key="value" :value="value">{{ label }}</option>
+            </select>
           </label>
-          <label>{{ $t('lines.lineapi.editor.paramFormat') }}<input v-model="row.format" placeholder="YYYY-MM-DD HH:mm:ss" maxlength="40" /></label>
-        </template>
-        <label v-if="row.type === 'enum'">{{ $t('lines.lineapi.editor.paramOptions') }}<input v-model="row.options" /></label>
-        <label>{{ $t('lines.lineapi.editor.paramDesc') }}<input v-model="row.description" maxlength="200" /></label>
-        <button type="button" class="btn btn-sm" @click="form.params.splice(i, 1)">×</button>
+          <label>{{ $t('lines.lineapi.editor.paramType') }}
+            <select v-model="row.type">
+              <option v-for="(label, value) in types" :key="value" :value="value">{{ label }}</option>
+            </select>
+          </label>
+          <label class="inline" :class="{ muted: originOf(row) === 'auto' }">
+            <input v-model="row.required" type="checkbox" :disabled="originOf(row) === 'auto'" />{{ $t('lines.lineapi.editor.paramRequired') }}
+          </label>
+          <label>{{ $t('lines.lineapi.editor.paramDefault') }}<input v-model="row.default" :disabled="originOf(row) === 'auto'" /></label>
+          <template v-if="row.type === 'datetime'">
+            <label>{{ $t('lines.lineapi.editor.paramTemplate') }}
+              <input v-model="row.template" list="lineapi-time-templates" />
+              <datalist id="lineapi-time-templates">
+                <option v-for="(label, value) in timeTemplates" :key="value" :value="value" v-text="label" />
+              </datalist>
+            </label>
+            <label>{{ $t('lines.lineapi.editor.paramFormat') }}<input v-model="row.format" placeholder="YYYY-MM-DD HH:mm:ss" maxlength="40" /></label>
+          </template>
+          <label v-if="row.type === 'enum'">{{ $t('lines.lineapi.editor.paramOptions') }}<input v-model="row.options" /></label>
+          <label v-if="['string', 'number', 'datetime'].includes(row.type)">{{ $t('lines.lineapi.editor.paramUnit') }}<input v-model="row.unit" maxlength="30" :placeholder="$t('lines.lineapi.editor.paramUnitHint')" /></label>
+          <label>{{ $t('lines.lineapi.editor.paramExample') }}<input v-model="row.example" :placeholder="$t('lines.lineapi.editor.paramExampleHint')" /></label>
+          <label v-if="row.type === 'string'">{{ $t('lines.lineapi.editor.paramMaxLength') }}<input v-model.number="row.max_length" type="number" min="1" max="4000" /></label>
+          <label class="wide" :class="{ 'needs-desc': needsDescription(row) }">{{ $t('lines.lineapi.editor.paramDesc') }}
+            <textarea v-model="row.description" rows="2" maxlength="200" :data-testid="`lineapi-param-desc-${i}`" />
+          </label>
+        </div>
+        <p v-if="rowProblem(row)" class="hint warn" :data-testid="`lineapi-param-warning-${i}`">{{ rowProblem(row) }}</p>
+      </div>
+    </fieldset>
+
+    <!-- The calling standard as the Agent will see it: tool name + the agent
+         parameters; fixed and auto parameters are listed so the person knows
+         the Agent never has to pass them. -->
+    <fieldset class="standard" data-testid="lineapi-standard">
+      <legend>{{ $t('lines.lineapi.editor.standard.title') }}</legend>
+      <p class="hint">{{ $t('lines.lineapi.editor.standard.hint') }}</p>
+      <div class="standard-grid">
+        <section class="std-card agent">
+          <b>{{ $t('lines.lineapi.editor.standard.agentTitle') }}</b>
+          <ul v-if="standard.agent.length" data-testid="lineapi-standard-agent">
+            <li v-for="card in standard.agent" :key="card.name">
+              <code>{{ card.name }}<i v-if="card.required">*</i></code>
+              <span class="meta">{{ $t(`lines.lineapi.editor.in.${card.in}`) }} · {{ $t(`lines.lineapi.editor.type.${card.type}`) }}<template v-if="card.unit"> · {{ card.unit }}</template></span>
+              <span v-if="card.label" class="label">{{ card.label }}</span>
+              <span class="desc" :class="{ missing: !card.description }">{{ card.description || $t('lines.lineapi.editor.standard.descMissing') }}</span>
+            </li>
+          </ul>
+          <p v-else class="hint">{{ $t('lines.lineapi.editor.standard.noAgent') }}</p>
+        </section>
+        <section class="std-card fixed">
+          <b>{{ $t('lines.lineapi.editor.standard.fixedTitle') }}</b>
+          <template v-if="standard.fixedHeaders.length || standard.fixed.length">
+            <p v-if="standard.fixedHeaders.length" class="hint">{{ $t('lines.lineapi.editor.standard.headers') }}:
+              <code v-for="name in standard.fixedHeaders" :key="name" class="chip">{{ name }}</code>
+            </p>
+            <ul v-if="standard.fixed.length" data-testid="lineapi-standard-fixed">
+              <li v-for="card in standard.fixed" :key="card.name">
+                <code>{{ card.name }}</code>
+                <span class="meta">{{ $t(`lines.lineapi.editor.in.${card.in}`) }} = {{ card.template !== undefined ? card.template : card.default }}</span>
+              </li>
+            </ul>
+          </template>
+          <p v-else class="hint">{{ $t('lines.lineapi.editor.standard.noFixed') }}</p>
+        </section>
+        <section class="std-card auto">
+          <b>{{ $t('lines.lineapi.editor.standard.autoTitle') }}</b>
+          <ul v-if="standard.auto.length" data-testid="lineapi-standard-auto">
+            <li v-for="card in standard.auto" :key="card.name">
+              <code>{{ card.name }}</code>
+              <span class="meta">{{ $t(`lines.lineapi.editor.in.${card.in}`) }} ← range.{{ card.role }}</span>
+            </li>
+          </ul>
+          <p v-else class="hint">{{ $t('lines.lineapi.editor.standard.noAuto') }}</p>
+        </section>
+      </div>
+      <div class="call-example">
+        <div class="rows-head">
+          <b>{{ $t('lines.lineapi.editor.standard.callTitle') }}</b>
+          <LineApiCopyButton :text="standardCallText" />
+        </div>
+        <pre data-testid="lineapi-standard-call">{{ standardCallText }}</pre>
       </div>
     </fieldset>
 
@@ -242,6 +313,7 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '../../api/index.js';
 import LineApiBench from './LineApiBench.vue';
+import LineApiCopyButton from './LineApiCopyButton.vue';
 
 const props = defineProps({
   lineId: { type: String, required: true },
@@ -267,7 +339,12 @@ const delimiters = labeled('delimiters', ['auto', ',', ';', '\\t', '|']);
 const timeTemplates = { '{{start}}': '{{start}}', '{{end}}': '{{end}}', '{{now}}': '{{now}}', '{{now-1h}}': '{{now-1h}}', '{{now-15m}}': '{{now-15m}}' };
 const INTENTS = ['', 'auto', 'quick-screen', 'stability-report', 'deep-diagnosis', 'doe-analysis', 'experience-mining', 'improvement-advisory', 'optimizer-campaign'];
 
-const blankParam = () => ({ name: '', in: 'query', type: 'string', required: false, default: '', template: '', format: '', options: '', description: '' });
+// `label` / `unit` / `example` / `description` are what the Agent reads when it
+// has to supply this parameter; `default` / `template` make it a fixed one.
+const blankParam = () => ({
+  name: '', in: 'query', type: 'string', required: false, default: '', template: '', format: '', options: '',
+  description: '', label: '', unit: '', example: '', max_length: '',
+});
 
 function blankForm() {
   return {
@@ -317,6 +394,10 @@ function fromSpec(spec, tool) {
     format: param.format || '',
     options: (param.options || []).join(', '),
     description: param.description || '',
+    label: param.label || '',
+    unit: param.unit || '',
+    example: param.example === undefined || param.example === null ? '' : String(param.example),
+    max_length: param.max_length ?? '',
   }));
   form.window = {
     enabled: Boolean(spec.time_range),
@@ -396,6 +477,13 @@ function toSpec(form) {
       const options = clean(row.options).split(/[,，]/).map((option) => option.trim()).filter(Boolean);
       if (row.type === 'enum' && options.length) param.options = options;
       if (clean(row.description)) param.description = clean(row.description);
+      if (clean(row.label)) param.label = clean(row.label);
+      if (clean(row.unit)) param.unit = clean(row.unit);
+      if (num(row.max_length, null)) param.max_length = num(row.max_length, null);
+      if (row.example !== '' && row.example !== null && row.example !== undefined) {
+        param.example = row.type === 'number' ? Number(row.example)
+          : (row.type === 'boolean' ? row.example === true || row.example === 'true' : String(row.example));
+      }
       return param;
     }),
     time_range: form.window.enabled && form.window.start_param && form.window.end_param
@@ -453,8 +541,83 @@ const intents = computed(() => Object.fromEntries(INTENTS.map((value) => [
   value === '' ? t('lines.lineapi.editor.intents.none') : t(`lines.lineapi.editor.intents.${value}`),
 ])));
 
+// ── the calling standard: agent / fixed / auto ──
+// The same split the backend publishes (`callingStandard`): a window parameter
+// is filled by the time range, a template or a default makes the value fixed,
+// everything else is supplied by the Agent.
+
+const windowNames = computed(() => {
+  const window = form.value.window;
+  return new Set(window.enabled && window.start_param && window.end_param ? [window.start_param, window.end_param] : []);
+});
+const hasValue = (value) => value !== '' && value !== null && value !== undefined;
+const optionsOf = (row) => clean(row.options).split(/[,，]/).map((option) => option.trim()).filter(Boolean);
+
+function originOf(row) {
+  if (windowNames.value.has(clean(row.name))) return 'auto';
+  if (clean(row.template) || hasValue(row.default)) return 'fixed';
+  return 'agent';
+}
+// A parameter the Agent MUST supply needs a description it can act on (the
+// backend refuses to save one without it).
+const needsDescription = (row) => originOf(row) === 'agent' && row.required && !clean(row.description);
+
+const pathPlaceholders = (url) => [...String(url).matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((match) => match[1]);
+
+/** The first contract problem of one parameter row, or '' — the backend's rules, told here before saving. */
+function rowProblem(row) {
+  const name = clean(row.name);
+  if (!name) return '';
+  const problem = (key) => t(`lines.lineapi.editor.problems.${key}`, { name });
+  if (row.in === 'body' && form.value.request.method === 'GET') return problem('getBody');
+  if (row.in === 'path' && !pathPlaceholders(form.value.request.url).includes(name)) return problem('pathPlaceholder');
+  if (originOf(row) !== 'auto' && row.required && hasValue(row.default)) return problem('requiredDefault');
+  if (needsDescription(row)) return problem('missingDesc');
+  if (row.in === 'header' && !/^[A-Za-z0-9-]{1,64}$/.test(name)) return problem('headerName');
+  if (row.type === 'enum' && !optionsOf(row).length) return problem('enumOptions');
+  if (hasValue(row.example)) {
+    if (row.type === 'number' && !Number.isFinite(Number(row.example))) return problem('exampleNumber');
+    if (row.type === 'boolean' && ![true, false, 'true', 'false'].includes(row.example)) return problem('exampleBoolean');
+    if (row.type === 'enum' && !optionsOf(row).includes(String(row.example))) return problem('exampleEnum');
+  }
+  return '';
+}
+
+/** The three-way split of a built spec, mirroring the backend's `callingStandard`. */
+function callingStandardOf(spec) {
+  const range = spec.time_range;
+  const names = new Set(range ? [range.start_param, range.end_param] : []);
+  const cards = spec.params.map((param) => ({
+    ...param,
+    origin: names.has(param.name) ? 'auto' : (param.template !== undefined || param.default !== undefined ? 'fixed' : 'agent'),
+  }));
+  const agent = cards.filter((card) => card.origin === 'agent');
+  const auth = spec.request.auth || {};
+  const fixedHeaders = [
+    ...Object.keys(spec.request.headers || {}),
+    ...(auth.type === 'bearer' || auth.type === 'basic' ? ['Authorization'] : []),
+    ...(['api_key', 'header'].includes(auth.type) && auth.in !== 'query' && auth.name ? [auth.name] : []),
+  ];
+  const exampleParams = Object.fromEntries(agent.map((card) => [card.name, hasValue(card.example) ? card.example : `<${card.type}>`]));
+  return {
+    agent,
+    fixed: cards.filter((card) => card.origin === 'fixed'),
+    fixedHeaders: [...new Set(fixedHeaders)],
+    auto: cards.filter((card) => card.origin === 'auto').map((card) => ({ ...card, role: card.name === range?.start_param ? 'start' : 'end' })),
+    call: {
+      tool: 'fetch_window',
+      source_id: spec.tool_id || '<tool_id>',
+      ...(agent.length ? { params: exampleParams } : {}),
+      ...(range ? { range: { start: '<YYYY-MM-DD HH:mm:ss>', end: '<YYYY-MM-DD HH:mm:ss>' } } : {}),
+    },
+  };
+}
+const standard = computed(() => callingStandardOf(toSpec(form.value)));
+const standardCallText = computed(() => JSON.stringify(standard.value.call, null, 2));
+
 function addParam() {
-  form.value.params.push(blankParam());
+  // A new parameter lands where the request can carry it: a POST body, else the query string.
+  form.value.params.push({ ...blankParam(), in: form.value.request.method === 'POST' ? 'body' : 'query' });
 }
 
 async function load() {
@@ -506,6 +669,12 @@ async function save({ stay = false } = {}) {
     error.value = t('lines.lineapi.editor.invalid');
     return;
   }
+  // Tell the parameter problems here, row by row, before the backend refuses the whole save.
+  const problems = form.value.params.map((row) => rowProblem(row)).filter(Boolean);
+  if (problems.length) {
+    error.value = t('lines.lineapi.editor.problems.summary', { n: problems.length, first: problems[0] });
+    return;
+  }
   busy.value = true;
   error.value = '';
   errorHint.value = '';
@@ -550,7 +719,33 @@ textarea { resize: vertical; }
 .rows { display: flex; flex-direction: column; gap: 0.35rem; }
 .rows-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.83rem; }
 .row-2 { display: grid; grid-template-columns: 1fr 2fr auto; gap: 0.35rem; }
-.param-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0.4rem; align-items: end; padding: 0.5rem; border-radius: 8px; background: var(--surface2); border: 1px dashed var(--border, #d1d5db); }
-.param-row label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.74rem; font-weight: 600; }
+.param-row { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.5rem; border-radius: 8px; background: var(--surface2); border: 1px dashed var(--border, #d1d5db); border-left-width: 3px; }
+.param-row.origin-agent { border-left-color: #6366f1; }
+.param-row.origin-fixed { border-left-color: #64748b; }
+.param-row.origin-auto { border-left-color: #0284c7; }
+.param-head { display: flex; align-items: center; gap: 0.5rem; }
+.param-head .hint { flex: 1; }
+.param-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.4rem; align-items: end; }
+.param-grid label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.74rem; font-weight: 600; min-width: 0; }
+.param-grid label.wide { grid-column: 1 / -1; }
+.param-grid label.muted { opacity: 0.55; }
+.param-grid label.needs-desc textarea { border-color: var(--accent-bright); }
+.param-grid textarea { resize: vertical; }
+.origin-badge { font-size: 0.7rem; font-weight: 700; padding: 0.1rem 0.5rem; border-radius: 999px; color: #fff; white-space: nowrap; }
+.origin-badge.agent { background: #6366f1; }
+.origin-badge.fixed { background: #64748b; }
+.origin-badge.auto { background: #0284c7; }
+.standard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.6rem; }
+.std-card { border: 1px solid var(--border, #e5e7eb); border-radius: 8px; padding: 0.5rem 0.6rem; font-size: 0.8rem; display: flex; flex-direction: column; gap: 0.35rem; background: var(--surface, #fff); }
+.std-card ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.45rem; }
+.std-card li { display: flex; flex-direction: column; gap: 0.1rem; }
+.std-card code { font-size: 0.78rem; }
+.std-card code i { color: var(--red); font-style: normal; }
+.std-card code.chip { margin-right: 0.3rem; }
+.std-card .meta, .std-card .desc { color: var(--text3); font-size: 0.74rem; }
+.std-card .label { font-size: 0.76rem; }
+.std-card .desc.missing { color: var(--accent-bright); }
+.call-example { margin-top: 0.2rem; }
+.call-example pre { margin: 0.3rem 0 0; padding: 0.5rem 0.6rem; border-radius: 8px; background: var(--surface2); font-size: 0.74rem; overflow: auto; max-height: 220px; }
 .error { color: var(--red); font-size: 0.85rem; margin: 0; }
 </style>

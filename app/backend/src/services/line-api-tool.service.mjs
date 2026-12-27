@@ -75,7 +75,7 @@ export function createLineTool(actor, lineId, body = {}) {
   requireLineAction(actor, lineId, 'manage');
   const settings = lineApiSettings();
   const toolId = typeof body.tool_id === 'string' ? body.tool_id.trim().toLowerCase() : '';
-  const { tool, contract } = validateToolSpec({ ...body, tool_id: toolId }, settings);
+  const { tool, contract } = validateToolSpec({ ...body, tool_id: toolId }, { ...settings, agentParamDescriptions: true });
   if (registry.sourceEntries().some(([id]) => id === tool.tool_id)) {
     throw lineApiFail('LINEAPI_TOOL_FILE_MANAGED', `工具 id "${tool.tool_id}" 已被配置文件里的数据源占用`);
   }
@@ -104,7 +104,7 @@ export function updateLineTool(actor, lineId, toolId, patch = {}) {
     if (['line_id', 'tool_id', 'managed', 'created_at', 'updated_at', 'fingerprint'].includes(key)) continue;
     input[key] = OBJECT_KEYS.includes(key) && isPlainObject(value) ? deepMerge(base[key] || {}, value) : value;
   }
-  const { tool, contract } = validateToolSpec(input, lineApiSettings());
+  const { tool, contract } = validateToolSpec(input, { ...lineApiSettings(), agentParamDescriptions: true });
   assertCadenceCompatible(current, contract);
   const fingerprint = contractFingerprint(contract);
   const updated = registry.updateToolRow(current.tool_id, { tool, contract, fingerprint });

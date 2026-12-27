@@ -68,6 +68,14 @@ test('unbound or ambiguous legacy runs cannot acquire knowledge scope by alias o
   assert.deepEqual(normalizeKnowledgeBinding(bob, line_id), {
     lineId: line_id, knowledgePolicy: { mode: 'on_demand', own_line: true, references: [] }, datasetRefs: [],
   });
+  // A policy that omits `references` (the console's own call example) binds with an empty list;
+  // an explicit non-array is refused with a message that says what is wrong.
+  assert.deepEqual(normalizeKnowledgeBinding(bob, line_id, { mode: 'on_demand', own_line: true }), {
+    lineId: line_id, knowledgePolicy: { mode: 'on_demand', own_line: true, references: [] }, datasetRefs: [],
+  });
+  assert.throws(() => normalizeKnowledgeBinding(bob, line_id, { mode: 'on_demand', own_line: true, references: 'latest' }), {
+    code: 'KNOWLEDGE_REFERENCE_INVALID', message: 'knowledgePolicy.references must be an array of { asset_id, version } objects',
+  });
   insertRun('legacy-owner');
   assert.deepEqual(requireRunKnowledgeScope(alice, 'legacy-owner'), {
     run_id: 'legacy-owner', line_id: null, owner_user_id: alice.id, knowledge_policy: null, dataset_refs: null,

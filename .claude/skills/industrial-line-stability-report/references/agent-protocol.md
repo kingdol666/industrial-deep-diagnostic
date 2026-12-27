@@ -21,7 +21,7 @@
 4. **意图与场景识别**：确定被分析对象是什么——用户语境/本体 scene 显示非产线场景（能耗、环境、实验室流程等）时，把 `scenario` 写入 report_context；用户给了分析目标（想回答什么问题）时写 `objective`。两者驱动报告主语（产线/系统/对象三档自适应）与头部目标展示；都不给则脚本按本体 scene / line_id 自动推断。
 5. 明确告诉用户哪些协同输入可用：sentinel 基线、action_log（本期是否有人工调参）、doe_run（或是否加 `--doe-auto` 让 doe-analyzer 现场做观测分析）。缺席的协同项将在报告 degradations 中如实记录——不要为了凑数编造路径。
 6. 禁止读取/改写 benchmark ground truth（`scripts/benchmark/cases/benchmark_cases.json`）。
-7. **线绑定在线 API（`idd_linedata`）**：若运行工具目录含 `idd_linedata`，先 `list_sources` 查看本线工具的 `description`/`params`/`time_range`；**用户问题要求**产品型号/节点物理含义/测试性能/其他时间段数据，**或本线绑定了产品/测试性能类工具**（无人值守的定时/值守作业即属此列——这是稳定性诊断的默认上下文，不依赖问题措辞）时，用 `fetch_window` 按本次分析时间窗取数（每次执行最多 8 次）；返回的 `data_path` 直接作为补充分析输入读取。节点映射表必须用 `virtual_id` 对齐过程数据列，只引用表中的 `physical_meaning`/`unit`/`meaning_confidence`，不得臆造列含义；产品型号用于换型/分层，测试性能数据用于与过程窗口对齐。把补充 API 的路径、`request.range` 与关键读数写入运行报告/解读；**不得修改 `stability_analyzer.py` 产出的任何数值字段**。
+7. **线绑定在线 API（`idd_linedata`）**：若运行工具目录含 `idd_linedata`，先 `list_sources` 查看本线工具的 `description`/`params`/`time_range` 与调用标准（`agent_params`/`required_params`/`fixed`/`auto`/`call` 示例）；**用户问题要求**产品型号/节点物理含义/测试性能/其他时间段数据，**或本线绑定了产品/测试性能类工具**（无人值守的定时/值守作业即属此列——这是稳定性诊断的默认上下文，不依赖问题措辞）时，用 `fetch_window` 按本次分析时间窗取数（每次执行最多 8 次）；`params` 里**只放 `agent_params`**（`required_params` 必传；固定参数、鉴权头与窗口起止参数不传），需要调用方给值的接口按参数说明把业务条件映射成取值（如“夜班”→班次代码 `YS`、“拉伸段”→`stretch`），可照抄卡片里的 `call` 示例；返回的 `data_path` 直接作为补充分析输入读取。节点映射表必须用 `virtual_id` 对齐过程数据列，只引用表中的 `physical_meaning`/`unit`/`meaning_confidence`，不得臆造列含义；产品型号用于换型/分层，测试性能数据用于与过程窗口对齐。把补充 API 的路径、`request.range` 与关键读数写入运行报告/解读；**不得修改 `stability_analyzer.py` 产出的任何数值字段**。
 
 ## Phase 0.5 — 本体制备（ontology_prepare；analyzer 入口也会自动执行）
 

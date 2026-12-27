@@ -92,6 +92,51 @@ test('ambiguous or shell-composed commands stay bash calls', () => {
   for (const command of rejected) assert.equal(parseToolCommand(command), null, command);
 });
 
+test('output capture around a tool call does not hide it (live OMP rpc-ui form)', () => {
+  // Observed live 2026-12-27 (run 4331e802): four fetch_window calls were
+  // wrapped like this and rendered as plain bash in the event stream.
+  const observed = 'cd "D:/codes/myskills/idd-doe-impl" && mcp__idd_linedata_fetch_window -j \'{"source_id":"lekai_fw3_nodes_mapping"}\' > local://3.log 2>&1; cat "local://3.log" | head -c 2000';
+  const parsed = parseToolCommand(observed);
+  assert.equal(parsed.module, 'idd_linedata');
+  assert.equal(parsed.tool, 'fetch_window');
+  assert.deepEqual(parsed.input, { source_id: 'lekai_fw3_nodes_mapping' });
+  assert.equal(parsed.command, observed);
+  const adapted = adaptOmpAssistantMessage({
+    role: 'assistant',
+    content: [{ type: 'toolCall', id: 'call_9', name: 'bash', arguments: { command: observed } }],
+  });
+  const block = adapted.message.message.content[0];
+  assert.equal(block.name, 'idd_linedata.fetch_window');
+  assert.equal(block.transport, 'mcp-cli');
+  assert.equal(block.command, observed);
+  assert.equal(adapted.toolCalls[0].name, 'idd_linedata.fetch_window');
+  assert.deepEqual(block.input, { source_id: 'lekai_fw3_nodes_mapping' });
+
+  for (const command of [
+    `mcp__idd_linedata_fetch_window -j '{"source_id":"a"}' > local://4.log 2>&1`,
+    `mcp__idd_linedata_fetch_window -j '{"source_id":"a"}' >> out.json`,
+    `mcp__idd_memory_memory_search -j '{"query":"x"}' 2>&1 | head -c 1500`,
+    `mcp__idd_memory_memory_search -j '{"query":"x"}' > local://21.log; cat local://21.log`,
+    `mcp__idd_memory_memory_search -j '{"query":"x"}' > local://21.log 2>&1; cat "local://21.log" | tail -n 40`,
+  ]) {
+    assert.ok(parseToolCommand(command), command);
+  }
+});
+
+test('output plumbing that does more than move the output keeps the command a shell call', () => {
+  const rejected = [
+    `mcp__idd_memory_memory_get -j '{"ref_id":"r"}' > local://2.log; cat local://2.log | python -c "import json,sys;print(1)"`,
+    `mcp__idd_memory_memory_search -j '{"query":"x"}' > local://2.log; cat local://other.log`,
+    `mcp__idd_memory_memory_search -j '{"query":"x"}' > "$OUT"`,
+    `mcp__idd_memory_memory_search -j '{"query":"x"}' > local://2.log; rm -rf x`,
+    `mcp__idd_memory_memory_search -j '{"query":"x"}' > local://2.log && rm -rf x`,
+    `mcp__idd_memory_memory_search -j '{"query":"x"}' | grep y`,
+    `mcp__idd_memory_memory_search -j '{"query":"x"}' > local://2.log; cat local://2.log | head -f`,
+    `mcp__idd_memory_memory_search -j '{"query":"x"}' > ; cat x`,
+  ];
+  for (const command of rejected) assert.equal(parseToolCommand(command), null, command);
+});
+
 test('a leading cd into the project root does not hide the tool call', () => {
   // Observed live in the online acceptance: OMP anchored every MCP command.
   const parsed = parseToolCommand(

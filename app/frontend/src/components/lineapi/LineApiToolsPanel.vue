@@ -67,7 +67,17 @@
               </span>
             </template>
             <span v-if="tool.time_range">{{ $t('lines.lineapi.defaultHours', { hours: tool.time_range.default_hours }) }}</span>
-            <span v-if="tool.params?.length">{{ tool.params.map((param) => param.name).join(', ') }}</span>
+            <!-- The calling standard at a glance: what the Agent supplies (required starred), what is fixed, what the window fills. -->
+            <span v-if="tool.agent_params" class="tool-standard" :data-testid="`lineapi-standard-${tool.tool_id}`">
+              {{ $t('lines.lineapi.standardBrief', {
+                agent: tool.agent_params.length, required: tool.required_params.length,
+                fixed: tool.fixed?.params?.length || 0, auto: tool.auto?.length || 0,
+              }) }}
+              <span
+                v-for="param in tool.agent_params" :key="param.name" class="std-param" :class="{ req: param.required }"
+                :title="param.description" :data-testid="`lineapi-agent-param-${tool.tool_id}-${param.name}`"
+              >{{ param.label || param.name }}{{ param.required ? '*' : '' }}</span>
+            </span>
             <span v-if="tool.last_call">
               {{ $t('lines.lineapi.lastCall') }}:
               <b :class="tool.last_call.ok ? 'ok' : 'err'">{{ tool.last_call.ok ? 'OK' : tool.last_call.code }}</b>
@@ -265,6 +275,12 @@ watch(() => props.lineId, load, { immediate: true });
 .tool-meta { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; }
 .tool-meta .ok { color: var(--green); }
 .tool-meta .err { color: var(--red); }
+.tool-standard { display: inline-flex; gap: 0.25rem; flex-wrap: wrap; align-items: center; }
+.std-param {
+  font-family: var(--font-mono); font-size: 0.72rem; padding: 0 0.35rem; border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface2)); color: var(--text);
+}
+.std-param.req { font-weight: 700; }
 .tool-actions { display: flex; gap: 0.35rem; flex-wrap: wrap; justify-content: flex-end; max-width: 46%; }
 @media (max-width: 900px) {
   .tool-card { flex-direction: column; }

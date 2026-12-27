@@ -113,7 +113,11 @@ test('the run catalog indexes this line\'s sources with typed parameters and the
   const runtime = await bindToolRuntime({ run: RUN, actor, lineActor: actor });
   t.after(() => runtime.close());
   assert.equal(runtime.mode, 'claude-inprocess');
-  assert.match(runtime.catalog, /- `agent_trend` — 纵拉趋势: 纵拉段温度与压力趋势（分钟级） \[window · default 1h · params: tag\*\]/);
+  // method + body encoding, default window, then the agent params with their location.
+  assert.match(runtime.catalog, /- `agent_trend` — 纵拉趋势: 纵拉段温度与压力趋势（分钟级） \[window · POST\+json · default 1h · agent params: tag\*\(query\)\]/);
+  // The catalog teaches the calling standard: pass only agent params, never fixed / auto ones.
+  assert.match(runtime.catalog, /calling standard/i);
+  assert.match(runtime.catalog, /never pass them/i);
   assert.match(runtime.catalog, /00_input\/data/);
 
   // An unbound (or unauthorized) run gets the honest empty index, not a crash.
@@ -146,7 +150,8 @@ test('list_sources → fetch_window over the mounted MCP server lands the CSV in
   assert.equal(missingBody.ok, false);
   assert.equal(missingBody.code, 'LINEAPI_PARAM_REQUIRED');
   assert.equal(missingBody.hint, '补充 tag，或提供 range');
-  assert.deepEqual(missingBody.details, { param: 'tag' });
+  // One refusal names every missing parameter and where each one goes.
+  assert.deepEqual(missingBody.details, { param: 'tag', missing: ['tag'], in: { tag: 'query' } });
 
   const pulled = await client.callTool({
     name: 'fetch_window',

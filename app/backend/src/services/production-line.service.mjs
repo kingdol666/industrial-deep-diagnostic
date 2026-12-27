@@ -207,8 +207,14 @@ export function listLineRunBindings(actor, lineId, options) {
   return listBindings.all(lineId, lineId, ...page(options));
 }
 
-function versionRefs(value, code) {
-  if (!Array.isArray(value) || value.length > MAX_REFS) fail(400, code, `At most ${MAX_REFS} version references are allowed`);
+// An omitted list is empty (a client that says nothing references nothing);
+// only an explicit non-array is refused — with a message that says so, not
+// the "at most N" one (2026-12-28: the bench's copy-ready call example omitted
+// `references` and was answered "At most 8 version references are allowed").
+function versionRefs(value, code, field) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) fail(400, code, `${field} must be an array of { asset_id, version } objects`);
+  if (value.length > MAX_REFS) fail(400, code, `At most ${MAX_REFS} version references are allowed`);
   return value.map((ref) => {
     const version = positiveId(ref?.version);
     if (!ref || typeof ref !== 'object' || Array.isArray(ref)
@@ -258,9 +264,9 @@ export function normalizeKnowledgeBinding(actor, lineId, knowledgePolicy, datase
     lineId,
     knowledgePolicy: {
       mode: policy.mode, own_line: policy.own_line,
-      references: versionRefs(policy.references, 'KNOWLEDGE_REFERENCE_INVALID'),
+      references: versionRefs(policy.references, 'KNOWLEDGE_REFERENCE_INVALID', 'knowledgePolicy.references'),
       ...(shared !== undefined ? { shared } : {}),
     },
-    datasetRefs: versionRefs(datasetRefs === undefined ? [] : datasetRefs, 'DATASET_REFERENCE_INVALID'),
+    datasetRefs: versionRefs(datasetRefs, 'DATASET_REFERENCE_INVALID', 'datasetRefs'),
   };
 }

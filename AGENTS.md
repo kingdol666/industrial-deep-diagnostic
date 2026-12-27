@@ -282,6 +282,26 @@ tab **API 工具** / `lineapi`, a new-syntax YAML entry under `integrations.data
   quick-screen; paths restricted to the data cache or this run's `00_input`). The module declares
   `safeErrorCodes` so typed errors cross MCP as `{ ok:false, code, message, retryable, hint }`; the
   system-prompt tool index lists the line's sources. Protocol W (`industrial-watch-dispatch`) updated.
+- **Calling standard (2026-12-27)** — one rule, applied in `line-api/contract.mjs` (`describeParam` /
+  `callingStandard`), classifies every parameter as `agent` (the Agent supplies it; `required` = mandatory),
+  `fixed` (template or default — the tool carries it; an explicit value overrides it for one call) or
+  `auto` (the `time_range` start/end, filled from `range`). Fixed request headers and the auth header are
+  `fixed.headers`. Params carry `label` (display name), `unit`, `example`, `max_length` and `description`;
+  **saving** a definition (console create/update, bench draft — `agentParamDescriptions: true`) refuses a
+  required Agent parameter without a description, while registry loads and deployment files stay lenient.
+  `list_sources` cards, the system-prompt index (`[window · POST+json · default 6h · agent params: tag*(query) ·
+  fixed: plant]`), the console tool list and the data-source view all publish the same standard plus a
+  ready-to-copy `call` (`{ tool:'fetch_window', source_id, params?, range? }` holding only agent params).
+  The Agent passes ONLY agent params in `fetch_window.params`; `LINEAPI_PARAM_REQUIRED` names every missing
+  parameter in one refusal (`details.missing` + `details.in`). The OMP block adapter also reclassifies a tool
+  command wrapped in pure output plumbing (`> local://3.log 2>&1; cat local://3.log | head -c 2000`) as the
+  semantic tool call it is (`canonical.mjs` `stripOutputCapture`). Editor: per-row class badge, Agent-facing
+  fields, row-level contract problems before save, a three-column calling-standard panel with a copyable call;
+  bench: inputs grouped agent / fixed (a fixed param starts empty — typing overrides it for the test), class
+  counts, an origin column in the sources table, and the Agent call generated from the tested values.
+  The bench's copy-ready business calls state `knowledgePolicy.references: []` explicitly; an omitted
+  list binds as empty (only an explicit non-array is refused, 2026-12-28).
+  Tests: `test/line-api-calling-standard.test.mjs`, `test/blocks-adapter.test.mjs`, frontend contract.
 - **REST**: console `GET/POST/PATCH/DELETE /api/lines/:lineId/api-tools`, `POST …/:toolId/test`
   (real request, lands nothing), `POST …/:toolId/pull`, `GET …/:toolId/calls`, `GET …/cache`,
   `POST …/cache/sweep`; writes require `req.auth_type === 'session'` (API tokens read/pull →

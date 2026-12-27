@@ -162,6 +162,14 @@ export function toolListView(tool, { withContract = false } = {}) {
     profile: contract.response.mode === 'file' ? 'file' : contract.dataset.profile,
     params: described.params,
     time_range: described.time_range || null,
+    // The calling standard as the Agent reads it (list_sources): what it must
+    // pass, what is fixed on the tool, what the window fills, and a call example.
+    agent_params: described.agent_params,
+    required_params: described.required_params,
+    fixed: described.fixed,
+    auto: described.auto,
+    body_encoding: described.body_encoding,
+    call: described.call,
     default_intent: contract.dataset.defaultIntent,
     sample_interval_s: contract.dataset.sampleIntervalS,
     auth_state: describeAuthState(contract),

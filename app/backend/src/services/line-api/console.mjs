@@ -34,7 +34,7 @@ export function draftTool(spec, lineId, settings = {}) {
   input.name = typeof input.name === 'string' && input.name.trim() ? input.name.trim() : toolId;
   input.description = typeof input.description === 'string' && input.description.trim() ? input.description.trim() : toolId;
   input.enabled = true;
-  const { tool, contract } = validateToolSpec(input, settings);
+  const { tool, contract } = validateToolSpec(input, { ...settings, agentParamDescriptions: settings.agentParamDescriptions !== false });
   return {
     tool_id: tool.tool_id, line_id: lineId, name: tool.name, description: tool.description,
     enabled: true, managed: 'ui', contract, fingerprint: null, draft: true,
@@ -49,6 +49,9 @@ export function issueOf(err) {
     message: String(err?.message || err || '工具定义不合法'),
     path: err?.details?.path || null,
     param: err?.details?.param || null,
+    // LINEAPI_PARAM_REQUIRED names every missing parameter (and where each goes).
+    missing: Array.isArray(err?.details?.missing) ? err.details.missing : null,
+    in: err?.details?.in && typeof err.details.in === 'object' ? err.details.in : null,
     expected: err?.details?.expected || null,
     hint: err?.hint || entry?.hint || null,
     retryable: Boolean(err?.retryable ?? entry?.retryable),
@@ -135,13 +138,7 @@ export async function preflight({ tool, params, range, now = Date.now(), env = p
     }
   }
   if (request) {
-    out.request = { ...request.redacted };
-    // The audit-safe copy masks a credential header whole (`***`). For the
-    // person at the bench the scheme is worth seeing, so it is put back around
-    // the mask — still never the value.
-    const auth = contract.request.auth || { type: 'none' };
-    if (auth.type === 'bearer' && 'Authorization' in out.request.headers) out.request.headers.Authorization = 'Bearer ***';
-    if (auth.type === 'basic' && 'Authorization' in out.request.headers) out.request.headers.Authorization = 'Basic ***';
+    out.request = presentRequest(request.redacted, contract.request.auth);
     out.params = request.resolutions;
     out.window = request.window
       ? { start: new Date(request.window.start).toISOString(), end: new Date(request.window.end).toISOString(), hours: Number(request.window.hours.toFixed(4)) }
@@ -156,6 +153,21 @@ export async function preflight({ tool, params, range, now = Date.now(), env = p
     out.curl = curlOf(contract, request);
   }
   out.ok = out.issues.length === 0;
+  return out;
+}
+
+/**
+ * The request as the person at the bench reads it. The audit-safe copy masks a
+ * credential header whole (`***`); the scheme is worth seeing, so it is put
+ * back around the mask — still never the value. Pre-flight and the test call
+ * show the same shape.
+ */
+function presentRequest(redacted, auth) {
+  const out = { ...redacted };
+  out.headers = { ...(redacted.headers || {}) };
+  const type = auth?.type || 'none';
+  if (type === 'bearer' && 'Authorization' in out.headers) out.headers.Authorization = 'Bearer ***';
+  if (type === 'basic' && 'Authorization' in out.headers) out.headers.Authorization = 'Basic ***';
   return out;
 }
 
@@ -210,7 +222,7 @@ export function testDebug({ tool, callId, request, exchange = null, material = n
   return {
     tool_id: tool.tool_id,
     call_id: callId,
-    request: request ? { ...request.redacted } : null,
+    request: request ? presentRequest(request.redacted, tool.contract.request.auth) : null,
     params: request?.resolutions || [],
     window: request?.window
       ? { start: new Date(request.window.start).toISOString(), end: new Date(request.window.end).toISOString(), hours: Number(request.window.hours.toFixed(4)) }

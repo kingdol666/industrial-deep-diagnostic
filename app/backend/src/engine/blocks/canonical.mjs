@@ -110,6 +110,65 @@ export function stripShellDecoration(tokens) {
 const hasMeta = (tokens) => tokens.some((token) => META_TOKENS.has(token)
   || token.includes('$(') || token.includes('`'));
 
+/** A plain path-like word: no variable, glob or substitution. */
+const FILE_WORD = /^[A-Za-z0-9_.:@/+,-]+$/;
+const PLUMBING_OPS = new Set(['>', '>>', '2>&1', ';', '|']);
+
+/**
+ * Remove the output capture a model wraps around a tool command, when the
+ * whole remainder is nothing but plumbing (live OMP rpc-ui form, 2026-12-27):
+ *   mcp__idd_linedata_fetch_window -j '{…}' > local://3.log 2>&1; cat "local://3.log" | head -c 2000
+ * OMP spills large tool outputs into `local://N.log` files the model then
+ * prints back; the tail moves output around and changes nothing about the
+ * call. Accepted tail grammar, nothing else:
+ *   [>|>> FILE] [2>&1] [; cat SAME-FILE] [| head|tail [-c N | -n N | -N]]
+ * Another program, a different file or a variable in the tail returns null and
+ * the command stays a shell call.
+ */
+function stripOutputCapture(tokens) {
+  const start = tokens.findIndex((token, i) => i > 0 && PLUMBING_OPS.has(token));
+  if (start < 0) return tokens;
+  const tail = tokens.slice(start);
+  let captured = null;
+  let expectSegment = true;
+  let afterPipe = false;
+  let i = 0;
+  while (i < tail.length) {
+    const token = tail[i];
+    if (token === ';' || token === '|') {
+      // `;` only chains the print-back of what was captured; `|` feeds a viewer.
+      if (expectSegment || (token === ';' && !captured)) return null;
+      afterPipe = token === '|';
+      expectSegment = true;
+      i += 1;
+      continue;
+    }
+    if (token === '>' || token === '>>') {
+      const file = tail[i + 1];
+      if (!file || !FILE_WORD.test(file)) return null;
+      captured = file;
+      i += 2;
+      if (tail[i] === '2>&1') i += 1;
+    } else if (token === '2>&1') {
+      i += 1;
+    } else if (token === 'cat' && captured && tail[i + 1] === captured) {
+      i += 2;
+    } else if ((token === 'head' || token === 'tail') && afterPipe) {
+      i += 1;
+      if (tail[i] === '-c' || tail[i] === '-n') {
+        if (!isCount(tail[i + 1])) return null;
+        i += 2;
+      } else if (isCount(tail[i])) {
+        i += 1;
+      }
+    } else {
+      return null;
+    }
+    expectSegment = false;
+  }
+  return expectSegment ? null : tokens.slice(0, start);
+}
+
 /** Minimal shell tokenizer: single/double quotes, backslash escapes. */
 export function tokenizeCommand(command) {
   const tokens = [];
@@ -148,7 +207,13 @@ export function parseToolCommand(command) {
   if (text.includes('\n') || text.includes('\r') || text.includes('`')) return null;
   const rawTokens = tokenizeCommand(text);
   if (!rawTokens || rawTokens.length === 0) return null;
-  let tokens = stripShellDecoration(rawTokens);
+  // The tokenizer splits on whitespace only; a `;` glued to the previous word
+  // (`> out.log; cat out.log`) is still a command separator to the shell.
+  const unglued = rawTokens.flatMap((token) => {
+    const glued = /^([A-Za-z0-9_.:@/+,>&-]+)?;$/.exec(token);
+    return glued ? [...(glued[1] ? [glued[1]] : []), ';'] : [token];
+  });
+  let tokens = stripShellDecoration(unglued);
   // OMP habitually anchors the command at the project root:
   //   cd "<project>" && mcp__idd_memory_memory_search -j '{...}'
   // The `cd` segment does not change what runs; drop one leading cd so the
@@ -156,6 +221,12 @@ export function parseToolCommand(command) {
   // the tool command is still refused by hasMeta below.
   if (tokens[0] === 'cd' && tokens[2] === '&&') tokens = tokens.slice(3);
   else if (tokens[0] === 'cd' && tokens[1] === '/d' && tokens[3] === '&&') tokens = tokens.slice(4);
+  // Output plumbing around the call (capture to a file, print it back) is
+  // dropped when the WHOLE remainder is that plumbing; anything else composed
+  // after the tool command is still refused by hasMeta below.
+  const uncaptured = stripOutputCapture(tokens);
+  if (!uncaptured) return null;
+  tokens = uncaptured;
   if (tokens.length === 0 || hasMeta(tokens)) return null;
   const parts = toolNameParts(tokens[0]);
   if (!parts) return null;

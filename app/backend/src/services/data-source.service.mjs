@@ -107,6 +107,14 @@ function sourceView(tool) {
       ? { start_param: contract.timeRange.startParam, end_param: contract.timeRange.endParam, default_hours: contract.timeRange.defaultHours }
       : null,
     has_contract: true,
+    // The calling standard surfaced to the Agent (fixed / auto / agent split).
+    agent_params: described.agent_params,
+    required_params: described.required_params,
+    fixed: described.fixed,
+    auto: described.auto,
+    method: described.method,
+    body_encoding: described.body_encoding,
+    call: described.call,
   };
 }
 

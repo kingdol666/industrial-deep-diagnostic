@@ -43,7 +43,7 @@
 |---|---|---|
 | 身份 | `tool_id`、`name`、`description` | `tool_id` 为稳定小写标识；`description` 要告诉 Agent **何时调用、返回什么、典型字段/单位**（≤400 字），不是给人看的宣传语 |
 | 请求 | `request.method`（GET/POST）、`url`、`auth`、`headers`、`body.encoding`（json/form/none） | 仅 http/https；凭证只允许 `env:VAR` 引用（前缀白名单 `LINE_API_`）；出站地址需在 `allow_hosts` 内 |
-| 输入参数 | `params[]`：`name`、`in`（query/body/path/header）、`type`（string/number/boolean/datetime/enum）、`required`、`default`、`template`、`format`、`options`、`max_length`、`description` | 每个参数都必须有业务可读的 `description`；Agent 只能传声明过的参数 |
+| 输入参数 | `params[]`：`name`、`in`（query/body/path/header）、`type`（string/number/boolean/datetime/enum）、`required`、`default`、`template`、`format`、`options`、`max_length`、`description`、`label`、`unit`、`example` | 每个参数都必须有业务可读的 `description`；`label`（中文名）、`unit`、`example`（示例值）是给 Agent 看的；Agent 只能传声明过的参数（见 2.3 调用标准） |
 | 时间窗 | `time_range: {start_param, end_param, default_hours}` | 起止参数自动成为 `datetime` + `{{start}}`/`{{end}}` 模板；Agent 用 `range:{start,end}` 或 `range:{hours}` 指定窗口；跨度上限 720h |
 | 返回处理 | `response.mode`（dataset/file）、`kind`（csv_file/json_records/json_columns/file_url/raw/auto）、`encoding`（auto/utf-8/gbk/gb18030）、`delimiter`、`header_row`、`skip_footer_rows`、`success_path`、`message_path`、`records_path`、`url_path`、`time_column`、`time_format`、`column_map`、`max_bytes`、`timeout_ms` | JSON 记录类必须声明 `records_path` 与 `success_path`；系统统一归一化为 UTF-8 逗号 CSV 数据集给下游/Agent |
 | 数据集语义 | `dataset.profile`（window/table）、`sample_interval_s`、`strict_cadence`、`min_rows`、`max_missing_ratio`、`timezone`、`units`、`spec_limits`、`weights`、`default_intent`、`stale_after_s`、`product` | `window` 做窗口完整性/采样节拍/缺失率校验；`table` 做表头/行宽校验；`default_intent` 用于定时/值守 |
@@ -69,6 +69,29 @@ JSON 记录类 API 推荐统一形状（所有四类 API 均可采用）：
 - 响应归一化支持 CSV / JSON records / JSON columns / 文件 URL / raw 文件；不解析 xlsx/zip 内容（xlsx 可走 `file` 模式由预处理 skill 转换）。
 - `table` profile 不支持增量水位（增量只对 `window` 时间序列表生效）；`table` + `time_range` 仍可用显式 `range` 取数。
 - 所有 dataset 最终以 UTF-8 CSV 交给分析技能；`window` profile 会生成 `report_context.json`/`manifest.json` 旁路文件，`table` profile 生成 `manifest.json`。
+
+### 2.3 参数调用标准（2026-12-27）：固定的固定，该 Agent 传的才让 Agent 传
+
+每个参数按来源恰好归入一类，规则由后端一处裁定（`contract.mjs` 的 `callingStandard`），控制台、`list_sources`、测试台读到的都是同一份：
+
+| 类别 | 判定 | Agent 怎么做 |
+|---|---|---|
+| `auto` 窗口自动 | 名字等于 `time_range.start_param` / `end_param` | 不传；由 `range: {start,end}` 或 `range: {hours}` 填充 |
+| `fixed` 固定 | 带 `template`（如 `{{now-1h}}`）或带 `default` | 不传；工具自己带上（显式传入可临时覆盖） |
+| `agent` Agent 传入 | 其余全部（`required` 表示必填） | 只传这些，按 `name` 放进 `fetch_window` 的 `params`；每个都带 `description`（是什么、取什么值）、可选 `label` / `unit` / `example` / `options` |
+
+- 固定请求头（`request.headers`，如 `X-Plant-Zone: MDO`）与鉴权头（`auth`）同属 `fixed.headers`，Agent 永不传；凭证只能是 `env:` 引用。
+- **保存时强制**：`required` 且需要 Agent 传入的参数必须填写 `description`（控制台保存、测试台草稿严格；已部署的配置文件与历史定义照常加载，升级不受影响）。其余约束同前：`required` 与 `default` 不能并存、GET 无 body 参数、`in: path` 必须对应 URL 占位、`unit` 仅 string/number/datetime、`example` 必须符合类型与 `options`/`max_length`。
+- 统一调用形态：Agent 只需关心**工具名 + `agent_params`**。`list_sources` 的每张卡片带 `agent_params`、`required_params`、`fixed`、`auto`、`method` / `body_encoding` 和一份可照抄的 `call` 示例：
+
+  ```json
+  { "tool": "fetch_window", "source_id": "lekai_fw3_qc_query",
+    "params": { "line_no": "FW3", "product_model": "PG31DS", "grade": "B", "defect": "film_points", "X-Shift-Code": "YS" },
+    "range": { "start": "<YYYY-MM-DD HH:mm:ss>", "end": "<YYYY-MM-DD HH:mm:ss>" } }
+  ```
+
+  `params` 里只放 `agent` 类参数；值按定义落到请求头 / 查询串 / JSON 体 / 表单体 / 路径，Agent 不需要知道接口怎么拼。
+- 缺参一次说全：`LINEAPI_PARAM_REQUIRED` 的 `details.missing` 列出**全部**缺失的必填参数，`details.in` 给出各自位置，一次重试即可补齐；未知参数 `LINEAPI_PARAM_UNKNOWN` 给出允许清单，非法取值 `LINEAPI_PARAM_INVALID` 给出允许取值。
 
 ---
 
@@ -190,12 +213,13 @@ JSON 记录类 API 推荐统一形状（所有四类 API 均可采用）：
 
 ## 6. Agent 标准工作流（真实诊断中的取数步骤）
 
-1. 读系统提示中的本线工具索引（或调用 `idd_linedata.list_sources`），确认本线可用 source、参数和返回类型。
-2. 按问题中的时间窗调用 `fetch_window`：
+1. 读系统提示中的本线工具索引（或调用 `idd_linedata.list_sources`），确认本线可用 source、**调用标准**（`agent_params` / `required_params` / `fixed` / `auto` / `call` 示例）和返回类型。
+2. 按问题中的时间窗调用 `fetch_window`，`params` 里**只放 `agent_params`**（固定参数、鉴权头与窗口参数都不传）：
    - `lekai_fw3_nodes_mapping`（无参数）→ 读映射表，建立 `virtual_id → physical_meaning/unit/meaning_confidence` 字典；
    - `lekai_fw3_products` + `range:{start,end}` → 识别时段内产品牌号切换；
    - `lekai_fw3_test_performance` + `range:{start,end}` → 取测试性能/缺陷读数；
-   - `lekai_fw3_mdo_process` + `range:{start,end}`（若主输入即为线默认预拉取，可直接使用主输入 `data_path`，也可再取子窗口验证）→ 连续过程数据。
+   - `lekai_fw3_mdo_process` + `range:{start,end}`（若主输入即为线默认预拉取，可直接使用主输入 `data_path`，也可再取子窗口验证）→ 连续过程数据；
+   - 需要调用方给值的接口（如 `lekai_fw3_qc_query`、`lekai_fw3_batch_defects`）→ 按 `call` 示例填 `params`，业务条件（“夜班”“拉伸段”）按参数说明映射成取值（`YS`、`stretch`），必传的请求头参数也放在 `params` 里。
 3. 将返回的 `data_path` 作为分析输入；不要整表粘贴进提示词。涉及列含义、单位、置信度时，只引用节点映射表内容，不臆造。
 4. 分析结论中把产品型号时间线、过程参数异常、测试性能指标对齐同一时间窗；对 `meaning_confidence=INFERRED` 的语义必须保留推断限定。
 5. 所有取数调用在 `line_api_calls` 可审计；失败返回 `{ ok:false, code, retryable, hint }`，按 hint 修正参数/窗口，不更换 URL。

@@ -28,6 +28,9 @@ const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie']);
 
 const Scalar = z.union([z.string().max(2000), z.number(), z.boolean()]);
 
+// One request parameter. `example` / `unit` / `label` exist for the Agent: a
+// parameter the Agent must supply carries a human-readable meaning and a
+// sample value, so the model fills it correctly without seeing the contract.
 const Param = z.object({
   name: z.string().regex(PARAM_NAME),
   in: z.enum(['query', 'body', 'path', 'header']).default('query'),
@@ -39,6 +42,9 @@ const Param = z.object({
   options: z.array(z.string().min(1).max(80)).min(1).max(50).optional(),
   max_length: z.number().int().min(1).max(4000).optional(),
   description: z.string().max(200).default(''),
+  label: z.string().trim().min(1).max(60).optional(),
+  unit: z.string().trim().min(1).max(30).optional(),
+  example: Scalar.optional(),
 }).strict();
 
 const EnvRef = z.string().regex(ENV_REF);
@@ -154,8 +160,9 @@ function schemaErrors(err) {
   }));
 }
 
-function semantic(contract, { managed, secretEnvPrefixes, defaultTimezone }) {
+function semantic(contract, { managed, secretEnvPrefixes, defaultTimezone, agentParamDescriptions = false }) {
   const fail = (path, message) => { throw contractInvalid(path, message); };
+  const options = { agentParamDescriptions };
   const { request, params, time_range: timeRange, response, dataset } = contract;
   if (managed !== 'file' && request.tls_insecure_skip_verify === true) {
     fail('request.tls_insecure_skip_verify', '界面创建的工具不能跳过证书校验');
@@ -186,6 +193,10 @@ function semantic(contract, { managed, secretEnvPrefixes, defaultTimezone }) {
   }
 
   const names = new Set();
+  // The window start/end parameters are filled by the engine from the time
+  // window — never something the Agent has to describe or supply.
+  const windowParamNames = new Set(timeRange ? [timeRange.start_param, timeRange.end_param] : []);
+  const isWindowParam = (param) => windowParamNames.has(param.name);
   for (const param of params) {
     const at = `params.${param.name}`;
     if (names.has(param.name)) fail(at, '参数名重复');
@@ -206,6 +217,20 @@ function semantic(contract, { managed, secretEnvPrefixes, defaultTimezone }) {
         fail(at, `不允许用参数设置请求头 ${param.name}`);
       }
     }
+    // A parameter the Agent must supply needs a meaning it can act on. Enforced
+    // only when a definition is SAVED or tested in the console
+    // (`agentParamDescriptions: true`): definitions already stored or coming
+    // from deployment files keep loading after an upgrade.
+    const agentSupplied = param.required && param.default === undefined && param.template === undefined && !isWindowParam(param);
+    if (agentSupplied && options.agentParamDescriptions && !String(param.description || '').trim()) {
+      fail(`${at}.description`, `参数 ${param.name} 需要 Agent 传入，必须填写参数说明（它是什么、取什么值）`);
+    }
+    if (param.unit !== undefined && !['number', 'string', 'datetime'].includes(param.type)) fail(`${at}.unit`, '只有 string / number / datetime 参数可以有单位');
+    if (param.example !== undefined && param.type === 'number' && typeof param.example !== 'number') fail(`${at}.example`, '示例值必须是数字');
+    if (param.example !== undefined && param.type === 'boolean' && typeof param.example !== 'boolean') fail(`${at}.example`, '示例值必须是布尔');
+    if (param.example !== undefined && param.type === 'datetime' && typeof param.example !== 'string') fail(`${at}.example`, '示例值必须是时间字符串');
+    if (param.example !== undefined && param.type === 'enum' && !param.options.includes(String(param.example))) fail(`${at}.example`, '示例值必须是 options 之一');
+    if (param.example !== undefined && param.type === 'string' && param.max_length && String(param.example).length > param.max_length) fail(`${at}.example`, '示例值超过 max_length');
   }
 
   let resolvedTimeRange = null;
@@ -364,7 +389,11 @@ export function validateToolSpec(input, options = {}) {
   const { tool_id, name, description, enabled, ...contractInput } = spec;
   // `managed` decides the few things a deployment file may declare and the
   // console may not (today: skipping TLS verification).
-  const contract = semantic(contractInput, { managed: options.managed === 'file' ? 'file' : 'ui', ...common });
+  const contract = semantic(contractInput, {
+    managed: options.managed === 'file' ? 'file' : 'ui', ...common,
+    // Console saves and bench drafts: a parameter the Agent must supply carries a description.
+    agentParamDescriptions: options.agentParamDescriptions === true,
+  });
   return { tool: { tool_id, name, description, enabled }, contract };
 }
 
@@ -454,6 +483,8 @@ export function contractToSpec(contract) {
       required: param.required ? true : undefined,
       default: param.default, template: param.template, format: param.format,
       options: param.options, max_length: param.max_length, description: param.description || undefined,
+      // Agent-facing meaning: survives the round trip to the editor and the registry.
+      label: param.label, unit: param.unit, example: param.example,
     })),
     time_range: contract.timeRange
       ? { start_param: contract.timeRange.startParam, end_param: contract.timeRange.endParam, default_hours: contract.timeRange.defaultHours }
@@ -480,16 +511,96 @@ export function describeAuthState(contract, env = process.env) {
   return envRefs(contract).map((name) => ({ ref: `env:${name}`, set: typeof env[name] === 'string' && env[name] !== '' }));
 }
 
+/**
+ * How ONE parameter is presented to the Agent.
+ *   fixed  — set on the tool (default / time template / fixed header): the Agent never passes it.
+ *   auto   — filled by the engine from the time window (`range`): pass `range`, not the parameter.
+ *   agent  — the Agent supplies it: `required` says whether it must.
+ */
+export function describeParam(param, windowNames = new Set()) {
+  const card = { name: param.name, in: param.in, type: param.type };
+  if (param.label) card.label = param.label;
+  if (param.description) card.description = param.description;
+  if (param.unit) card.unit = param.unit;
+  if (param.options) card.options = param.options;
+  if (param.max_length) card.max_length = param.max_length;
+  if (windowNames.has(param.name)) {
+    return { ...card, origin: 'auto', required: false, filled_by: 'range' };
+  }
+  if (param.template !== undefined) return { ...card, origin: 'fixed', filled_by: 'template', template: param.template };
+  if (param.default !== undefined) return { ...card, origin: param.required ? 'agent' : 'fixed', required: Boolean(param.required), ...(param.default !== undefined ? { default: param.default } : {}) };
+  return { ...card, origin: 'agent', required: Boolean(param.required), ...(param.example !== undefined ? { example: param.example } : {}) };
+}
+
+/**
+ * The Agent-facing calling standard of one tool. The Agent cares about the
+ * tool name and the `agent` parameters only; everything fixed is listed so it
+ * knows what is already taken care of, and `call` is a ready-to-copy example.
+ */
+export function callingStandard(tool) {
+  const { contract } = tool;
+  const windowNames = new Set(contract.timeRange ? [contract.timeRange.startParam, contract.timeRange.endParam] : []);
+  const cards = contract.params.map((param) => describeParam(param, windowNames));
+  const agentParams = cards.filter((card) => card.origin === 'agent');
+  const requiredNames = agentParams.filter((card) => card.required).map((card) => card.name);
+  const exampleParams = Object.fromEntries(agentParams.map((card) => {
+    const param = contract.params.find((p) => p.name === card.name);
+    const value = param.example !== undefined ? param.example : (param.options ? param.options[0] : undefined);
+    return value === undefined ? [card.name, `<${card.type}>`] : [card.name, value];
+  }));
+  const encoding = contract.request.method === 'POST' ? (contract.request.body.encoding || 'json') : 'none';
+  const fixedHeaders = [
+    ...Object.keys(contract.request.headers || {}),
+    ...(contract.request.auth.type === 'bearer' ? ['Authorization'] : []),
+    ...(contract.request.auth.type === 'basic' ? ['Authorization'] : []),
+    ...(['api_key', 'header'].includes(contract.request.auth.type) && contract.request.auth.in !== 'query' ? [contract.request.auth.name] : []),
+  ];
+  return {
+    source_id: tool.tool_id,
+    name: tool.name,
+    description: tool.description,
+    method: contract.request.method,
+    body_encoding: encoding,
+    returns: contract.response.mode === 'file'
+      ? '原文件（由预处理 skill 转换）'
+      : ((contract.dataset.profile === 'window' && contract.response.mode === 'dataset') ? 'CSV 时间序列窗口' : '普通数据表（CSV）'),
+    profile: contract.dataset.profile,
+    // What the Agent must / may pass, with meaning, unit, options and a sample.
+    agent_params: agentParams,
+    required_params: requiredNames,
+    // Set on the tool — listed so the Agent does not try to pass them.
+    fixed: {
+      headers: fixedHeaders,
+      params: cards.filter((card) => card.origin === 'fixed').map((card) => ({ name: card.name, in: card.in, filled_by: card.filled_by ?? 'default', ...(card.default !== undefined ? { value: card.default } : {}) })),
+    },
+    auto: cards.filter((card) => card.origin === 'auto').map((card) => ({ name: card.name, in: card.in, filled_by: 'range' })),
+    ...(contract.timeRange ? { time_range: { start_param: contract.timeRange.startParam, end_param: contract.timeRange.endParam, default_hours: contract.timeRange.defaultHours } } : {}),
+    call: {
+      tool: 'fetch_window',
+      source_id: tool.tool_id,
+      ...(agentParams.length ? { params: exampleParams } : {}),
+      ...(contract.timeRange ? { range: { start: '<YYYY-MM-DD HH:mm:ss>', end: '<YYYY-MM-DD HH:mm:ss>' } } : {}),
+    },
+  };
+}
+
 /** Compact, model-facing description used by the catalog index and `list_sources`. */
 export function describeTool(tool) {
   const { contract } = tool;
+  const standard = callingStandard(tool);
+  const windowNames = new Set(contract.timeRange ? [contract.timeRange.startParam, contract.timeRange.endParam] : []);
   const params = contract.params.map((param) => ({
     name: param.name,
     in: param.in,
     type: param.type,
     required: param.required,
+    // The origin tells the model whether it has to pass this parameter.
+    origin: describeParam(param, windowNames).origin,
     ...(param.default !== undefined ? { default: param.default } : {}),
     ...(param.options ? { options: param.options } : {}),
+    ...(param.label ? { label: param.label } : {}),
+    ...(param.unit ? { unit: param.unit } : {}),
+    ...(param.example !== undefined ? { example: param.example } : {}),
     description: param.description || '',
   }));
   const isWindow = contract.dataset.profile === 'window' && contract.response.mode === 'dataset';
@@ -513,5 +624,7 @@ export function describeTool(tool) {
     response_kind: contract.response.kind,
     sample_interval_s: contract.dataset.sampleIntervalS,
     default_intent: contract.dataset.defaultIntent,
+    // The calling standard (one walk): what the Agent passes, what is fixed, what is automatic.
+    ...standard,
   };
 }

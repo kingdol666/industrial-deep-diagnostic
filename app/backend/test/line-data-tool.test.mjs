@@ -104,8 +104,11 @@ test('without an authorized actor nothing is listed — the agent never sees a s
 test('the system-prompt index lists this line\'s sources with their parameters', () => {
   const { mod } = moduleWith();
   const text = mod.prompt({});
-  assert.match(text, /- `line_a_dcs` — A 线 DCS: 纵拉段趋势 \[window · default 1h · params: tag\*\]/);
+  // The index states the calling standard: only agent params are listed, with
+  // their location, required ones starred; fixed params are named as fixed.
+  assert.match(text, /- `line_a_dcs` — A 线 DCS: 纵拉段趋势 \[window · default 1h · agent params: tag\*\(query\)\]/);
   assert.equal(text.includes('other_line'), false);
+  assert.match(text, /never pass/i);
   assert.match(text, /00_input\/data/);
   assert.match(moduleWith({ sources: [] }).mod.prompt({}), /No line data source is configured/);
   // A failing registry never blocks the spawn: the index degrades to "call list_sources".
