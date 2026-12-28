@@ -53,7 +53,8 @@ confirming→exploiting（假顶点回退）；任意活跃态→`paused`（连�
 | `02_rounds/R00n/trial_result.json` | AWS/人工回报（status=completed/failed/partial/safety_aborted/late） |
 | `conclusions/optimization_conclusion.json` | converge 产出：双门槛细节 + 轮次史 |
 | `conclusions/recipe.json` | 收敛配方（final_setpoints + guardrails 包络 + usage_rules） |
-| `report.md` | 中文报告 |
+| `report.md` | 中文报告（converge 末尾逐字追加 `## 历史案例对照（案例回溯）`：本配方的设定点 vs 产线案例库里的历史分析） |
+| `case_recall/` | 历史案例回溯（`industrial-case-recall`，converge 内自动执行）：`prior_cases.md` 参考 · `chapter.md` / `chapter.html` 报告章节 · `step_status.json` |
 | `06_experience/experience_candidates.jsonl` + `kb_summary.md` | 经验回写（**仅本地文件**；kb 摘要由 AWS agent 经 rag-bridge kb_agent 入库） |
 
 ## GP / RSM 口径

@@ -32,6 +32,8 @@
 
 {{EVENTS_SECTION}}
 
+{{CASE_RECALL_SECTION}}
+
 ## 六、建议后续动作
 
 - 有 `high`/`critical` 告警：按告警中的 `suggested_check` 现场核查；需要根因分析时转 `industrial-diagnostician`，需要参数窗口/工况数据分析时转 `industrial-doe-analyzer`。

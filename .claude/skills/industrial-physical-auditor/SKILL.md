@@ -94,6 +94,7 @@ Final audit scope:
 - Falsifiability: falsification conditions concrete and executable
 - Statistical foundation: correlations passed the full anti-spurious-correlation validation
 - **Advisory chapter fidelity (conditional)**: when `advisory/advisory_actions.json` exists, the report's 「改善建议与验证计划」 chapter must match it verbatim — grades, expected gains, 95%CI bounds and prescriptions are script-authored; any reworded/recomputed number is a blocking issue. When `advisory/step_status.json` is skipped/failed, the chapter must carry the honest one-line disclosure instead of invented advice. A missing chapter when the step ran is also blocking (lint L5).
+- **Prior-case chapter fidelity (conditional)**: when `case_recall/step_status.json` is `completed`, the report's 「历史案例对照（案例回溯）」 chapter must carry `case_recall/chapter.md` verbatim (similar cases, recurrence timelines, verdict words 反复出现 / 再现 / 孤例) and the Reporter's own comparison may cite only case ids / windows listed in `case_recall/prior_cases.md`; `反复出现` is a continuing-problem lead, never root-cause proof. A skipped/empty/failed step is disclosed in one honest line; a reworded number or an invented case is a blocking issue.
 
 Output: optimizer.md with ENDORSED / CONDITIONAL / REJECTED verdict.
 `,

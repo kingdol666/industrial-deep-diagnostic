@@ -11,7 +11,7 @@
 // usage: node quality_gate.mjs <advisory_actions.json> <advisory_dir>
 // exit: 0 pass (not_actionable products pass too) / 3 fail
 import { readFileSync, existsSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -321,6 +321,38 @@ try {
 } catch (e) {
   warn(`enums unavailable: ${e.message} — S5 enum checks skipped (treated as fail)`);
   check('S5 enums readable', false);
+}
+
+// ------------------------------------------- S6 prior-case recall (optional)
+// A standalone advisory page is built with --run-dir, which runs
+// industrial-case-recall; a completed recall must have put its chapter on both
+// the page and the Markdown companion, verbatim. A page embedded by a host
+// (stability / DOE / diagnosis) records no step here and passes untouched.
+{
+  const resolvedOut = resolve(outDir);
+  const runDir = basename(resolvedOut) === 'advisory' ? join(resolvedOut, '..') : null;
+  const stepPath = runDir ? join(runDir, 'case_recall', 'step_status.json') : null;
+  if (!stepPath || !existsSync(stepPath)) {
+    check('S6 case-recall absent (host-embedded page or legacy)', true);
+  } else {
+    let step = null;
+    try { step = JSON.parse(readFileSync(stepPath, 'utf-8')); } catch { step = null; }
+    check('S6 case-recall status', ['completed', 'skipped', 'empty', 'failed'].includes(step?.status),
+      String(step?.status));
+    if (step?.status === 'completed') {
+      const norm = (text) => text.replace(/\r\n/g, '\n');
+      const chapterMd = existsSync(join(runDir, 'case_recall', 'chapter.md'))
+        ? norm(readFileSync(join(runDir, 'case_recall', 'chapter.md'), 'utf-8')) : '';
+      const body = chapterMd.slice(chapterMd.indexOf('\n') + 1).trim();
+      const html = existsSync(htmlPath) ? norm(readFileSync(htmlPath, 'utf-8')) : '';
+      const md = existsSync(mdPath) ? norm(readFileSync(mdPath, 'utf-8')) : '';
+      check('S6 case-recall chapter on page', html.includes('id="case-recall"'));
+      check('S6 case-recall chapter verbatim in md', body.length > 0 && md.includes(body));
+    } else {
+      check('S6 case-recall disclosure on page', existsSync(htmlPath)
+        && readFileSync(htmlPath, 'utf-8').includes('历史案例对照'));
+    }
+  }
 }
 
 // ---------------------------------------------------------------- verdict

@@ -21,6 +21,7 @@ import { existsSync, statSync } from 'fs';
 import { join, isAbsolute, extname, delimiter } from 'path';
 import { config, PROJECT_ROOT } from '../../../../config/loader.mjs';
 import logger from '../utils/logger.mjs';
+import { runChildEnv } from './run-scope.mjs';
 
 // ── Per-engine config section (config/default.yaml → harness.engines.<id>) ──
 export function engineConfig(id) {
@@ -158,7 +159,9 @@ export function quoteCmdArg(arg) {
  */
 export function spawnResolvedCli(resolved, args, { cwd = PROJECT_ROOT, env = {}, windowsVerbatimArguments, context = 'CliCommon' } = {}) {
   const safeArgs = (args || []).map((a) => validateCliArg(a));
-  const mergedEnv = { ...process.env, ...env };
+  // The run scope's facts go last: an engine-specific env must never shadow
+  // them, and outside a run runChildEnv() is empty (identical to before).
+  const mergedEnv = { ...process.env, ...env, ...runChildEnv() };
 
   const ext = extname(resolved).toLowerCase();
   if (process.platform === 'win32' && (ext === '.cmd' || ext === '.bat')) {

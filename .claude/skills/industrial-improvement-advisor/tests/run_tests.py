@@ -315,6 +315,34 @@ def main(argv):
               step.get("status") == "used" and Path(str(step.get("data_path"))) == landed,
               json.dumps({k: step.get(k) for k in ("status", "reason", "exit_code")},
                          ensure_ascii=False))
+
+        # -------------- T14b diagnosis-origin input resolution (2026-12-28)
+        # A deep-diagnosis run over an online-API window keeps its landed CSV
+        # outside the run dir; the run records the table in
+        # 00_input/run_config.json (`data_path`) and 00_input/input_manifest.json
+        # (`files[0].path`). Live 2026-12-28 a deep-diagnosis Step 5c ended
+        # "no analysis data file found in run dir" because only the stability
+        # report was consulted.
+        diag = work / "diagnosis_landed"
+        diag_landed_dir = diag / "data_bundle"
+        diag_landed_dir.mkdir(parents=True)
+        diag_landed = diag_landed_dir / "line_api-window.csv"
+        shutil.copy2(explicit / "00_input" / "data.csv", diag_landed)
+        (diag / "00_input").mkdir()
+        for label, rel, doc in (
+            ("run_config data_path", "run_config.json", {"data_path": str(diag_landed)}),
+            ("input_manifest files[0].path", "input_manifest.json",
+             {"files": [{"path": str(diag_landed)}]}),
+        ):
+            other = diag / "00_input" / ("input_manifest.json" if rel == "run_config.json" else "run_config.json")
+            if other.exists():
+                other.unlink()
+            (diag / "00_input" / rel).write_text(json.dumps(doc), encoding="utf-8")
+            resolved = ia._pick_data(diag, ia._analyzed_table(diag))
+            check(f"T14b diagnosis run table resolved from {label}",
+                  resolved == diag_landed, str(resolved))
+        check("T14b fixed candidates alone do not match a landed diagnosis bundle",
+              ia._pick_data(diag, None) is None, str(ia._pick_data(diag, None)))
     finally:
         if not keep:
             shutil.rmtree(work, ignore_errors=True)

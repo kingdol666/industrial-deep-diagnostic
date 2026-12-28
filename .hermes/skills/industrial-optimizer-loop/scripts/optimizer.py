@@ -1156,6 +1156,38 @@ def cmd_status(run_dir):
     return 0
 
 
+def _case_recall_chapter(run_dir):
+    """Prior-case chapter for the closed campaign (industrial-case-recall).
+
+    Runs once conclusions/recipe.json exists, so the recall compares this
+    campaign's setpoints with the line's case library (earlier campaigns,
+    stability / DOE analyses naming the same factors) and writes
+    <RUN_DIR>/case_recall/. Returns the Markdown chapter when the step
+    completed, else "" — the campaign report and its exit code never depend
+    on it. IDD_CASE_RECALL=0 disables the step entirely.
+    """
+    try:
+        shared = str(Path(__file__).resolve().parents[4] / ".claude" / "shared" / "scripts")
+        if shared not in sys.path:
+            sys.path.insert(0, shared)
+        import case_recall_bridge as crb
+        if not crb.enabled():
+            return ""
+        step = crb.run_recall(run_dir) or {}
+        state = step.get("status") or "failed"
+        line = f"[converge] case-recall {state}"
+        if state == "completed":
+            line += (f" (library={step.get('library_cases')} similar={step.get('similar')}"
+                     f" recurring-factors={step.get('chronic')}/{step.get('recurring')}"
+                     f"/{step.get('isolated')})")
+        print(line)
+        return crb.chapter_md(run_dir) or ""
+    except Exception as exc:  # noqa: BLE001 - reference step, never blocks converge
+        print(f"[converge] case-recall failed (non-blocking): "
+              f"{type(exc).__name__}: {exc}")
+        return ""
+
+
 def cmd_converge(run_dir):
     rd, o, meta, state, domain, recs = _campaign(run_dir)
     phase = state["phase"]
@@ -1277,6 +1309,9 @@ def cmd_converge(run_dir):
     _write_json(rd / "conclusions" / "recipe.json", recipe)
 
     report = render_report(conclusion, recipe, o, state)
+    chapter = _case_recall_chapter(run_dir)
+    if chapter:
+        report = report.rstrip() + "\n\n---\n\n" + chapter.rstrip() + "\n"
     _write_text(rd / "report.md", report)
 
     written = write_experience(rd, state, o, conclusion)

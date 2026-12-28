@@ -833,17 +833,50 @@ def _run_integrated_advisory(run_dir):
         return None
 
 
+def _run_case_recall(run_dir):
+    """Best-effort prior-case recall (industrial-case-recall). Never raises.
+
+    Compares this run's effects / conclusions / windows with the line's case
+    library and writes <run_dir>/case_recall/ (agent reference + report
+    chapter, embedded by report_html). The 00_input/case_recall_opt_out file
+    is honored INSIDE the CLI (which then writes an honest skipped status).
+    """
+    try:
+        shared_scripts = str(Path(__file__).resolve().parents[4]
+                             / ".claude" / "shared" / "scripts")
+        if shared_scripts not in sys.path:
+            sys.path.insert(0, shared_scripts)
+        import case_recall_bridge as crb
+        if not crb.enabled():  # IDD_CASE_RECALL=0: no step record, no section
+            return None
+        step = crb.run_recall(run_dir) or {}
+        line = f"[report] case-recall {step.get('status', 'failed')}"
+        if step.get("status") == "completed":
+            line += (f" (library={step.get('library_cases')} similar={step.get('similar')}"
+                     f" recurring-problems={step.get('chronic')}/{step.get('recurring')}"
+                     f"/{step.get('isolated')})")
+        print(line)
+        return step
+    except Exception as exc:  # noqa: BLE001 - report rendering must continue
+        print(f"[report] case-recall step failed (non-blocking): "
+              f"{type(exc).__name__}: {exc}")
+        return None
+
+
 def cmd_report(run_dir):
     """Phase R: deterministic single-file HTML report from the artifacts.
 
     Runs the integrated improvement-advisory step first (default on, opt-out
-    via 00_input/advisory_opt_out), then renders the page; §12 shows the
-    advisory when the step produced artifacts.
+    via 00_input/advisory_opt_out), then the prior-case recall (default on,
+    opt-out via 00_input/case_recall_opt_out), then renders the page; §12
+    shows the advisory and the `↺ 历史案例对照` section the recall when the
+    steps produced artifacts.
     """
     step = _run_integrated_advisory(run_dir)
     if step:
         print(f"[report] advisory {step.get('status')} "
               f"(objective={step.get('objective_source')})")
+    _run_case_recall(run_dir)
     from doestats.report_html import build as build_report
     out = build_report(run_dir)
     print(f"[report] wrote {out} ({out.stat().st_size} bytes, "

@@ -54,7 +54,7 @@ node .claude/skills/industrial-auto-router/scripts/quality_gate.mjs "$RUN_DIR/au
 1. **先路由，后执行**：未产出 `auto_route_decision.json` 不得开始分析；不得跳过路由直接猜 skill。
 2. **按选中 skill 的协议执行完整 phases 与质量门禁**：选中 `industrial-line-stability-report` 就按它的 stability 协议跑 preprocess → ontology_prepare → stability_analyzer → report_builder → quality_gate；选中其他 skill 同理。多时间源/`data_profile.multi_source=true` 时，稳定性预处理使用 `--integrate-merge`（受控时间轴融合），单源默认 `--stability-single-primary`；均不得手工合并不同采样率。
 3. **禁止重造统计**：路由决策只写选择、理由与数据画像；所有数值、告警、评分、HTML 由选中 skill 的确定性脚本产出；禁止手改数值/枚举。
-4. **强制 report.md**：完成前必须在 run 根写 `report.md`（说明自动路由出的 intent/skill、理由与核心结论，引用本次产物与关键数值）；缺失即 run 失败。
+4. **强制 report.md**：完成前必须在 run 根写 `report.md`（说明自动路由出的 intent/skill、理由与核心结论，引用本次产物与关键数值）；缺失即 run 失败。report.md 必含 `## 历史案例对照（案例回溯）` = 所选 skill 流程产出的 `case_recall/chapter.md` 逐字并入 + 一段自己的对照解读（所选 skill 流程没跑回溯时先补跑 `industrial-case-recall`）。
 5. **单位纪律**：单位只能来自 report_context / ontology / 数据列声明；否则写「单位未声明 (unit undeclared)」。
 6. **诚实边界**：纯分析，不下发参数；低置信度或数据不足时如实写明，不编造。
 

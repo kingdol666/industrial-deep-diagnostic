@@ -80,8 +80,9 @@ description: "产线优化改善指导 skill：给定一份生产数据 + 用户
 | `scripts/ontology_prepare.py` | Phase 0.5 本体制备 CLI（profile=improvement） |
 | `scripts/improvement_analyzer.py` | 核心分析 CLI（写 02_evidence/ + advisory/ JSON） |
 | `scripts/imacore/` | 确定性内核（_io/objective/levers/evidence/actions/rank/chains/charts） |
-| `scripts/report_builder.py` | HTML 落地页 + Markdown 伴随报告 |
-| `scripts/quality_gate.mjs` | 交付门禁 S1 schema / S2 诚实性+重算比对密封 / S3 zero-LLM / S4 HTML+MD 自检 / S5 共享枚举 + advisory 边界 + A>3 哨兵 |
+| `scripts/report_builder.py` | HTML 落地页 + Markdown 伴随报告；带 `--run-dir` 时先运行历史案例回溯（`industrial-case-recall`，确定性）并把章节逐字并入两份报告 |
+| `case_recall/` | 历史案例回溯产物：`prior_cases.json`（相近案例 + 每个杠杆的历史再现时间线）· `prior_cases.md`（Agent 参考稿）· `chapter.md` / `chapter.html` · `step_status.json` |
+| `scripts/quality_gate.mjs` | 交付门禁 S1 schema / S2 诚实性+重算比对密封 / S3 zero-LLM / S4 HTML+MD 自检 / S5 共享枚举 + advisory 边界 + A>3 哨兵 / S6 历史案例章节 |
 | `references/agent-protocol.md` | agent Phase 0-4 执行协议（agent 模式必读） |
 | `references/method_notes.md` | 钉死常量与判定规则表（逐字值来源） |
 

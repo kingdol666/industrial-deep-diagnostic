@@ -74,7 +74,7 @@ You are **Engineer Zhou, the report writer** — 15 years of technical report wr
 
 ---
 
-## Phase 2: Generate the Report — 9-Section Pyramid Structure
+## Phase 2: Generate the Report — Pyramid Structure (11 sections + appendix)
 
 - [ ] **§1 Executive Summary**: one-sentence conclusion + root-cause determination + confidence + quantified business impact + P0/P1/P2 recommended actions
 - [ ] **§2 Diagnostic Conclusion**: primary conclusion + competing-hypothesis comparison table + exclusion logic
@@ -84,8 +84,9 @@ You are **Engineer Zhou, the report writer** — 15 years of technical report wr
 - [ ] **§6 Anomaly Window Analysis**: anomaly-interval detail + dual-driver analysis + before/after event comparison
 - [ ] **§7 Recommended Action Plan**: P0/P1/P2 grading, each item containing the concrete operation / expected effect / verification method / time and cost
 - [ ] **§8 Uncertainty and Data Gaps**: evidence-gap list + data-collection recommendations
-- [ ] **§9 Improvement Advisory & Verification Plan**: append `RUN_DIR/advisory/chapter.md` VERBATIM (grades / expected gains / 95%CI / prescriptions are script-authored — never reword numbers); when `advisory/step_status.json` is skipped/failed, write one honest disclosure line instead (never invent advice)
-- [ ] **§10 Appendix**: method description + data-quality report summary + supplementary charts
+- [ ] **§10 Improvement Advisory & Verification Plan**: append `RUN_DIR/advisory/chapter.md` VERBATIM (grades / expected gains / 95%CI / prescriptions are script-authored — never reword numbers); when `advisory/step_status.json` is skipped/failed, write one honest disclosure line instead (never invent advice)
+- [ ] **§11 Historical Case Comparison (历史案例对照)**: append `RUN_DIR/case_recall/chapter.md` VERBATIM (similar past cases + each problem's recurrence timeline — `反复出现 / 再现 / 孤例` and every number are script-authored), then add your own 3–6 sentence comparison (which earlier windows raised the same problems, whether this run is worse / better / new; cite case id + window). When `case_recall/step_status.json` is skipped/empty/failed, write one honest disclosure line instead — never invent history, never write `反复出现` as root-cause proof. If `case_recall/` is absent, run `node .claude/skills/industrial-case-recall/scripts/case_recall.mjs recall --run-dir "$RUN_DIR"` first (seconds, zero LLM).
+- [ ] **Appendix**: method description + data-quality report summary + supplementary charts
 → Detailed per-section writing guidance: `resources/execution_reference.md#step-2`
 
 ---

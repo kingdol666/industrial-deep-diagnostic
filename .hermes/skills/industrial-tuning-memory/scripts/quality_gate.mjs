@@ -470,6 +470,31 @@ if (aliasMap) {
   check('T8_privacy_no_raw_ids', true, 'no alias map found — check skipped');
 }
 
+// ------------------------------------------------- T9 prior-case recall (optional)
+// Phase 2.5 runs industrial-case-recall; its own artifacts must agree. No step
+// recorded = pre-integration run, passes.
+{
+  const recallDir = path.join(runDir, 'case_recall');
+  const step = readJson(path.join(recallDir, 'step_status.json'));
+  if (!step) {
+    check('T9_case_recall_absent_legacy', true);
+  } else if (step.status === 'completed') {
+    const chapter = fs.existsSync(path.join(recallDir, 'chapter.md'))
+      ? fs.readFileSync(path.join(recallDir, 'chapter.md'), 'utf-8') : '';
+    const recall = readJson(path.join(recallDir, 'prior_cases.json'));
+    const stats = (recall && recall.stats) || {};
+    check('T9_case_recall_chapter', chapter.includes('## 历史案例对照'), 'chapter.md missing the heading');
+    check('T9_case_recall_contract', !!recall && recall.schema === 'case-recall/1.0');
+    check('T9_case_recall_summary',
+      ['library_cases', 'similar', 'chronic', 'recurring', 'isolated'].every((k) => (step[k] ?? null) === stats[k]),
+      'step_status summary disagrees with prior_cases.json');
+  } else {
+    check('T9_case_recall_disclosed', ['skipped', 'empty', 'failed'].includes(step.status)
+      && (step.status !== 'skipped' || fs.existsSync(path.join(runDir, '00_input', 'case_recall_opt_out'))),
+      `status=${step.status}`);
+  }
+}
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n[GATE] ${results.length - failed.length}/${results.length} checks passed`
   + (failed.length ? ` — FAIL(${failed.map((f) => f.id.split(' ')[0]).join(', ')})` : ' — ALL PASS'));

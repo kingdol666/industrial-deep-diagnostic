@@ -77,6 +77,9 @@ ARTIFACTS = [
     # optional: integrated improvement advisory (Step §12 renders when present)
     "advisory/advisory_actions.json",
     "advisory/step_status.json",
+    # optional: prior-case recall (the `↺ 历史案例对照` section renders it verbatim)
+    "case_recall/prior_cases.json",
+    "case_recall/step_status.json",
 ]
 REQUIRED_BY_MODE = {
     "designed": ["00_input/analysis_context.json", "01_profile/data_profile.json",
@@ -196,6 +199,33 @@ def _sf(v):
     except (TypeError, ValueError):
         return None
     return f if math.isfinite(f) else None
+
+
+def _case_recall_parts(run_dir):
+    """Prior-case chapter written by `analyze.py report` (industrial-case-recall).
+
+    Returns ``(planned, anchor_id, html)``. A completed recall yields its
+    chapter verbatim — it is already a complete, self-styled
+    ``<section id="case-recall">`` (similar past cases + each problem's
+    recurrence timeline), so the host never re-renders it. A step that did not
+    complete is disclosed in one honest line; no step at all renders nothing.
+    """
+    step_path = Path(run_dir) / "case_recall" / "step_status.json"
+    if not step_path.exists():
+        return False, None, ""
+    try:
+        step = json.loads(step_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        step = {}
+    chapter = Path(run_dir) / "case_recall" / "chapter.html"
+    if step.get("status") == "completed" and chapter.exists():
+        text = chapter.read_text(encoding="utf-8")
+        if 'id="case-recall"' in text:
+            return True, "case-recall", text
+    status = html.escape(str(step.get("status") or "unknown"), quote=True)
+    return True, "sec-case-recall", (
+        '<p class="notes">历史案例对照：回溯步骤未产出章节（' + status
+        + '，见 case_recall/step_status.json）。宿主报告其余部分不受影响。</p>')
 
 
 def _r6(v):
@@ -368,6 +398,17 @@ class ReportBuilder:
             adv, mode="full", include_style=False,
             anchor="sec-advisory-body", title="")
         self.add_section("sec-advisory", "§12", "改善建议与验证计划", body)
+
+    # ---------------- prior-case recall (`↺` section, optional)
+    def sec_case_recall(self):
+        planned, anchor, fragment = _case_recall_parts(self.run_dir)
+        if anchor == "case-recall":
+            # the chapter is already a complete, self-styled section — verbatim
+            self.sections.append(fragment)
+            self.rendered.add(anchor)
+            self.nav.append((anchor, "↺", "历史案例对照"))
+        elif anchor:
+            self.add_section(anchor, "↺", "历史案例对照", fragment)
 
     # ---------------- load raw data (read-only, for §7 series)
     def load_raw(self):
@@ -1394,6 +1435,9 @@ class ReportBuilder:
             plan.append((sid, title))
         if (self.run_dir / "advisory" / "advisory_actions.json").exists():
             plan.append(("sec-advisory", "改善建议与验证计划"))
+        planned, anchor, _ = _case_recall_parts(self.run_dir)
+        if planned:
+            plan.append((anchor, "历史案例对照"))
         return plan
 
     def build(self):
@@ -1428,6 +1472,7 @@ class ReportBuilder:
         self.sec_10()
         self.sec_11()
         self.sec_advisory()
+        self.sec_case_recall()
         self.sec_appendix()
 
         payload = {"mode": self.mode, "charts": self.charts}

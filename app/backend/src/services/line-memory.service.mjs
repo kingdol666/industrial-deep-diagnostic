@@ -24,6 +24,7 @@ import {
 import {
   addVersion, readAsset, listSceneVersions, entryProfile, appendPipelineEvent,
 } from '../../../../.claude/shared/scripts/ontology_store.mjs';
+import { recordCase, readCases } from '../../../../.claude/shared/scripts/case_library.mjs';
 
 /** runId → 启动时注入的 brief（完成后落盘审计） */
 const briefByRun = new Map();
@@ -216,6 +217,81 @@ export function ingestCompletedRun(runId) {
     logger.warn(`line-memory ingest failed for ${runId}: ${err.message}`, { context: 'LineMemory', runId });
     return null;
   }
+}
+
+// 数据库里的时间是 UTC 的无时区写法（"2026-12-27 16:16:36"）——补上 Z，免得被按本机时区解析
+function utcIso(value) {
+  const s = value == null ? '' : String(value);
+  return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s) ? `${s.replace(' ', 'T')}Z` : (s || null);
+}
+
+/**
+ * 案例库完成钩子：把完成的真实 run 压成一张案例卡（analysis-case/1.0）入本产线案例库，
+ * 供之后的分析做历史案例回溯（industrial-case-recall）。与 ingestCompletedRun 同一产线身份
+ * 解析；mock 引擎的 run 不入库（结果是假的）；永不抛错、不扰动 run 终态。
+ */
+export function recordCompletedCase(runId) {
+  try {
+    const row = stmts.getRunById.get(runId);
+    if (!row || row.status !== 'completed') return null;
+    const runDir = rowRunDir(row);
+    if (!runDir) return null;
+    const result = recordCase({
+      storeDir: storeDir(),
+      runDir,
+      runId: row.run_id,
+      intent: row.analysis_intent,
+      sceneKey: row.scene_name,
+      sceneName: row.scene_name,
+      lineId: row.line_id ?? null,
+      observedAt: utcIso(row.completed_at),
+      // the run row's data path leads to the landed line-API manifest (the requested wall clock)
+      dataPath: row.data_path ?? null,
+      extra: {
+        harness: row.harness, requested_intent: row.analysis_intent,
+        score: row.score ?? null, grade: row.judge_verdict ?? null, source: 'completion-hook',
+      },
+    });
+    logger.info(
+      `case-library recorded ${runId}: ${JSON.stringify({ recorded: result.recorded, reason: result.reason || null, line: result.lineKey, problems: result.n_problems ?? null, replaced: result.replaced || false })}`,
+      { context: 'CaseLibrary', runId },
+    );
+    // The in-run recall resolves the line on its own (the agent runs it). When
+    // it settled on a different line than the card, its "no prior case" result
+    // was wrong — say so in the log; the completion itself is never affected.
+    try {
+      const step = JSON.parse(readFileSync(join(runDir, 'case_recall', 'step_status.json'), 'utf-8'));
+      if (step && step.line_key && step.line_key !== result.lineKey) {
+        logger.warn(
+          `case-recall line mismatch for ${runId}: the in-run recall used line '${step.line_key}' but the card is filed under '${result.lineKey}'`,
+          { context: 'CaseLibrary', runId },
+        );
+      }
+    } catch { /* no recall step in this run */ }
+    return result;
+  } catch (err) {
+    logger.warn(`case-library record failed for ${runId}: ${err.message}`, { context: 'CaseLibrary', runId });
+    return null;
+  }
+}
+
+/** 一条产线的案例卡（新→旧），供控制台 / 对外接口查看案例库。 */
+export function listLineCases(lineKey, { limit = 50, offset = 0 } = {}) {
+  ensureStore(storeDir());
+  const reg = readRegistry(storeDir());
+  const hit = findLineByAlias(storeDir(), lineKey);
+  if (!hit) throw httpError(404, 'LINE_NOT_FOUND', 'Production line not found');
+  const cases = readCases(storeDir(), hit.lineKey).reverse();
+  const lim = Math.max(1, Math.min(200, Number(limit) || 50));
+  const off = Math.max(0, Number(offset) || 0);
+  return {
+    line_key: hit.lineKey, name: reg.lines[hit.lineKey]?.name || hit.lineKey, total: cases.length, limit: lim, offset: off,
+    cases: cases.slice(off, off + lim).map((c) => ({
+      case_id: c.case_id, intent: c.intent, harness: c.harness, observed_at: c.observed_at,
+      window: c.window, requested_window: c.requested_window, verdict: c.verdict,
+      n_problems: (c.problems || []).length, summary: c.summary, tags: c.tags,
+    })),
+  };
 }
 
 // ── 本体提案：读取 → 校验 → 分级 → 应用 ─────────────────────────────────

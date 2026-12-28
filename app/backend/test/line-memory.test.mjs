@@ -41,7 +41,9 @@ function makeStabilityRun(runDir, { runId, lineId = 'lekai-FW3-MDO', start = '20
     data: { rows: 1000 },
     parameters: [
       { name: 'MD_TH001@PV', score: 88, drift: { significant: false, per_day_relative: 0.0001, mk_p: null } },
-      ...driftParams.map((p) => ({ name: p.name, score: p.score ?? 40, drift: { significant: true, per_day_relative: p.perDay, mk_p: 0.001, slope_per_second: 1e-6 } })),
+      // lstcore 的 per_day_relative 恒为非负幅度（abs(slope)·86400/|median|），方向只看
+      // slope_per_second 的符号；夹具用负的 perDay 表示"下行"，映射成负斜率。
+      ...driftParams.map((p) => ({ name: p.name, score: p.score ?? 40, drift: { significant: true, per_day_relative: Math.abs(p.perDay), mk_p: 0.001, slope_per_second: p.perDay < 0 ? -1e-6 : 1e-6 } })),
     ],
     findings: [
       { finding_id: 'F001', severity: 'high', category: 'spc', title: 'MD_TH001@PV 检出 SPC 违规', detail: '890 个判异剧集', affected: ['MD_TH001@PV'], confidence: 90, evidence: [{ metric: 'violation_episodes', value: 890 }] },

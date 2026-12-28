@@ -229,6 +229,10 @@ export function writeOverrides(storeDir, lineKey, overrides) {
 /**
  * 从 run 产物解析稳定产线身份。优先级：
  *   0. run 行的 line_id（数据库权威，优先于一切产物与别名）
+ *   0a. 环境变量 IDD_LINE_ID（后端把 run 行的 line_id 交给引擎子进程，Agent 的工具进程继承；
+ *       run 进行中的回溯只能靠它——run 目录由 Agent 创建，里面的文件 Agent 可以改写）
+ *   0b. 00_input/context/line_memory.json 的 line_key（完成快照，镜像 run 行的 line_id；
+ *       覆盖没有 report_context.json 的 run：DOE / 改善建议 / 派单复诊）
  *   1. line_report/stability_report.json 的 line.line_id
  *   2. 00_input/report_context.json / 00_input/context/report_context.json 的 line_id
  *   3. 注册表别名命中（scene_key / scene_name）——仅在没有权威 id 时才允许
@@ -236,6 +240,28 @@ export function writeOverrides(storeDir, lineKey, overrides) {
  *   5. 兜底：scene_name / scene_key 的 slug
  * @returns {{lineKey:string, lineName:string, aliases:string[], source:string}}
  */
+/** Folders that hold the run's data file (run_config / input_manifest / IDD_DATA_PATH are run-dir pointers). */
+function dataFolderCandidates(runDir) {
+  const out = [];
+  const ptrs = [];
+  const envPath = String(process.env.IDD_DATA_PATH || '').trim();
+  if (envPath) ptrs.push(envPath);
+  const rc = readJson(join(runDir, '00_input', 'run_config.json'));
+  if (rc && rc.data_path) ptrs.push(rc.data_path);
+  const im = readJson(join(runDir, '00_input', 'input_manifest.json'));
+  const f0 = im && Array.isArray(im.files) && im.files[0] && im.files[0].path;
+  if (f0) ptrs.push(f0);
+  for (const ptr of ptrs) {
+    const p = String(ptr || '').trim().replaceAll('\\', '/');
+    if (!p) continue;
+    const abs = /^[A-Za-z]:\//.test(p) || p.startsWith('/') ? resolve(p) : resolve(PROJECT_ROOT, p);
+    let dir = abs;
+    try { if (!statSync(abs).isDirectory()) dir = dirname(abs); } catch { dir = dirname(abs); }
+    if (existsSync(dir) && !out.includes(dir)) out.push(dir);
+  }
+  return out;
+}
+
 export function resolveLineIdentity({ storeDir = defaultStoreDir(), runDir = null, sceneKey = null, sceneName = null, lineId = null } = {}) {
   const aliases = [];
   let lineIdRaw = null;
@@ -247,13 +273,76 @@ export function resolveLineIdentity({ storeDir = defaultStoreDir(), runDir = nul
 
   // The run row's line_id is authoritative: a dispatched run may carry no
   // report_context.json, and a scene alias can be bound to an unrelated line.
-  if (lineId) {
-    lineIdRaw = String(lineId);
-    source = 'run.line_id';
-    pushAlias(lineIdRaw);
-  }
+    if (lineId) {
+      lineIdRaw = String(lineId);
+      source = 'run.line_id';
+      pushAlias(lineIdRaw);
+    }
+    // Inside a platform run the backend hands every agent tool the run row's
+    // line_id (IDD_LINE_ID, app/backend/src/engine/run-scope.mjs). It carries
+    // the same authority as the explicit argument and outranks every file
+    // below: the agent creates the run dir and may rewrite what lands in it
+    // (a live run replaced a landed report_context.json line_id with its own
+    // scene name, which emptied the in-run prior-case recall).
+    const envLineId = runDir ? String(process.env.IDD_LINE_ID || '').trim() : '';
+    if (!lineIdRaw && envLineId) {
+      lineIdRaw = envLineId;
+      source = 'env:IDD_LINE_ID';
+      pushAlias(lineIdRaw);
+    }
 
-  if (runDir) {
+    if (runDir) {
+      // The completion snapshot mirrors the run row's line_id (buildStartMemory),
+      // so it carries the same authority and covers runs without a report_context.json.
+    const startMemory = readJson(join(runDir, '00_input', 'context', 'line_memory.json'));
+    if (!lineIdRaw && startMemory && startMemory.line_key) {
+      lineIdRaw = String(startMemory.line_key);
+      source = '00_input/context/line_memory.json.line_key';
+      pushAlias(lineIdRaw);
+    }
+    // Line-API landing manifests below 00_input/data|context carry the line the
+    // backend fetched for. An agent tool that runs OUTSIDE the engine's process
+    // tree (OMP `eval` runs in a shared worker daemon) does not see IDD_LINE_ID,
+    // and a live deep-diagnosis run (649609c1) then fell through to the
+    // ontology scene name and recalled an empty library. These manifests are
+    // landed by the backend's line-api tool, so they carry the bound line UUID.
+    if (!lineIdRaw) {
+      for (const rel of ['00_input/data', '00_input/context']) {
+        let names = [];
+        try { names = readdirSync(join(runDir, rel)); } catch { names = []; }
+        for (const name of names.sort()) {
+          if (!name.endsWith('.manifest.json')) continue;
+          const mf = readJson(join(runDir, rel, name));
+          if (mf && mf.line_id) {
+            lineIdRaw = String(mf.line_id);
+            source = `${rel}/${name}#line_id`;
+            pushAlias(lineIdRaw);
+            break;
+          }
+        }
+        if (lineIdRaw) break;
+      }
+    }
+    // Same fallback for a run that never copied the landing sidecars into
+    // 00_input (fast-mode deep diagnosis): the line-api manifest sits beside
+    // the data file the run_config points at.
+    if (!lineIdRaw) {
+      for (const dir of dataFolderCandidates(runDir)) {
+        let names = [];
+        try { names = readdirSync(dir); } catch { names = []; }
+        for (const name of names.sort()) {
+          if (!name.endsWith('.manifest.json')) continue;
+          const mf = readJson(join(dir, name));
+          if (mf && mf.line_id) {
+            lineIdRaw = String(mf.line_id);
+            source = `data-folder/${name}#line_id`;
+            pushAlias(lineIdRaw);
+            break;
+          }
+        }
+        if (lineIdRaw) break;
+      }
+    }
     const stability = readJson(join(runDir, 'line_report', 'stability_report.json'));
     if (stability && stability.line && stability.line.line_id) {
       // The run row's line_id is authoritative when present. stability_report
@@ -317,9 +406,13 @@ export function resolveLineIdentity({ storeDir = defaultStoreDir(), runDir = nul
 
 // ── Extraction (deterministic, per intent) ───────────────────────────────
 
-function mkFinding(ctx, { subject, claim_type, direction = null, severity = null, confidence = null, evidence_level = 'L4', detail = '', payload = {}, window: dataWindow = null, sources = [], srcId = null }) {
-  const findingId = 'F-' + String(ctx.runId).replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 12) + '-' +
+function findingIdOf(ctx, { subject, claim_type, direction = null, window: dataWindow = null, srcId = null }) {
+  return 'F-' + String(ctx.runId).replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 12) + '-' +
     sha256([ctx.runId, subject, claim_type, direction || '-', (dataWindow && dataWindow.start) || '-', srcId || '-'].join('|')).slice(7, 15);
+}
+
+function mkFinding(ctx, { subject, claim_type, direction = null, severity = null, confidence = null, evidence_level = 'L4', detail = '', payload = {}, window: dataWindow = null, sources = [], srcId = null }) {
+  const findingId = findingIdOf(ctx, { subject, claim_type, direction, window: dataWindow, srcId });
   return {
     contract_version: FINDING_CONTRACT,
     finding_id: findingId,
@@ -333,7 +426,7 @@ function mkFinding(ctx, { subject, claim_type, direction = null, severity = null
     claim_type: String(claim_type || 'finding').slice(0, 60),
     direction: direction === 'up' || direction === 'down' ? direction : null,
     severity: severity || null,
-    confidence: Number.isFinite(Number(confidence)) ? Number(confidence) : null,
+    confidence: (confidence == null || confidence === '') ? null : (Number.isFinite(Number(confidence)) ? Number(confidence) : null),
     evidence_level,
     detail: String(detail || '').slice(0, 600),
     payload,
@@ -376,7 +469,10 @@ function extractStability(runDir, ctx) {
     const d = prm.drift;
     if (!d || d.significant !== true) continue;
     const rel = Number(d.per_day_relative);
-    const direction = rel > 0 ? 'up' : rel < 0 ? 'down' : null;
+    // per_day_relative 是相对 |均值| 的漂移幅度（恒为非负），方向要看斜率的符号
+    const slope = Number(d.slope_per_second);
+    const direction = Number.isFinite(slope) && slope !== 0 ? (slope > 0 ? 'up' : 'down')
+      : (rel > 0 ? 'up' : rel < 0 ? 'down' : null);
     out.push(mkFinding(ctx, {
       subject: prm.name || 'unknown', claim_type: 'drift', direction,
       severity: 'high', confidence: 85, evidence_level: 'L3',
@@ -455,6 +551,8 @@ function extractDeepDiagnosis(runDir, ctx) {
   if (!d && !c) return [];
   const sources = [fileSource(runDir, dPath), fileSource(runDir, cPath)].filter(Boolean);
   const out = [];
+  const confOf = (hid) => (c && c.confidence_breakdown && c.confidence_breakdown[hid]
+    ? c.confidence_breakdown[hid].confidence_score : null);
 
   if (d && typeof d.primary_finding === 'string' && d.primary_finding.trim()) {
     out.push(mkFinding(ctx, {
@@ -466,17 +564,54 @@ function extractDeepDiagnosis(runDir, ctx) {
       sources, srcId: 'primary_finding',
     }));
   }
-  const hyps = Array.isArray(d && d.hypotheses) ? d.hypotheses : [];
-  for (const h of hyps.slice(0, 12)) {
-    const hid = h.id || h.hypothesis_id || h.hypothesis || null;
+  // diagnosis_schema.json defines `hypotheses` as an OBJECT
+  // { surviving:[...], competing_sets:[...], eliminated:[...] } — a live
+  // deep-diagnosis run (649609c1) wrote exactly that and the old
+  // Array.isArray(d.hypotheses) branch extracted 0 problems, so the in-run
+  // recall returned `empty` and the case card would have carried no signature.
+  // Read the canonical object first and keep the legacy flat array supported.
+  const h = d && d.hypotheses;
+  const surviving = Array.isArray(h) ? h : (h && Array.isArray(h.surviving) ? h.surviving : []);
+  const competing = h && !Array.isArray(h) && Array.isArray(h.competing_sets) ? h.competing_sets : [];
+  const setOf = new Map();
+  for (const s of competing) {
+    for (const hid of (Array.isArray(s && s.hypotheses) ? s.hypotheses : [])) {
+      if (!setOf.has(String(hid))) setOf.set(String(hid), String(s.set_id || s.id || 'CS'));
+    }
+  }
+  for (const hyp of surviving.slice(0, 12)) {
+    if (!hyp || typeof hyp !== 'object') continue;
+    const hid = hyp.id || hyp.hypothesis_id || hyp.hypothesis || null;
     if (!hid) continue;
-    const conf = c && c.confidence_breakdown && c.confidence_breakdown[hid] ? c.confidence_breakdown[hid].confidence_score : null;
+    // ruled-out hypotheses are "tested, nothing found" — never a problem signature
+    const verdictRaw = String(hyp.verdict || hyp.status || 'surviving');
+    const verdict = verdictRaw.toLowerCase();
+    if (verdict === 'excluded' || verdict === 'eliminated') continue;
+    const conf = hyp.confidence ?? confOf(hid);
+    const name = hyp.name || hyp.statement || hyp.title || '';
+    const cause = hyp.root_physical_cause || hyp.summary || hyp.description || '';
     out.push(mkFinding(ctx, {
-      subject: String(hid), claim_type: 'hypothesis', evidence_level: 'L4',
+      subject: String(hid), claim_type: 'hypothesis', severity: 'high', evidence_level: 'L4',
       confidence: Number.isFinite(Number(conf)) ? Number(conf) : null,
-      detail: String(h.statement || h.summary || h.description || '').slice(0, 300),
-      payload: { verdict: h.verdict || h.status || null },
+      detail: `${name}${name && cause ? ' — ' : ''}${cause}`.slice(0, 300),
+      payload: {
+        verdict, mechanism_class: hyp.mechanism_class || null, chain_quality: hyp.chain_quality || null,
+        competing_set: setOf.get(String(hid)) || null,
+      },
       sources, srcId: 'hyp:' + hid,
+    }));
+  }
+  for (const s of competing.slice(0, 6)) {
+    if (!s || typeof s !== 'object') continue;
+    const sid = s.set_id || s.id || null;
+    if (!sid) continue;
+    const members = Array.isArray(s.hypotheses) ? s.hypotheses.map(String) : [];
+    out.push(mkFinding(ctx, {
+      subject: String(sid), claim_type: 'competing_set', severity: 'high', evidence_level: 'L4',
+      confidence: null,
+      detail: `${members.join(' / ') || '假设集'}（${s.discriminability || 'INDISTINGUISHABLE'}）：${s.reason || ''}`.slice(0, 300),
+      payload: { hypotheses: members, discriminability: s.discriminability || null, confidence_ceiling: s.confidence_ceiling ?? null },
+      sources, srcId: 'set:' + sid,
     }));
   }
   return out;
@@ -500,31 +635,68 @@ function findFiles(root, predicate, maxDepth = 3, depth = 0, acc = []) {
 
 function extractDoe(runDir, ctx) {
   const out = [];
+  const firstNum = (...vals) => { for (const v of vals) if (looksLikeNumber(v)) return v; return null; };
+  const toNum = (v) => { const n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() ? Number(v) : NaN); return Number.isFinite(n) ? n : null; };
   const effectFiles = findFiles(runDir, (n) => n === 'effect_table.json', 3);
   for (const p of effectFiles) {
     const j = readJson(p);
     if (!j) continue;
-    const rows = Array.isArray(j) ? j : (Array.isArray(j.effects) ? j.effects : (Array.isArray(j.rows) ? j.rows : []));
+    // designed tables are families[].tests[] (term / coefficient / q_value_bh);
+    // legacy flat tables are an array or {effects|rows}
+    const rows = Array.isArray(j) ? j
+      : Array.isArray(j.effects) ? j.effects
+        : Array.isArray(j.rows) ? j.rows
+          : Array.isArray(j.families) ? j.families.flatMap((f) => (Array.isArray(f?.tests)
+            ? f.tests.map((t) => ({ ...t, response: f.response })) : []))
+            : [];
     const sources = [fileSource(runDir, p)].filter(Boolean);
     for (const r of rows.slice(0, 40)) {
+      if (!r || typeof r !== 'object' || r.estimable === false) continue;
       const subject = r.factor || r.term || r.name || r.param || null;
       if (!subject) continue;
-      const eff = looksLikeNumber(r.effect) ? r.effect : (looksLikeNumber(r.estimate) ? r.estimate : (looksLikeNumber(r.coef) ? r.coef : null));
-      const sig = r.significant === true || (looksLikeNumber(r.p_value) && r.p_value < 0.05);
+      const eff = firstNum(r.effect, r.estimate, r.coefficient, r.coef);
+      const q = firstNum(r.q_value_bh, r.q_value, r.fdr_q);
+      const pValue = firstNum(r.p_value);
+      const sig = r.significant === true || (q != null ? q < 0.05 : (pValue != null && pValue < 0.05));
+      // a non-significant effect is "tested, nothing found" — not reusable knowledge,
+      // and never a problem signature for case recall
+      if (!sig) continue;
       out.push(mkFinding(ctx, {
         subject: String(subject), claim_type: 'factor_effect',
         direction: eff == null ? null : eff > 0 ? 'up' : eff < 0 ? 'down' : null,
         severity: sig ? 'high' : 'info', confidence: sig ? 85 : 60, evidence_level: 'L3',
-        detail: `效应 ${eff == null ? '?' : eff}; p=${r.p_value ?? 'n/a'}; significant=${sig}`,
-        payload: { effect: eff, p_value: r.p_value ?? null, significant: sig },
+        detail: `响应 ${r.response || '?'} 效应 ${eff == null ? '?' : Number(eff).toPrecision(4)}; q(BH)=${q ?? 'n/a'}; significant=${sig}`,
+        payload: { response: r.response ?? null, effect: eff, p_value: pValue, q_value: q, significant: sig },
         sources, srcId: 'effect:' + subject,
+      }));
+    }
+  }
+  // observational: only validated, non-trivial pairs are experience (PASS and |r| >= 0.3);
+  // FAIL / CAUTION pairs describe traps, not reusable knowledge
+  for (const p of findFiles(runDir, (n) => n === 'correlation_report.json', 3)) {
+    const j = readJson(p);
+    if (!j || !Array.isArray(j.pairs)) continue;
+    const sources = [fileSource(runDir, p)].filter(Boolean);
+    for (const pair of j.pairs.slice(0, 60)) {
+      const r = toNum(pair && pair.r);
+      if (!pair || !pair.parameter || !pair.target || r == null || Math.abs(r) < 0.3) continue;
+      if (pair.anti_spurious_verdict !== 'PASS') continue;
+      out.push(mkFinding(ctx, {
+        subject: String(pair.parameter), claim_type: 'correlation',
+        direction: r > 0 ? 'up' : 'down', severity: 'info', confidence: 70,
+        evidence_level: pair.evidence_level === 'L3' ? 'L3' : 'L4',
+        detail: `与 ${pair.target} 相关 r=${r}（lag ${pair.best_lag ?? 0}；anti-spurious PASS；统计共变，非因果）`,
+        payload: { target: pair.target, r, q_value: toNum(pair.q_value_bh), lag: pair.best_lag ?? 0, verdict: pair.anti_spurious_verdict },
+        sources, srcId: `corr:${pair.parameter}>${pair.target}`,
       }));
     }
   }
   for (const p of findFiles(runDir, (n) => n === 'doe_conclusion.json', 3)) {
     const j = readJson(p);
     if (!j) continue;
-    const text = j.summary || j.conclusion || j.statement || '';
+    const text = j.summary || j.conclusion || j.statement
+      || (Array.isArray(j.key_findings) && j.key_findings.length
+        ? j.key_findings.slice(0, 5).map((k) => k && k.statement).filter(Boolean).join('；') : '');
     if (!text) continue;
     out.push(mkFinding(ctx, {
       subject: '__line__', claim_type: 'doe_conclusion', evidence_level: 'L3',
@@ -590,6 +762,26 @@ function extractOptimizer(runDir, ctx) {
       sources: [fileSource(runDir, p)].filter(Boolean), srcId: 'campaign',
     }));
   }
+  // per-factor setpoints of the closed campaign (conclusions/recipe.json): these
+  // are the reusable part of a campaign — a later campaign on the same line
+  // compares its own setpoints with them through the case recall
+  const toNum = (v) => { const n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() ? Number(v) : NaN); return Number.isFinite(n) ? n : null; };
+  for (const p of findFiles(runDir, (n) => n === 'recipe.json', 3)) {
+    const j = readJson(p);
+    const setpoints = j && j.final_setpoints;
+    if (!setpoints || typeof setpoints !== 'object') continue;
+    const src = fileSource(runDir, p);
+    for (const [factor, value] of Object.entries(setpoints).slice(0, 40)) {
+      out.push(mkFinding(ctx, {
+        subject: String(factor), claim_type: 'campaign_setpoint',
+        severity: 'info', confidence: 70, evidence_level: 'L3',
+        detail: `寻优配方设定点 ${factor}=${toNum(value) ?? JSON.stringify(value)}（${j.regime_key || 'regime?'}；`
+          + `${j.verification_status || 'advisory'}；advisory，不下发）`,
+        payload: { setpoint: toNum(value), regime_key: j.regime_key || null, verification_status: j.verification_status || null },
+        sources: src ? [src] : [], srcId: 'recipe:' + factor,
+      }));
+    }
+  }
   return out;
 }
 
@@ -619,6 +811,8 @@ function extractImprovement(runDir, ctx) {
         action_id: a.action_id || null,
         grade: a.grade || null,
         mechanism_status: a.mechanism_status || null,
+        // flat point estimate: the case library's "本次表现 / 当时表现" column
+        gain: looksLikeNumber(g.point) ? g.point : null,
         expected_gain: {
           metric: g.metric ?? null, point: g.point ?? null, ci95: g.ci95 ?? null,
           method: g.method ?? null, verified: g.verified ?? null,
@@ -721,27 +915,47 @@ export function ingestRun({ storeDir = defaultStoreDir(), runDir, runId, intent,
 
 // ── Consolidation (deterministic) ────────────────────────────────────────
 
+// 数据窗有两种写法会混用：数据时间轴上的墙钟（无时区，如 "2026-05-11 16:00:00"）与带时区的
+// 瞬时（"2026-05-11T16:00:00+00:00" / "…Z"）。Date.parse 会把无时区的写法按本机时区解析，
+// 同一个窗口就能错开数小时、被排成两簇（2026-12-28 实测：乐凯 05-12 窗口被算成两次独立观测）。
+// 所以两种口径都解析，任一口径下重叠/并集超阈值即视为同一次事件。
 function parseWindow(w) {
   if (!w) return null;
-  const s = Date.parse(w.start);
-  const e = Date.parse(w.end);
-  const out = {};
-  if (Number.isFinite(s)) out.start = s;
-  if (Number.isFinite(e)) out.end = e;
-  if (out.start == null && out.end == null) return null;
-  if (out.start == null) out.start = out.end;
-  if (out.end == null) out.end = out.start;
-  return out;
+  const wallClock = (v) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?/.exec(String(v || ''));
+    return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)) : NaN;
+  };
+  const complete = (start, end) => {
+    const out = {};
+    if (Number.isFinite(start)) out.start = start;
+    if (Number.isFinite(end)) out.end = end;
+    if (out.start == null && out.end == null) return null;
+    if (out.start == null) out.start = out.end;
+    if (out.end == null) out.end = out.start;
+    return out;
+  };
+  const instant = complete(Date.parse(w.start), Date.parse(w.end));
+  const clock = complete(wallClock(w.start), wallClock(w.end));
+  if (!instant && !clock) return null;
+  return { instant, clock: clock || instant };
 }
 
 function sameIncident(a, b) {
   const wa = parseWindow(a.data_window);
   const wb = parseWindow(b.data_window);
   if (wa && wb) {
-    const overlap = Math.min(wa.end, wb.end) - Math.max(wa.start, wb.start);
-    const union = Math.max(wa.end, wb.end) - Math.min(wa.start, wb.start);
-    if (union <= 0) return a.run_id === b.run_id;
-    return overlap > 0 && overlap / union > INCIDENT_WINDOW_OVERLAP_RATIO;
+    let comparable = false;
+    for (const key of ['clock', 'instant']) {
+      if (!wa[key] || !wb[key]) continue;
+      const overlap = Math.min(wa[key].end, wb[key].end) - Math.max(wa[key].start, wb[key].start);
+      const union = Math.max(wa[key].end, wb[key].end) - Math.min(wa[key].start, wb[key].start);
+      if (union <= 0) continue;
+      comparable = true;
+      if (overlap > 0 && overlap / union > INCIDENT_WINDOW_OVERLAP_RATIO) return true;
+    }
+    // 两边都有可比的窗口却不够重叠：不是同一次事件（哪怕同一 run 的两段不同窗口）
+    if (comparable) return false;
+    return a.run_id === b.run_id;
   }
   const ta = Date.parse(a.observed_at);
   const tb = Date.parse(b.observed_at);
@@ -749,18 +963,35 @@ function sameIncident(a, b) {
   return a.run_id === b.run_id;
 }
 
-/** 独立观测数 = 事件簇数（同一事件的多 run 只计 1）。 */
-export function independentCount(observations) {
+/**
+ * 把观测按"同一次事件"聚成簇（同一事件的多 run 归入同一簇），按观测时间升序。
+ * 案例回溯的时间线与这里的独立观测数共用这一条规则。
+ *
+ * `separateWindowless=true`（案例回溯用）：没有数据时间窗的观测（DOE / 改善建议 / 寻优这类
+ * 按试验或按 run 的分析）各自成一次出现，只有同一 run 的才合并；带窗与不带窗的记录之间也
+ * 不按观测时间合并。缺省 false 保持共识口径——7 天内的无窗观测不视为独立，宁可少算。
+ * @returns {Array<Array<object>>}
+ */
+export function clusterIncidents(observations, { separateWindowless = false } = {}) {
   const clusters = [];
   const sorted = [...observations].sort((x, y) => String(x.observed_at).localeCompare(String(y.observed_at)));
+  const hasWindow = (o) => Boolean(o && o.data_window && o.data_window.start);
+  const same = separateWindowless
+    ? (a, b) => (hasWindow(a) && hasWindow(b) ? sameIncident(a, b) : a.run_id === b.run_id)
+    : sameIncident;
   for (const obs of sorted) {
     let placed = false;
     for (const cluster of clusters) {
-      if (sameIncident(obs, cluster[0])) { cluster.push(obs); placed = true; break; }
+      if (same(obs, cluster[0])) { cluster.push(obs); placed = true; break; }
     }
     if (!placed) clusters.push([obs]);
   }
-  return clusters.length;
+  return clusters;
+}
+
+/** 独立观测数 = 事件簇数（同一事件的多 run 只计 1）。 */
+export function independentCount(observations) {
+  return clusterIncidents(observations).length;
 }
 
 function computeSide(observations) {
@@ -1192,8 +1423,24 @@ export function mergeLines({ storeDir = defaultStoreDir(), fromKey, intoKey, now
   writeRegistry(storeDir, reg);
   // 源目录归档（保留审计，不参与检索）
   try { writeJson(join(lineDir(storeDir, from), 'merged_into.json'), { into, merged_at: now || new Date().toISOString() }); } catch { /* ignore */ }
+  // 案例卡（analysis-case/1.0，由 case_library.mjs 维护）随产线走：改写 line_key 后并入目标线，
+  // 同一 case_id 只保留一份。合并不因案例库失败而中断。
+  let casesMoved = 0;
+  try {
+    const fromCases = join(lineDir(storeDir, from), 'cases.jsonl');
+    if (existsSync(fromCases)) {
+      const merged = new Map(readJsonl(join(lineDir(storeDir, into), 'cases.jsonl')).map((c) => [c.case_id, c]));
+      for (const c of readJsonl(fromCases)) {
+        if (!c || !c.case_id) continue;
+        if (!merged.has(c.case_id)) casesMoved += 1;
+        merged.set(c.case_id, { ...c, line_key: into });
+      }
+      mkdirSync(lineDir(storeDir, into), { recursive: true });
+      atomicWrite(join(lineDir(storeDir, into), 'cases.jsonl'), [...merged.values()].map((c) => JSON.stringify(c)).join('\n') + '\n');
+    }
+  } catch { /* ignore */ }
   const consensus = consolidate(storeDir, into, { now });
-  return { into, added, skipped, consensus };
+  return { into, added, skipped, consensus, cases_moved: casesMoved };
 }
 
 /** 人工反证 / 撤销反证（写入 overrides.json，最高优先级）。 */
@@ -1206,6 +1453,37 @@ export function overrideEntry({ storeDir = defaultStoreDir(), lineKey, entryKey,
   }
   writeOverrides(storeDir, lineKey, overrides);
   return consolidate(storeDir, lineKey, { now });
+}
+
+/**
+ * 一次性修复（幂等）：2026-12-28 之前稳定性漂移 finding 的 direction 取自恒为非负的相对漂移率，
+ * 下行漂移被记成了 up。按斜率符号改正方向并重算 finding_id（漂移 finding 的 srcId 固定为
+ * `drift:<subject>`），去重后重算共识。只动有斜率记录的漂移 finding。
+ * @returns {{lineKey:string, fixed:number, consensus:object|null}}
+ */
+export function repairDriftDirection({ storeDir = defaultStoreDir(), lineKey, now = null } = {}) {
+  const findings = readFindings(storeDir, lineKey);
+  const known = new Set(findings.map((f) => f.finding_id));
+  const kept = [];
+  let fixed = 0;
+  for (const f of findings) {
+    const slope = Number(f.payload && f.payload.slope_per_second);
+    if (f.claim_type === 'drift' && Number.isFinite(slope) && slope !== 0) {
+      const direction = slope > 0 ? 'up' : 'down';
+      if (f.direction !== direction) {
+        fixed += 1;
+        const findingId = findingIdOf({ runId: f.run_id }, { subject: f.subject, claim_type: f.claim_type, direction, window: f.data_window, srcId: 'drift:' + f.subject });
+        if (known.has(findingId)) continue; // 已存在同 id 的正确记录：丢弃这条旧的
+        known.add(findingId);
+        kept.push({ ...f, direction, finding_id: findingId });
+        continue;
+      }
+    }
+    kept.push(f);
+  }
+  if (!fixed) return { lineKey, fixed: 0, consensus: readConsensus(storeDir, lineKey) };
+  atomicWrite(join(lineDir(storeDir, lineKey), 'findings.jsonl'), kept.map((f) => JSON.stringify(f)).join('\n') + '\n');
+  return { lineKey, fixed, consensus: consolidate(storeDir, lineKey, { now }) };
 }
 
 // ── CLI（回填 / 调试 / 运维） ─────────────────────────────────────────────

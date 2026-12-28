@@ -136,6 +136,18 @@ manifest schema (fill fields according to what actually exists in this run; mark
     "source": "advisory/advisory_actions.json",
     "chapter_path": "advisory/chapter.md"
   },
+  "case_recall": {
+    "available": true,
+    "status": "completed | skipped | empty | failed",
+    "library_cases": 10,
+    "library_incidents": 7,
+    "similar": 3,
+    "subjects": 18,
+    "recurrence": {"chronic": 17, "recurring": 1, "isolated": 0},
+    "source": "case_recall/prior_cases.json",
+    "chapter_html_path": "case_recall/chapter.html",
+    "comparison_in_page": true
+  },
   "limitations": "limitations text (including the reason for the ceiling)",
   "fallbacks_triggered": ["Fallback 4: PNG 重建", "..."]
 }
@@ -150,6 +162,8 @@ manifest schema (fill fields according to what actually exists in this run; mark
 - `process_flow.recoverable=false` → do not render 3D; take Fallback 7/8
 - `advisory.available` reflects `advisory/step_status.json`: `used` → true and the page renders EXACTLY `advisory.actions.length` action cards (grade badge + 95%CI + mechanism + verification/rollback) plus the prescriptions count; `skipped|failed|absent` → false and the page shows the honest empty-state line (never invented advice). Card-count mismatch = reviewer fail.
 - Advisory numbers (grades / expected gains / CI / prescriptions) are script-authored: render them verbatim from `advisory/advisory_actions.json`; never recompute or "improve" the wording of numbers.
+- `case_recall.available` reflects `case_recall/step_status.json` (Step 5d, `industrial-case-recall`): `completed` → true, and the page embeds `case_recall/chapter.html` **verbatim** — it is already a complete, self-styled `<section class="rpt-sec" id="case-recall">` (chapter mark `↺`, similar past cases + each problem's recurrence timeline): never wrap it in a second `#case-recall` section, split it, renumber it or reword a window / similarity / verdict word; the Reporter's own comparison paragraph from report.md follows it. `skipped|empty|failed|absent` → false and the page shows the honest disclosure line instead (never invented history). Table rows must equal `case_recall.similar` / `case_recall.subjects` — mismatch = reviewer fail.
+- Recurrence verdicts (`反复出现 / 再现 / 孤例`) are leads, never root-cause proof: the page must not present a recurring problem as the cause.
 
 ### Phase 3 · Render (component assembly + visual grammar)
 
@@ -306,4 +320,4 @@ Confirm item by item before finishing the HTML:
 - [ ] Action recommendations + limitations complete
 - [ ] `render_manifest.json` contains `_meta.protocol_ack` with all three true
 - [ ] Output to `<run_dir>/diagnostic-report.html`
-- [ ] Output `<run_dir>/html_selfcheck.json` (8 PASS/FAIL items + evidence, the Step 5 CHECKPOINT 4 artifact)
+- [ ] Output `<run_dir>/html_selfcheck.json` (10 PASS/FAIL items + evidence, the Step 5 CHECKPOINT 4 artifact)

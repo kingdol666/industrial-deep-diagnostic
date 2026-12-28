@@ -86,6 +86,14 @@ optimizer.md is not an "audit opinion" — it is an "action plan" that line tech
 - [ ] If status=skipped/failed: exactly one honest disclosure line, no invented advice
 - [ ] If the step never ran (pre-integration run): record "advisory step absent" and continue — never fail the audit for it
 
+## Step 4.6: Prior-Case Chapter Fidelity (conditional, FINAL_AUDIT)
+
+- [ ] `case_recall/step_status.json` exists? (Step 5d ran — any status)
+- [ ] If status=completed: the report's 「历史案例对照（案例回溯）」 chapter carries `case_recall/chapter.md` verbatim — similar cases, recurrence timelines, the verdict words 反复出现 / 再现 / 孤例 and every window unchanged (`report-section-check.mjs` compares them mechanically); the Reporter's own comparison paragraph cites only case ids / windows present in `case_recall/prior_cases.md` — an invented or misdated case is a blocking issue
+- [ ] `反复出现` is presented as a continuing-problem lead, never as root-cause proof; a conflict between history and this run is resolved in favour of this run's data and labelled
+- [ ] If status=skipped/empty/failed: exactly one honest disclosure line, no invented history
+- [ ] If the step never ran (pre-integration run): record "case-recall step absent" and continue — never fail the audit for it
+
 ## Step 5: Write Optimizer Output
 
 - [ ] Final mode: Write `RUN_DIR/optimizer.md` with verdict + scenario-specific improvement plan + next-step confirmation plan

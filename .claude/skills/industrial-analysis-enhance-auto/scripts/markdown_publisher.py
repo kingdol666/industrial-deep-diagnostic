@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """markdown_publisher.py — Task 5 / E7a: Markdown Publisher
 
-Uses Python string.Template to render enhanced_analysis.md from
-enhanced_knowledge.json and a .tmpl template file.
+Renders enhanced_analysis.md from enhanced_knowledge.json and the skill's own
+.tmpl template: every `${name}` placeholder is replaced from a fixed variable
+map (values inserted verbatim, never re-rendered). When the run already holds a
+prior-case chapter (industrial-case-recall), it is appended verbatim as the
+last section.
 
 CLI: python markdown_publisher.py --knowledge PATH --template PATH --output PATH
 """
@@ -12,10 +15,13 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from pathlib import Path
-from string import Template
 from typing import Any, Dict, List, Tuple
+
+# the only template syntax this publisher understands: `${identifier}`
+_PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 # ── helpers ────────────────────────────────────────────────────────────
@@ -870,17 +876,18 @@ def main():
 
     try:
         variables = build_variables(kb)
-        template = Template(tmpl_str)
-        # Use safe_substitute to avoid KeyError on missing placeholders
-        rendered = template.safe_substitute(variables)
+        # fixed template + variable map: only `${name}` placeholders of the skill's
+        # own template are replaced; values are inserted verbatim, never re-rendered
+        rendered = _PLACEHOLDER.sub(lambda m: variables.get(m.group(1), m.group(0)), tmpl_str)
     except Exception as e:
         print(f"ERROR: template substitution failed: {e}", file=sys.stderr)
         sys.exit(1)
 
+    rendered += _case_chapter_md(output_path)
+
     try:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(output_path, "w", encoding="utf-8") as f:
-            f.write(rendered)
+        output_path.write_text(rendered, encoding="utf-8")
         print(json.dumps({
             "status": "ok",
             "output": str(output_path),
@@ -889,6 +896,28 @@ def main():
     except Exception as e:
         print(f"ERROR: failed to write output: {e}", file=sys.stderr)
         sys.exit(1)
+
+
+def _case_chapter_md(output_path: Path) -> str:
+    """Prior-case chapter of the run (industrial-case-recall), appended verbatim.
+
+    The enhancement runs inside the base diagnosis's run dir, whose Step 5d
+    already produced <run>/case_recall/chapter.md; the enhanced report carries
+    it as its last section so the history comparison is never lost. Nothing is
+    recomputed here; no chapter (step absent / not completed) appends nothing.
+    """
+    try:
+        recall_dir = output_path.parent.parent / "case_recall"
+        step_path = recall_dir / "step_status.json"
+        step = _load(step_path) if step_path.is_file() else {}
+        if not isinstance(step, dict) or step.get("status") != "completed":
+            return ""
+        chapter = (recall_dir / "chapter.md").read_text(encoding="utf-8").strip()
+        if not chapter.startswith("## "):
+            return ""
+        return "\n\n---\n\n" + chapter + "\n"
+    except Exception:
+        return ""
 
 
 if __name__ == "__main__":

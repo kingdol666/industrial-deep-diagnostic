@@ -33,8 +33,9 @@ center-line re-estimation. See `references/method_notes.md` for every formula an
 | `scripts/build_baseline.py` | doe-analyzer run_dir（recommendations + stability_report **逐值搬运**）+ 历史 CSV → `watch_baseline.json`（median/MAD/q10/q90/相关阵+Cholesky，仅稳态行，≥100 行/组） |
 | `scripts/sentinelcore/` | `_io` 加载+路径校验 · `spc` Nelson · `projection` 窗口投影 · `regime_map` 稳态映射 · `robust` 稳健z+马氏 · `suppress` 防风暴 |
 | `<out>/sentinel/alert.json` | sentinel-alert/1.0 contract（schema + gate 双验） |
-| `<out>/sentinel/watch_report.md` | 中文巡检报告（模板渲染） |
-| `scripts/build_screen_report.py` | watch 之后的自包含 HTML 报告步骤：读 alert.json + 监视窗 CSV → `sentinel/quick_screen_report.html`（确定性内联 SVG 折线 + 判异红点 + 告警表 + 降级披露，零 LLM/零网络/零 CDN）。watch 完成后执行：`python scripts/build_screen_report.py --run-dir <run-dir>`（exit 0 ok / 1 有告警且已出报告 / 2 不可渲染） |
+| `<out>/sentinel/watch_report.md` | 中文巡检报告（模板渲染；末尾逐字追加历史案例对照章节） |
+| `<run>/case_recall/` | 历史案例回溯（`industrial-case-recall`，watch 内自动执行）：`prior_cases.md`（Agent 参考：相近案例 + 每个告警参数的历史再现时间线）· `chapter.md` / `chapter.html`（报告章节）· `step_status.json` |
+| `scripts/build_screen_report.py` | watch 之后的自包含 HTML 报告步骤：读 alert.json + 监视窗 CSV → `sentinel/quick_screen_report.html`（确定性内联 SVG 折线 + 判异红点 + 告警表 + 降级披露 + 历史案例章节，零 LLM/零网络/零 CDN）。watch 完成后执行：`python scripts/build_screen_report.py --run-dir <run-dir>`（exit 0 ok / 1 有告警且已出报告 / 2 不可渲染） |
 
 ## Dispatch（调用卡）
 
@@ -54,6 +55,10 @@ Hard constraints (PURE ANALYSIS SYSTEM):
   notes in Chinese and flip provenance.authored_by to "agent" — never touch numbers/enums
 - quality_gate.mjs must exit 0 before reporting done (fix = rerun scripts, max 3 rounds)
 - watch_report.md is written in Chinese; JSON enum fields stay English
+- prior cases: watch already ran industrial-case-recall (case_recall/); your summary/report.md must
+  carry `## 历史案例对照（案例回溯）` = case_recall/chapter.md verbatim + a short comparison in
+  your own words (case id + window from case_recall/prior_cases.md); a `反复出现` parameter is a
+  continuing line problem — never root-cause proof
 `,
   effort: "hi"
 })

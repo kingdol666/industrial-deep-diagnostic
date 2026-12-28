@@ -177,8 +177,37 @@ def _ontology_section(ont) -> str:
         f"<p>{_esc(rag_line)}</p>")
 
 
+def _case_chapter(run_dir: Path) -> str:
+    """Prior-case chapter for this run, or the honest line when there is none.
+
+    sentinel.py runs industrial-case-recall after writing alert.json and embeds
+    the Markdown chapter in watch_report.md; this page embeds the same
+    chapter's HTML fragment verbatim, so both reports carry one history.
+    """
+    base = run_dir.parent if run_dir.name == "sentinel" else run_dir
+    recall_dir = base / "case_recall"
+    try:
+        status = json.loads((recall_dir / "step_status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if status.get("status") == "completed":
+        chapter = recall_dir / "chapter.html"
+        if chapter.is_file():
+            text = chapter.read_text(encoding="utf-8")
+            if 'id="case-recall"' in text:
+                return text
+        return "<p class='meta'>历史案例对照：回溯步骤未产出章节（case_recall 缺失）。</p>"
+    state = status.get("status")
+    if state == "skipped":
+        return "<p class='meta'>历史案例对照：按设置（00_input/case_recall_opt_out）本次未做。</p>"
+    if state == "empty":
+        return "<p class='meta'>历史案例对照：本次尚无可识别的分析结果与历史案例，未做对照。</p>"
+    return "<p class='meta'>历史案例对照：回溯步骤未完成，本报告不含历史案例章节。</p>"
+
+
 def build_html(alert: dict, series: dict[str, list[float | None]],
-               bad_by_param: dict[str, set[int]], generated_at: str) -> str:
+               bad_by_param: dict[str, set[int]], generated_at: str,
+               case_html: str = "") -> str:
     status = alert.get("status", "ok")
     alerts = sorted(alert.get("alerts", []),
                     key=lambda a: SEVERITY_ORDER.get(a.get("severity", "info"), 9))
@@ -244,6 +273,10 @@ th{{background:#edf2f7}} td.num{{text-align:right;font-variant-numeric:tabular-n
 .meta{{color:#4a5568;font-size:12px}}
 footer{{margin-top:30px;padding-top:10px;border-top:1px solid #cbd5e0;
 color:#4a5568;font-size:12px}}
+.rpt-sec-head{{display:grid;grid-template-columns:48px minmax(0,1fr);gap:0 12px;align-items:baseline}}
+.rpt-sec-head h2{{margin-top:0}} .rpt-sec-no{{font-size:24px;color:#2b6cb0}}
+.rpt-sec-sub{{grid-column:2;color:#4a5568;font-size:13px}} .rpt-foot{{margin-top:12px;padding:8px 12px;
+border-left:3px solid #2b6cb0;background:#f7fafc;font-size:12.5px;color:#4a5568}}
 </style></head><body>
 <h1>产线数据快筛报告（industrial-sentinel）</h1>
 <p class="meta">alert_id: {_esc(alert.get('alert_id', '—'))} · 模式: {_esc(alert.get('mode', '—'))} ·
@@ -259,6 +292,7 @@ color:#4a5568;font-size:12px}}
 {spark_section}
 {ontology_section}
 {skipped_section}
+{case_html}
 <footer>本报告由确定性脚本（build_screen_report.py）从 sentinel/alert.json 与监视窗数据生成，
 全部数值可在原始表中复算；仅描述"发生了什么"，不构成任何参数下发指令。</footer>
 </body></html>"""
@@ -294,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
     series = _read_series(csv_path, columns)
 
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    page = build_html(alert, series, bad_by_param, generated_at)
+    page = build_html(alert, series, bad_by_param, generated_at, _case_chapter(run_dir))
 
     out = Path(a.out) if a.out else run_dir / "sentinel" / "quick_screen_report.html"
     out = _contained(out if out.is_absolute() else run_dir / out)

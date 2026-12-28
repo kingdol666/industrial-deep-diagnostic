@@ -68,7 +68,12 @@ so — you never patch a JSON, a window or a conclusion by hand.
       surprise (e.g. declared CCD detected as full factorial) must be reconciled in the report
 - [ ] `analyze.py run --run-dir "$RUN_DIR"` → `02_analysis/*.json`, `conclusions/*.json`
 - [ ] `quality_gate.mjs` → must print a passing gate; fix by re-running the owning script (3 rounds max)
-- [ ] `analyze.py report --run-dir "$RUN_DIR"` → `report.html` (script-rendered; never hand-edited)
+- [ ] `analyze.py report --run-dir "$RUN_DIR"` → `report.html` (script-rendered; never hand-edits it).
+      The command also runs the prior-case recall (`industrial-case-recall`, deterministic) →
+      `case_recall/prior_cases.md` (similar past analyses + each factor's recurrence timeline) and the
+      `↺ 历史案例对照` section of report.html. If this run's conclusions repeat a `反复出现` factor,
+      carry it into `analysis_plan.md` / the report as a continuing line issue (a lead, never proof);
+      a contradiction with history is one more consistency finding (Phase 4)
 - [ ] Append the pipeline event `doe_analysis_complete`
 
 ## Phase 4 — Consistency (advisory)

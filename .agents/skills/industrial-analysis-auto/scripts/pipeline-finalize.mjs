@@ -305,6 +305,19 @@ function runInventory() {
       return { label: 'Improvement Advisory', path: stepPath, status: `OK (${step.status || 'unknown'})`, critical: false };
     })(),
 
+    // ── Stage 5d: Prior-case recall (conditional, non-blocking) ──
+    (() => {
+      const stepPath = 'case_recall/step_status.json';
+      if (exists('00_input/case_recall_opt_out')) {
+        return { label: 'Prior-Case Recall', path: stepPath, status: 'NOT_APPLICABLE (user opt-out)', critical: false };
+      }
+      const step = readJsonIfExists(stepPath);
+      if (!step) {
+        return { label: 'Prior-Case Recall', path: stepPath, status: 'MISSING (step not recorded)', critical: false };
+      }
+      return { label: 'Prior-Case Recall', path: stepPath, status: `OK (${step.status || 'unknown'})`, critical: false };
+    })(),
+
     // ── Stage 8: HTML Visualization ──
     exists('00_input/html_opt_out')
       ? { label: 'Diagnostic HTML Report', path: 'diagnostic-report.html', status: 'NOT_APPLICABLE (user opt-out)', critical: false }

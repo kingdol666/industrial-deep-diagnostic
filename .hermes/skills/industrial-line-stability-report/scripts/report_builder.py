@@ -45,8 +45,20 @@ if os.path.isdir(_REPORT_DESIGN) and _REPORT_DESIGN not in sys.path:
     sys.path.insert(0, _REPORT_DESIGN)
 try:
     import report_design as _report_design  # noqa: E402
-except Exception:  # pragma: no cover
+except Exception:  # noqa: pragma: no cover
     _report_design = None
+
+# Prior-case recall chapter (industrial-case-recall): the analyzer already ran the
+# recall into <run_dir>/case_recall/; the builder only reads the chapter.
+_SHARED_SCRIPTS = os.path.normpath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "..", "..", "..", "..", ".claude", "shared", "scripts"))
+if os.path.isdir(_SHARED_SCRIPTS) and _SHARED_SCRIPTS not in sys.path:
+    sys.path.insert(0, _SHARED_SCRIPTS)
+try:
+    import case_recall_bridge as _case_recall  # noqa: E402
+except Exception:  # noqa: pragma: no cover - degraded host without the recall skill
+    _case_recall = None
 
 SHARED_CSS = _report_design.css_text() if _report_design is not None else ""
 # Legacy class aliases: section helpers below predate the shared system and keep
@@ -114,7 +126,8 @@ def _period_label(period: dict) -> str:
     return f"{short(period.get('start'))} ~ {short(period.get('end'))}"
 
 
-def build(report: dict, charts: dict, advisory: dict | None = None) -> str:
+def build(report: dict, charts: dict, advisory: dict | None = None,
+          case_chapter: dict | None = None) -> str:
     c = report["conclusion"]
     grade_color = GRADE_COLORS.get(c.get("grade"))
     not_assessable = report["status"] != "ok"
@@ -208,6 +221,24 @@ def build(report: dict, charts: dict, advisory: dict | None = None) -> str:
             + _esc(str(step.get("reason") or "00_input/advisory_opt_out 或数据不足"))
             + '。宿主报告不受影响。</div></section>')
 
+    # ---------- prior-case recall chapter (optional) ----------
+    # The chapter is a self-styled fragment written by industrial-case-recall;
+    # the builder embeds it as-is (numbers never recomputed here).
+    case_html = ""
+    case_step = report.get("case_recall") or {}
+    if case_step and (case_chapter or {}).get("html"):
+        case_html = case_chapter["html"]
+    elif case_step:
+        case_html = (
+            '<section class="rpt-sec" id="case-recall"><div class="rpt-sec-head">'
+            '<span class="rpt-sec-no">↺</span><h2>历史案例对照</h2>'
+            '<div class="rpt-sec-sub">本次未生成历史案例章节</div></div>'
+            '<div class="rpt-panel rpt-empty">'
+            + _esc(str((case_chapter or {}).get("disclosure")
+                       or f"案例回溯状态 {case_step.get('status') or '—'}"
+                       + (f"：{case_step.get('reason')}" if case_step.get("reason") else "")))
+            + '</div></section>')
+
     # ---------- parameter table ----------
     pt_rows = []
     for p in params:
@@ -273,6 +304,7 @@ def build(report: dict, charts: dict, advisory: dict | None = None) -> str:
     <a href="#s1" class="is-on"><b>01</b>场景理解</a>
     <a href="#s2"><b>02</b>核心发现</a>
     <a href="#s3"><b>03</b>改善建议</a>
+    <a href="#case-recall"><b>↺</b>历史案例</a>
     <a href="#s4"><b>04</b>参数总览</a>
     <a href="#s5"><b>05</b>趋势控制</a>
     <a href="#s6"><b>06</b>相关驱动</a>
@@ -305,6 +337,8 @@ def build(report: dict, charts: dict, advisory: dict | None = None) -> str:
   </section>
 
   {advisory_html}
+
+  {case_html}
 
   <section class="rpt-sec" id="s4">
     <div class="rpt-sec-head"><span class="rpt-sec-no">04</span><h2>参数稳定性总览</h2>
@@ -695,6 +729,8 @@ def selfcheck(html_path: str, report: dict) -> dict:
         "advisory_disclaimer": "不构成参数下发" in text,
         "no_placeholder": "PLACEHOLDER" not in text.upper().replace("PLACEHOLDER_TEXT", ""),
         "snapshot_iff": ("当前状态快照" in text) == bool((report.get("condition") or {}).get("snapshot")),
+        # the prior-case section is present exactly when the recall step ran for this report
+        "case_recall_iff": ('id="case-recall"' in text) == bool(report.get("case_recall")),
     }
     return {
         "contract_version": "line-stability-html-selfcheck/1.0",
@@ -707,7 +743,8 @@ def selfcheck(html_path: str, report: dict) -> dict:
     }
 
 
-def build_markdown(report: dict, advisory: dict | None = None) -> str:
+def build_markdown(report: dict, advisory: dict | None = None,
+                   case_chapter: dict | None = None) -> str:
     """Chinese Markdown companion report (same numbers as the HTML, data
     traceability preserved: derived marks + limitations + provenance)."""
     c = report["conclusion"]
@@ -798,6 +835,15 @@ def build_markdown(report: dict, advisory: dict | None = None) -> str:
     if _ima_render is not None and isinstance(advisory, dict):
         ap(_ima_render.render_markdown(
             advisory, heading="## 改善建议与验证计划（集成）"))
+        ap("")
+
+    # Prior-case recall chapter: appended verbatim (numbers come from the recall only)
+    case_step = report.get("case_recall") or {}
+    if case_step:
+        if (case_chapter or {}).get("md"):
+            ap(case_chapter["md"].rstrip())
+        else:
+            ap(f"> {(case_chapter or {}).get('disclosure') or '历史案例对照：本次未生成章节。'}")
         ap("")
 
     ap("## 参数稳定性总览")
@@ -913,7 +959,19 @@ def main(argv=None) -> int:
                 advisory = json.load(f)
         except (OSError, ValueError):
             advisory = None
-    doc = build(report, charts_data, advisory=advisory)
+    # Prior-case recall chapter, written by the analyzer step into <run_dir>/case_recall/
+    case_chapter = None
+    if report.get("case_recall"):
+        run_dir = _infer_run_dir(args.report)
+        if _case_recall is not None:
+            case_chapter = {
+                "md": _case_recall.chapter_md(run_dir),
+                "html": _case_recall.chapter_html(run_dir),
+                "disclosure": _case_recall.disclosure(run_dir),
+            }
+        else:
+            case_chapter = {"md": None, "html": None, "disclosure": None}
+    doc = build(report, charts_data, advisory=advisory, case_chapter=case_chapter)
     with open(out, "w", encoding="utf-8") as f:
         f.write(doc)
     if not args.no_md:
@@ -922,7 +980,7 @@ def main(argv=None) -> int:
         md_path = os.path.join(os.path.dirname(os.path.abspath(out)),
                                "line_stability_report.md")
         with open(md_path, "w", encoding="utf-8") as f:
-            f.write(build_markdown(report, advisory=advisory))
+            f.write(build_markdown(report, advisory=advisory, case_chapter=case_chapter))
         print(f"[line-stability] md written {md_path}")
     check = selfcheck(out, report)
     check_path = os.path.join(os.path.dirname(out), "html_selfcheck.json")

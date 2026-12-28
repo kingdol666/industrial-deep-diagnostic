@@ -86,9 +86,9 @@ If no clear relationship is visible in the alignment charts, state it plainly, u
 "未观察到任何工艺参数与检测指标之间的清晰同步波动模式"
 ("no clear synchronous fluctuation pattern was observed between any process parameter and any inspection metric.")
 
-## Step 2: Generate the Report — 9-Section Pyramid Structure
+## Step 2: Generate the Report — Pyramid Structure
 
-The report body is written in Chinese (see the `Language` parameter in `references/agent-protocol.md`). The fenced block below is the literal 9-section skeleton `report.md` must follow, so its section titles are retained verbatim in Chinese; the section order and numbering are fixed. The English equivalents of the nine sections are listed in `references/agent-protocol.md` → Phase 2.
+The report body is written in Chinese (see the `Language` parameter in `references/agent-protocol.md`). The fenced block below is the section skeleton `report.md` must follow, so its section titles are retained verbatim in Chinese; the authoritative numbered scaffold is `templates/report_template.md`. The English equivalents of the sections are listed in `references/agent-protocol.md` → Phase 2.
 
 ```markdown
 # [场景名称] 工业诊断报告
@@ -133,7 +133,13 @@ The report body is written in Chinese (see the `Language` parameter in `referenc
 - 置信度天花板说明
 - 下一步数据采集建议
 
-## 9. 附录
+## 改善建议与验证计划
+- `advisory/chapter.md` 逐字并入（skipped/failed → 一行诚实披露）
+
+## 历史案例对照（案例回溯）
+- `case_recall/chapter.md` 逐字并入 + 3–6 句对照解读（skipped/empty/failed → 一行诚实披露）
+
+## 附录
 - 方法说明
 - 数据质量报告摘要
 - 补充图表

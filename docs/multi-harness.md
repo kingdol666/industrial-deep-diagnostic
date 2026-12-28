@@ -45,7 +45,7 @@
 | 注册表 | `app/backend/src/harness/registry.mjs` |
 | Harness 契约基类 | `app/backend/src/harness/base.mjs` |
 | 引擎分发表（契约消费方） | `app/backend/src/services/diagnosis.service.mjs` (`ENGINES`) |
-| 受控 spawn / 命令覆盖链 / `.cmd` 包装 / 进程树强杀 | `app/backend/src/engine/cli-common.mjs` |
+| 受控 spawn / 命令覆盖链 / `.cmd` 包装 / 进程树强杀 | `app/backend/src/engine/cli-common.mjs`（另合并 run 级环境：`engine/run-scope.mjs` 把 run 行的 `line_id` / `data_path` 以 `IDD_LINE_ID` / `IDD_DATA_PATH` 交给引擎子进程，Agent 的工具进程继承；**不经 `spawnResolvedCli` 拉起的引擎（如进程内 SDK）必须自行转发 `runChildEnv()`**，claude 客户端已这样做） |
 | 一次性回合基座 | `app/backend/src/engine/one-shot.mjs` |
 | 6 个 one-shot 引擎 spec（gemini/copilot/cursor/crush/goose/pi） | `app/backend/src/engine/oneshot-specs.mjs` |
 | stdio JSON-RPC 2.0 基座 | `app/backend/src/engine/stdio-jsonrpc.mjs` |

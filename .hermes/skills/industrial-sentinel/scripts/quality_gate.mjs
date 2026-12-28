@@ -235,7 +235,9 @@ function extraKeys(obj, allowed) {
     if (fs.existsSync(sibling)) reportPath = sibling;
   }
   if (reportPath && fs.existsSync(reportPath)) {
-    const text = fs.readFileSync(reportPath, 'utf8');
+    // The prior-case chapter appended at the end quotes OTHER windows' history
+    // (verbatim, audited by S7); the claim under test is about this window.
+    const text = fs.readFileSync(reportPath, 'utf8').split('## 历史案例对照（案例回溯）')[0];
     const DENY = /(全部|均|都)[^。\n]{0,14}(落在|位于|处于)[^。\n]{0,14}(规格|窗口|公差|范围)|均在规格内|全部在规格内|无越限|无越界|未越限|未越界|均未超限|全部合格/;
     const m = text.match(DENY);
     const ok = !(rowsOut > 0 && m);
@@ -243,6 +245,52 @@ function extraKeys(obj, allowed) {
       `report claims no violation ("${m[0]}") but checks_summary.window_projection.rows_out_of_window=${rowsOut} (${reportPath})`);
   } else {
     check('S6_report_consistency', true, 'no report supplied');
+  }
+}
+
+// ---- S7: prior-case recall (optional step; audited when present) ---------
+// sentinel.py runs industrial-case-recall once alert.json exists and appends
+// the chapter to watch_report.md. A completed recall must own both chapters
+// of the case-recall/1.0 contract (numbers are never recomputed here); a
+// `skipped` step is legitimate only with the opt-out file. No record at all
+// is a pre-integration watch and passes.
+{
+  const alertDir = path.dirname(path.resolve(alertPath));
+  const runDir = path.basename(alertDir) === 'sentinel' ? path.join(alertDir, '..') : alertDir;
+  const recallDir = path.join(runDir, 'case_recall');
+  const stepPath = path.join(recallDir, 'step_status.json');
+  const step = readJson(stepPath);
+  if (!step) {
+    check('S7_case_recall', true, 'no recall step recorded (pre-integration watch) — not blocking');
+  } else {
+    const status = step.status;
+    const known = ['completed', 'skipped', 'empty', 'failed'].includes(status);
+    check('S7_case_recall_status', known, `step_status.status=${status}`);
+    if (status === 'completed') {
+      const md = fs.existsSync(path.join(recallDir, 'chapter.md')) ? fs.readFileSync(path.join(recallDir, 'chapter.md'), 'utf8') : '';
+      const html = fs.existsSync(path.join(recallDir, 'chapter.html')) ? fs.readFileSync(path.join(recallDir, 'chapter.html'), 'utf8') : '';
+      check('S7_case_recall_chapter_md', md.includes('## 历史案例对照'), 'chapter.md missing the heading');
+      check('S7_case_recall_chapter_html', html.includes('id="case-recall"'), 'chapter.html missing its anchor');
+      const sibling = fs.existsSync(path.join(alertDir, 'watch_report.md')) ? fs.readFileSync(path.join(alertDir, 'watch_report.md'), 'utf8') : '';
+      // the report is written in text mode (CRLF on Windows); compare content, not line endings
+      const body = md.replace(/\r\n/g, '\n').replace(/\s+$/, '');
+      check('S7_case_recall_in_report', body.length > 0 && sibling.replace(/\r\n/g, '\n').includes(body),
+        'watch_report.md does not carry chapter.md verbatim');
+      const recall = readJson(path.join(recallDir, 'prior_cases.json'));
+      check('S7_case_recall_contract', !!recall && recall.schema === 'case-recall/1.0', 'prior_cases.json is not case-recall/1.0');
+      if (recall && recall.schema === 'case-recall/1.0') {
+        const ZH = { chronic: '反复出现', recurring: '再现', isolated: '孤例' };
+        const verdicts = new Set([...md.matchAll(/\*\*(反复出现|再现|孤例)\*\*/g)].map((x) => x[1]));
+        check('S7_case_recall_verdicts', recall.subjects.every((s) => verdicts.has(ZH[s.recurrence])),
+          'a chapter verdict disagrees with prior_cases.json');
+        const st = recall.stats || {};
+        check('S7_case_recall_summary', ['library_cases', 'similar', 'chronic', 'recurring', 'isolated']
+          .every((k) => (step[k] ?? null) === st[k]), 'step_status summary disagrees with prior_cases.json');
+      }
+    } else {
+      check(`S7_case_recall_${status}_disclosed`, status !== 'skipped' || fs.existsSync(path.join(runDir, '00_input', 'case_recall_opt_out')),
+        `recall step ${status}${step.reason ? ` (${step.reason})` : ''}`);
+    }
   }
 }
 

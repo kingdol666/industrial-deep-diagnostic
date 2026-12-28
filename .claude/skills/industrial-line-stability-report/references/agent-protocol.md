@@ -17,7 +17,7 @@
      --stability-single-primary --recursive
    ```
    然后以 `$RUN_DIR` 为 `--run-dir` 调用 analyzer；不要直接把文件夹交给 `stability_analyzer.py`，也不要手工合并不同采样率的数据。把 `preprocessing_report.json` 的来源/选择理由写入 `report_context.preprocessing`。
-3. 若用户提供的信息足以填写 `templates/report_context.template.json`（产线名/时段/规格限/协同路径/ontology_path），写出 `00_input/report_context.json`（经 report_context.schema.json 校验）。用户显式给的规格限/参数角色优先级高于本体。
+3. 若用户提供的信息足以填写 `templates/report_context.template.json`（产线名/时段/规格限/协同路径/ontology_path），写出 `00_input/report_context.json`（经 report_context.schema.json 校验）。用户显式给的规格限/参数角色优先级高于本体。数据来自在线取数时，落地侧车（`*.report_context.json` / `*.manifest.json`）里的 `line_id` 是平台登记的权威产线号：照抄，不得改成场景名或 run 名（产线记忆与历史案例回溯都按它归档）。
 4. **意图与场景识别**：确定被分析对象是什么——用户语境/本体 scene 显示非产线场景（能耗、环境、实验室流程等）时，把 `scenario` 写入 report_context；用户给了分析目标（想回答什么问题）时写 `objective`。两者驱动报告主语（产线/系统/对象三档自适应）与头部目标展示；都不给则脚本按本体 scene / line_id 自动推断。
 5. 明确告诉用户哪些协同输入可用：sentinel 基线、action_log（本期是否有人工调参）、doe_run（或是否加 `--doe-auto` 让 doe-analyzer 现场做观测分析）。缺席的协同项将在报告 degradations 中如实记录——不要为了凑数编造路径。
 6. 禁止读取/改写 benchmark ground truth（`scripts/benchmark/cases/benchmark_cases.json`）。
@@ -66,6 +66,7 @@ uv run --project .claude/shared/scripts python \
 - 期望退出码 0（无发现）或 1（有发现）；2 = 数据不足（向用户说明缺什么，停止后续 Phase）；3 = 输入错误（按 SKILL.md Failure Recovery 排查后重试）。
 - 产出：`<RUN_DIR>/line_report/stability_report.json` + `charts.json`。
 - **集成改善建议步骤（默认自动）**：分析完成后确定性运行 improvement-advisory 适配器（origin=stability，秒级、零额外 LLM），产出 `<RUN_DIR>/advisory/`（graded 动作 + 处方 + `chapter.md` + 独立 HTML）并把摘要写进 `stability_report.json.advisory`。该步骤**绝不改变稳定性退出码**；`--no-advisory` 或 `00_input/advisory_opt_out` 文件可关闭；`advisory/step_status.json` 如实记录 used|skipped|failed。
+- **历史案例回溯步骤（默认自动，2026-12-28 起）**：改善建议之后确定性运行 `industrial-case-recall`（秒级、零额外 LLM），把本次发现压成案例签名，比对本产线案例库，产出 `<RUN_DIR>/case_recall/`（`prior_cases.json` 相近案例 + 每个问题的历史再现时间线 · `prior_cases.md` 给你的参考稿 · `chapter.md` / `chapter.html` 报告章节 · `step_status.json`），摘要写进 `stability_report.json.case_recall`；report_builder 把章节逐字并入 `line_stability_report.md` 与 `.html`（导航 `↺ 历史案例`）。该步骤**绝不改变退出码**；`00_input/case_recall_opt_out` 文件可关闭；status 如实记录 completed|skipped|empty|failed（gate S7）。本次 run 自己的案例卡在作业完成时由系统入库，agent 不得手写案例库。
 - 自检本体命中情况：`condition.ontology.mode`；prepare 的动作与本体制备溯源在 `provenance.ontology`（action/scene_key/rag_used/brief_summary）。若为 auto 且资产库存在近似 scene，提示用户可指定 `--scene` 复用。
 
 ## Phase 2 — HTML 落地页 + 门禁
@@ -92,8 +93,8 @@ node "$SKILL_PATH/scripts/quality_gate.mjs" \
 
 1. 取 `conclusion.statement` 点名的"最需关注"参数与全部 `drift.significant=true` 的参数，按 `score` 升序至多 5 个；
 2. 对每个参数调用一次 `idd_memory.memory_search`（OMP：`mcp__idd_memory_memory_search -j '{"query":"<参数ID> <产线名> 漂移 SPC","limit":5}'`；Claude：`mcp__idd_memory__memory_search`），需要正文时再 `memory_get`；
-3. 命中项逐条与本次数字对照（方向、量级），写入运行报告的 `## 历史对照` 一节并引用 `ref_id`；与历史冲突时以本次数据为准，并明确标注"与历史记忆不一致"；
-4. 检索为空、工具不在目录或策略关闭时，报告仍保留该节并写明原因（如"记忆检索：无历史观测"/"记忆检索：本 run 未启用记忆工具"），不得静默省略；
+3. 命中项逐条与本次数字对照（方向、量级），写进运行报告的 `## 历史案例对照（案例回溯）` 一节并引用 `ref_id`；该节的底稿是脚本已经生成的 `case_recall/chapter.md`（**逐字并入**：相近案例表 + 每个问题的再现时间线，判定词 反复出现 / 再现 / 孤例 与所有窗口不得改写），你在它后面写 3–6 句自己的对照解读——此前哪些窗口同样点名了这些参数、本次比历史更重 / 相当 / 更轻；`反复出现` 是持续性问题线索，不是根因证明。与历史冲突时以本次数据为准，并明确标注"与历史案例不一致"；
+4. 检索为空、工具不在目录或策略关闭时，该节仍保留脚本章节并写明记忆检索的原因（如"记忆检索：无历史观测"/"记忆检索：本 run 未启用记忆工具"），不得静默省略；`case_recall/step_status.json` 不是 completed 时，改为一行诚实披露；
 5. 本体简报里的"已学习的重复模式(L3)"走的是本体通道，同样要在该节核对，但不替代上面的检索。
 
 在 `stability_report.json` 顶层追加一个键：

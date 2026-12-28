@@ -36,6 +36,7 @@ import glob
 import datetime
 import json
 import os
+import pathlib
 import random
 import subprocess
 import sys
@@ -872,6 +873,34 @@ def _run_integrated_advisory(args):
                 "reason": f"adapter error: {type(exc).__name__}: {exc}"}
 
 
+def _run_case_recall(run_dir):
+    """Best-effort host integration: never raises, never changes the host code.
+
+    Runs the prior-case recall (industrial-case-recall) for this run once the
+    stability report exists, so the report can carry the history chapter
+    (similar prior cases + per-problem recurrence timelines). Writes
+    <RUN_DIR>/case_recall/. A missing skill / opt-out / error only yields a
+    skipped/empty/failed step_status — the stability report and its exit code
+    stay untouched.
+    """
+    if not run_dir:
+        return None
+    shared = os.path.normpath(os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "..", "..", "..", "..", ".claude", "shared", "scripts"))
+    if os.path.isdir(shared) and shared not in sys.path:
+        sys.path.insert(0, shared)
+    try:
+        import case_recall_bridge as crb
+        if not crb.enabled():  # IDD_CASE_RECALL=0: no step record, no report field
+            return None
+        return crb.run_recall(run_dir)
+    except SystemExit as exc:
+        return {"status": "failed", "reason": f"recall SystemExit: {exc}"}
+    except Exception as exc:  # noqa: BLE001 - host must never see recall errors
+        return {"status": "failed", "reason": f"recall error: {type(exc).__name__}: {exc}"}
+
+
 def main(argv=None) -> int:
     try:
         return _main(argv)
@@ -966,6 +995,29 @@ def _main(argv=None) -> int:
                 json.dump(report, f, ensure_ascii=False, indent=2)
             print(f"[line-stability] advisory {step.get('status')} "
                   f"(objective={step.get('objective_source')})")
+
+    # Prior-case recall (default on; 00_input/case_recall_opt_out disables).
+    # Never blocks or alters the stability verdict/exit code.
+    if args.run_dir:
+        recall = _run_case_recall(args.run_dir)
+    if args.run_dir and recall:
+        report["case_recall"] = {
+            "status": recall.get("status"),
+            "recall_path": "case_recall/prior_cases.json",
+            "chapter_path": "case_recall/chapter.md",
+            "html_path": "case_recall/chapter.html",
+            "stats": {k: recall.get(k) for k in
+                      ("library_cases", "library_incidents", "similar", "subjects",
+                       "chronic", "recurring", "isolated")},
+            "reason": recall.get("reason"),
+        }
+        # rewrite the report in place (same path the analysis step wrote above)
+        pathlib.Path(rep_path).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[line-stability] case-recall {report['case_recall']['status']} "
+              f"(library={report['case_recall']['stats'].get('library_cases')} "
+              f"chronic={report['case_recall']['stats'].get('chronic')} "
+              f"recurring={report['case_recall']['stats'].get('recurring')} "
+              f"isolated={report['case_recall']['stats'].get('isolated')})")
 
     c = report["conclusion"]
     print(f"[line-stability] {report['status']} score={c['score']} grade={c['grade']} "

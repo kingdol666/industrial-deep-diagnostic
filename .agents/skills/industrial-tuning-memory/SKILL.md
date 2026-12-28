@@ -34,6 +34,7 @@ kb_agent 场景化入库/检索——本 skill **不连任何外部服务**，�
 | `06_experience/kb_summary.md` | kb-ready 中文摘要（regime_key 场景化标题，供 AWS Agent 交 kb_agent） |
 | `06_experience/retro_action_log.json` | step_detector 冷启动反推动作日志（E0 锁定、advisory「仅参考」） |
 | `conclusions/recommendation.json` | 检索结论（schema=`recommendation`；playbook 命中或四级降级；ack 执行回执锚点） |
+| `case_recall/` | 历史案例回溯（`industrial-case-recall`，Phase 2.5 运行）：本次调参动作/归因效果与产线案例库比对——相近的历史分析 + 每个调参对象的历史再现时间线（`prior_cases.md` 参考 · `chapter.md` / `chapter.html` 报告章节） |
 
 ## Dispatch
 
@@ -54,6 +55,9 @@ Key constraints:
   never sets a policy; never draft dispatch instructions
 - KB ingestion happens AWS-side via kb_agent on kb_summary.md — never call any KB/RAG API
 - Phase 5 gate (quality_gate.mjs) must pass before reporting done; fix loop max 3
+- Phase 2.5 prior-case recall is mandatory: report.md carries `## 历史案例对照（案例回溯）` =
+  case_recall/chapter.md verbatim + a short comparison in your own words (a parameter tuned
+  repeatedly with the same direction = corroborated experience; `反复出现` is a lead, not proof)
 - Reports in Chinese; JSON enums in English
 `,
   effort: "hi"
@@ -66,7 +70,7 @@ Key constraints:
 SKILL_PATH="<path-to-.claude/skills/industrial-tuning-memory>"
 SHARED_PATH="<path-to-.claude/shared>"
 
-# 全链：T1-T8（schema×5 + 严格键 + 诚实性 + 枚举字面值 + 库一致性 + 隐私）
+# 全链：T1-T9（schema×5 + 严格键 + 诚实性 + 枚举字面值 + 库一致性 + 隐私 + 历史案例回溯）
 node "$SKILL_PATH/scripts/quality_gate.mjs" "$RUN_DIR" \
   --skill-path "$SKILL_PATH" --shared-path "$SHARED_PATH"
 

@@ -53,6 +53,21 @@ node "$SKILL_PATH/scripts/experience_build.mjs" build --run-dir "$RUN_DIR" \
   ack, otherwise the resulting entries are marked `unconfirmed` and excluded
   from promotion (B13).
 
+## Phase 2.5 — Prior-case recall (deterministic, mandatory)
+
+```bash
+node .claude/skills/industrial-case-recall/scripts/case_recall.mjs recall --run-dir "$RUN_DIR"
+```
+
+- Compares this run's tuning actions / attribution effects with the line's case
+  library and writes `case_recall/` (`prior_cases.md` reference · `chapter.md` /
+  `chapter.html` report chapter · `step_status.json`). Never blocks: a
+  skipped/empty/failed status is disclosed as one line. `00_input/case_recall_opt_out` disables it.
+- Read `case_recall/prior_cases.md`: a parameter that earlier analyses already
+  flagged repeatedly (`反复出现` / `再现`) is a continuing line issue — corroborates
+  the playbook retrieval of Phase 3 and must be named in the report. It is a lead,
+  never proof. The library is written by the system at run completion — never by hand.
+
 ## Phase 3 — Retrieval / recommendation
 
 ```bash
@@ -97,7 +112,7 @@ node "$SKILL_PATH/scripts/quality_gate.mjs" "$RUN_DIR" \
 - T1 presence · T2 five schemas via validate.mjs · T3 strict extra-keys ·
   T4 honesty (not_estimable ⇒ reason_code ∧ effect=null) · T5 enum literals from
   `closedloop_enums.json` · T6 store consistency · T7 recommendation consistency ·
-  T8 privacy grep.
+  T8 privacy grep · T9 prior-case recall artifacts (when the step ran).
 - On FAIL: fix by RE-RUNNING the corresponding script step (never hand-edit JSON
   numbers). Max 3 fix rounds; then report the blocker list.
 
@@ -105,6 +120,11 @@ node "$SKILL_PATH/scripts/quality_gate.mjs" "$RUN_DIR" \
 
 - `06_experience/kb_summary.md` is the kb-ready artifact. Hand-off message to the
   main agent names: run dir, entry count, per-regime sections, evidence grades.
+- The run's `report.md` carries `## 历史案例对照（案例回溯）` = `case_recall/chapter.md`
+  verbatim (windows / similarity / verdict words untouched), followed by 3–6
+  sentences of your own comparison: which earlier analyses (case id + window)
+  attributed the same parameter / direction, whether this run corroborates them.
+  When the recall did not complete, write its disclosure line instead.
 - KB ingestion path: **AWS agent → rag-bridge kb_agent**（regime_key 场景化分库）。
   The tuning-memory skill never calls a KB/RAG API itself. Envelope fields
   (`chunk_id`, `action_signature`, `retro_mined`) are local-store-only.

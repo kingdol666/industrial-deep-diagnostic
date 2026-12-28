@@ -142,8 +142,18 @@ node "$SKILL_PATH/scripts/quality_gate.mjs" "$RUN_DIR" \
 
 ## Phase 6 — Report & Handoff
 
+- Render `RUN_DIR/report.html` FIRST — script-generated, NEVER hand-write or hand-edit
+  the HTML:
+  `uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/scripts/analyze.py" report --run-dir "$RUN_DIR"`
+  The command runs the integrated improvement-advisory adapter (§12), then the
+  prior-case recall (`industrial-case-recall`, deterministic: this run's effects /
+  conclusions / windows against the line's case library → `case_recall/prior_cases.md`,
+  `chapter.md`, `chapter.html`; `00_input/case_recall_opt_out` disables) and embeds the
+  chapter as the `↺ 历史案例对照` section. Gate G7 (`quality_gate.mjs`) verifies the page:
+  ≥20KB and ≤5MB, embedded artifact sha256 matches disk, mode-required sections, 3-line
+  caption per figure, no null/NaN leakage, chapter verbatim when the recall completed.
 - Write `RUN_DIR/report.md` from `templates/analysis_report_template.md`
-  (Chinese; 10-second conclusion card → 1-minute evidence → deep audit).
+  (Chinese; 10-second conclusion card → 1-minute evidence → deep audit → prior-case comparison).
   Placeholder → artifact mapping (never invent numbers):
 
   | Placeholder | Fill from |
@@ -156,12 +166,8 @@ node "$SKILL_PATH/scripts/quality_gate.mjs" "$RUN_DIR" \
   | `{{LIMITATIONS}}` | `doe_conclusion.json` limitations copied VERBATIM (never delete entries) |
   | `{{CONFIRMATIONS}}` | `recommendations.json` confirmations[] (incl. design_hint / runs) |
   | `{{USAGE_RULES}}` | `recommendations.json` usage_rules copied verbatim |
-
-- Render `RUN_DIR/report.html` — script-generated, NEVER hand-write or hand-edit
-  the HTML:
-  `uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/scripts/analyze.py" report --run-dir "$RUN_DIR"`
-  Gate G7 (`quality_gate.mjs`) verifies it: ≥20KB and ≤5MB, embedded artifact
-  sha256 matches disk, mode-required sections, 3-line caption per figure, no null/NaN leakage.
+  | `{{CASE_RECALL_CHAPTER}}` | `case_recall/chapter.md` copied VERBATIM (windows / similarity / verdict words untouched); when `case_recall/step_status.json` is not `completed`, its one honest disclosure line instead |
+  | `{{CASE_RECALL_COMPARISON}}` | your own 3–6 sentences: which earlier cases (id + window, from `case_recall/prior_cases.md`) found the same factors / directions, whether this run agrees with the recurring ones; `反复出现` = repeating lead, never proof; conflicts → this run's data wins, labelled 「与历史案例不一致」 |
 - Done: `report.md` non-empty + `report.html` exists + quality gate exit 0; then
   log `agent_complete`: `node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" --event agent_complete --agent doe-analyst --step doe_analysis --files conclusions/doe_conclusion.json,conclusions/recommendations.json`
 - Print the downstream usage card (contract version, windows count, confirmations

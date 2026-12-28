@@ -359,6 +359,55 @@ def case_schema_invalid() -> None:
            r.stdout[-300:])
 
 
+def _with_recall(run: Path, embed: bool, status: str = "completed") -> None:
+    """Case-recall (Step 5d) fixture: completed recall chapter in <run>/case_recall,
+    optionally carried verbatim by the enhanced markdown / HTML."""
+    recall = run / "case_recall"
+    recall.mkdir(parents=True, exist_ok=True)
+    chapter_md = ("## 历史案例对照（案例回溯）\n\n"
+                  "| 问题 | 判定 | 出现次数 |\n|---|---|---|\n| 模温波动 | **反复出现** | 3 |\n")
+    chapter_html = ('<section id="case-recall" class="cr-section"><h2>历史案例对照（案例回溯）</h2>'
+                    '<p>**反复出现**</p></section>\n')
+    write_json(recall / "step_status.json", {"schema": "case-recall-step/1.0", "step": "case_recall", "status": status})
+    (recall / "chapter.md").write_text(chapter_md, encoding="utf-8")
+    (recall / "chapter.html").write_text(chapter_html, encoding="utf-8")
+    if embed:
+        md = run / "enhancement" / "enhanced_analysis.md"
+        md.write_text(md.read_text(encoding="utf-8") + "\n" + chapter_md, encoding="utf-8")
+        html = run / "enhancement" / "enhanced-analysis.html"
+        html.write_text(html.read_text(encoding="utf-8").replace("</body>", chapter_html + "</body>"), encoding="utf-8")
+
+
+def case_case_recall_ok() -> None:
+    run = valid_run_dir("valid")
+    ok_run = clone(run, "case_recall_ok")
+    _with_recall(ok_run, embed=True)
+    r = gate(ok_run)
+    record("enh_case_recall_ok_exit0", r.returncode == 0, f"rc={r.returncode} {r.stdout[-500:]}")
+    record("enh_case_recall_ok_no_c9", not any("C9" in f for f in gate_json(r).get("fails", [])),
+           r.stdout[-300:])
+
+
+def case_case_recall_dropped() -> None:
+    run = valid_run_dir("valid")
+    broken = clone(run, "case_recall_dropped")
+    _with_recall(broken, embed=False)
+    r = gate(broken)
+    fails = " ".join(gate_json(r).get("fails", []))
+    record("enh_case_recall_dropped_exit3", r.returncode == 3, f"rc={r.returncode} {r.stdout[-400:]}")
+    record("enh_case_recall_dropped_rule",
+           "C9" in fails and "enhanced_analysis.md" in fails and "enhanced-analysis.html" in fails,
+           fails[:300])
+
+
+def case_case_recall_skipped() -> None:
+    run = valid_run_dir("valid")
+    sk = clone(run, "case_recall_skipped")
+    _with_recall(sk, embed=False, status="skipped")
+    r = gate(sk)
+    record("enh_case_recall_skipped_exit0", r.returncode == 0, f"rc={r.returncode} {r.stdout[-400:]}")
+
+
 def case_unreadable_status() -> None:
     run = TMP / "unreadable_status"
     (run / "enhancement").mkdir(parents=True, exist_ok=True)
@@ -388,6 +437,9 @@ CASES = {
     "enh_baseline_hash": case_baseline_hash,
     "enh_stale_signature": case_stale_signature,
     "enh_schema_invalid": case_schema_invalid,
+    "enh_case_recall_ok": case_case_recall_ok,
+    "enh_case_recall_dropped": case_case_recall_dropped,
+    "enh_case_recall_skipped": case_case_recall_skipped,
     "enh_unreadable_status": case_unreadable_status,
     "enh_bad_args": case_bad_args,
 }

@@ -26,6 +26,8 @@
     "deep_data_analysis_schema.json": ["deep-analyst", "physics-bridge", "enhance-orchestrator"],
     "physics_bridge_schema.json": ["physics-bridge", "enhance-orchestrator"],
     "enhanced_knowledge_schema.json": ["enhance-orchestrator", "enhanced-visualizer", "enhanced-html-reviewer"],
-    "enhancement_html_review_schema.json": ["enhanced-html-reviewer"]
+    "enhancement_html_review_schema.json": ["enhanced-html-reviewer"],
+    "analysis_case.schema.json": ["case-recall", "analysis-auto"],
+    "case_recall.schema.json": ["case-recall", "analysis-auto", "reporter", "html-visualizer", "html-reviewer"]
   }
 }

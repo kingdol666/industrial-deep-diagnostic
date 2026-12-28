@@ -191,6 +191,7 @@
     <a href="#how"><b>02</b>推理</a>
     <a href="#evidence"><b>03</b>证据链</a>
     <a href="#advisory"><b>05</b>改善建议</a>
+    <a href="#case-recall"><b>↺</b>历史案例</a>
   </nav>
   <div class="rpt-rail-foot">agent 组页 · 数值逐字来自工件<br>
     <code>[run_id]</code></div>
@@ -339,6 +340,24 @@
       </article>
       -->
       <!-- BUILDER: 处方区 .adv-presc（数量 = advisory.prescriptions.count） -->
+    </div>
+  </div>
+</section>
+
+<!-- ==================== CASE RECALL — 历史案例对照（案例回溯） ====================
+     驱动: render_manifest.case_recall (nullable; 见 html-builder-protocol.md)
+     available=false → 只保留 .adv-empty 一行诚实披露（下面这个外壳）
+     available=true  → case_recall/chapter.html 逐字嵌入：它本身就是完整的
+                       <section class="rpt-sec" id="case-recall">（自带样式，章节号 ↺），
+                       不要再包一层 #case-recall、不要拆分 / 改号 / 改写；
+                       其后接 report.md 里报告撰写者的"与历史的对照解读"段 -->
+<section class="rpt-sec" id="case-recall">
+  <div class="rpt-sec-head"><span class="rpt-sec-no">↺</span>
+    <h2>历史案例对照</h2>
+    <div class="rpt-sec-sub">案例回溯 · 一次可能是偶然，多次出现就是问题</div></div>
+  <div class="rpt-body-grid no-margin">
+    <div class="rpt-content">
+      <div class="adv-empty">本次未生成历史案例对照（case-recall step skipped）——报告其余部分不受影响。</div>
     </div>
   </div>
 </section>

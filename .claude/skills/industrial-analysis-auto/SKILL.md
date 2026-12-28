@@ -89,6 +89,8 @@ Step 5a: [judge] → CP-6
     ↓ CP-6 pass
 Step 5c: [improvement-advisory] deterministic script → CP-5C (never blocks)
     ↓
+Step 5d: [industrial-case-recall] deterministic script → CP-5D (never blocks)
+    ↓
 Step 6: [industrial-reporter] → CP-7 + CP-7L
     ↓
 Step 7: [industrial-physical-auditor] (final) → CP-8 ENDORSED
@@ -110,6 +112,7 @@ Step 9: Finalize; only then record run_completed
 | 5a | `industrial-judge` | judge | CP-6 |
 | 5b | `industrial-physical-auditor` (PRE_REPORT_AUDIT=true) | report-reviewer | CP-6 |
 | 5c | `industrial-improvement-advisor` (deterministic, no agent) | main-agent | CP-5C |
+| 5d | `industrial-case-recall` (deterministic, no agent) | main-agent | CP-5D |
 | 6 | `industrial-reporter` | reporter | CP-7 |
 | 7 | `industrial-physical-auditor` (final) | report-reviewer | CP-8 |
 | 8 | `industrial-html-visualizer` | html-visualizer | — |
@@ -475,11 +478,41 @@ Reporter as a one-line honest note. Switch: `00_input/advisory_opt_out` (file)
 skips it (`status=skipped`). When a run manifest exists the adapter appends
 `advisory_step_completed|skipped|failed` to `.pipeline_events.jsonl`.
 
+### Step 5d: Prior-case recall (deterministic, non-blocking)
+
+Right after Step 5c, on the SAME run dir (zero LLM, seconds), run the
+case-recall CLI of `industrial-case-recall`. Every completed analysis of the
+line is stored as a compressed case card; this step compares this run's
+findings with that library and builds the recurrence timeline of each problem
+found here (once may be chance, repeated is a problem):
+
+```
+case_recall/prior_cases.json   contract case-recall/1.0: similar cases + per-problem timeline
+case_recall/prior_cases.md     reference for the agent (how to cite, discipline)
+case_recall/chapter.md         report chapter the Reporter appends VERBATIM
+case_recall/chapter.html       self-styled HTML fragment for the HTML report
+case_recall/step_status.json   {status: completed|skipped|empty|failed, stats}
+```
+
+```bash
+node .claude/skills/industrial-case-recall/scripts/case_recall.mjs recall --run-dir "$RUN_DIR"
+```
+
+**CP-5D**: `case_recall/step_status.json` exists (any status). Non-blocking by
+contract: a failed recall never changes the run status and is disclosed by the
+Reporter as one honest line. Switch: `00_input/case_recall_opt_out` (file)
+skips it (`status=skipped`). When a run manifest exists the step appends
+`case_recall_completed|skipped|failed` to `.pipeline_events.jsonl`. Recording
+THIS run's own card into the library happens at completion (backend hook) —
+the agent never writes the library by hand. Re-run Step 5d (and 5c) whenever
+the audit repair loop re-runs D→J→R: the chapter must describe the FINAL
+diagnosis, never a superseded round.
+
 ### Step 6: Reporter
 
 Read `skill://industrial-reporter` and dispatch via `Agent({subagent_type: "reporter", ...})`. **Judge-gated**: only proceed if verdict==pass ∧ score≥90 OR `judge_repair_summary` proves 3 rounds exhausted.
 
-**Section contract (inline into the dispatch prompt — lint L5 enforces it)**: report.md MUST contain 10 keyword sections — 执行摘要 / 核心证据(对齐图) / 诊断结论 / 证据全景 / 竞争假设(排除逻辑) / 详细推导(推理过程) / 推理链 / 统计(数据统计) / 行动方案(局限) / **改善建议与验证计划** (= the verbatim content of `advisory/chapter.md`; when the step was skipped/failed, a one-line honest disclosure instead). Fast mode additionally caps: ≤250 lines, ≤6 embedded figures.
+**Section contract (inline into the dispatch prompt — lint L5 enforces it)**: report.md MUST contain 11 keyword sections — 执行摘要 / 核心证据(对齐图) / 诊断结论 / 证据全景 / 竞争假设(排除逻辑) / 详细推导(推理过程) / 推理链 / 统计(数据统计) / 行动方案(局限) / **改善建议与验证计划** (= the verbatim content of `advisory/chapter.md`; when the step was skipped/failed, a one-line honest disclosure instead) / **历史案例对照（案例回溯）** (= the verbatim content of `case_recall/chapter.md` + the Reporter's own comparison paragraph; when the step was skipped/failed, a one-line honest disclosure instead). Fast mode additionally caps: ≤250 lines, ≤6 embedded figures.
 
 **CP-7**: `report.md` + `run_summary.json` exist
 

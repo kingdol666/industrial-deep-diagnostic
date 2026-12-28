@@ -8,6 +8,7 @@ import logger from '../utils/logger.mjs';
 import { buildClaudeCanUseTool } from './hil-protocol.mjs';
 import { loadOmpAgents, buildOmpSystemPrompt, buildOmpChatSystemPrompt } from './omp-engine.mjs';
 import { withTimeout } from './cli-common.mjs';
+import { runChildEnv } from './run-scope.mjs';
 import { adaptClaudeEvent } from './blocks/claude-adapter.mjs';
 
 // Dynamic SDK import (ESM-only module)
@@ -227,7 +228,9 @@ export const ANALYSIS_INTENTS = {
   'improvement-advisory': {
     skill: 'industrial-improvement-advisor',
     // Deterministic HTML landing page step (three-gate graded advisory reports).
-    htmlStep: 'uv run --project .claude/shared/scripts python .claude/skills/industrial-improvement-advisor/scripts/report_builder.py --advisory "<RUN_DIR>/advisory/advisory_actions.json" --charts "<RUN_DIR>/advisory/charts.json" --out "<RUN_DIR>/advisory"',
+    // `--run-dir` runs the prior-case recall (industrial-case-recall) and embeds
+    // its chapter verbatim — same command as the skill's agent-protocol Phase 2.
+    htmlStep: 'uv run --project .claude/shared/scripts python .claude/skills/industrial-improvement-advisor/scripts/report_builder.py --advisory "<RUN_DIR>/advisory/advisory_actions.json" --charts "<RUN_DIR>/advisory/charts.json" --out "<RUN_DIR>/advisory" --run-dir "<RUN_DIR>"',
     unitRule: true,
   },
   // Auto mode — a dispatcher skill: deterministically routes the user's
@@ -613,6 +616,10 @@ export function startDiagnosis({
     forwardSubagentText: true,
     maxTurns: maxTurns > 0 ? maxTurns : undefined,
   };
+  // The SDK uses options.env as the WHOLE child environment (no merge with
+  // process.env), so it is only set when a run scope is active.
+  const childEnv = runChildEnv();
+  if (Object.keys(childEnv).length) options.env = { ...process.env, ...childEnv };
 
   if (resumeSessionId) {
     options.resume = resumeSessionId;
@@ -676,6 +683,10 @@ export function startSessionChat({ runId, sessionId, message, maxTurns = 1, harn
     maxTurns,
     resume: resumeSessionId,
   };
+  // Same run-scope env as startDiagnosis (the SDK env option replaces the whole
+  // child environment, so it is only set when a run scope is active).
+  const childEnv = runChildEnv();
+  if (Object.keys(childEnv).length) options.env = { ...process.env, ...childEnv };
 
   if (isOmp) {
     // OMP harness continuation: keep the same OMP agent topology available

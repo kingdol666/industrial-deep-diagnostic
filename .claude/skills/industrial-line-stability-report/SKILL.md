@@ -29,6 +29,9 @@ description: "产线运行稳定性报告 skill：给定时间段的生产数据
         <run>/advisory/                  集成改善建议（默认自动；--no-advisory / 00_input/advisory_opt_out 关闭）：
                                          advisory_actions.json(分级动作+处方) · chapter.md · step_status.json
                                          · improvement_advisory.html(独立页) · optimizer_seed.json(可选)
+        <run>/case_recall/              历史案例回溯（默认自动；00_input/case_recall_opt_out 关闭）：
+                                         prior_cases.json(相近案例+每个问题的历史再现时间线) · prior_cases.md · chapter.md/.html · step_status.json
+                                         （章节逐字并入 line_stability_report.md/.html；一次可能是偶然，多次出现就是问题）
         <out>/html_selfcheck.json         HTML 自检
         <run>/01_ontology/                本体四件套（ontology.json / ontology_brief.json / ontology_brief.md / ontology_coverage.json，Phase 0.5 制备）
 退出码：0 ok | 1 有发现（报告完整） | 2 not_assessable（数据不足，诚实降级） | 3 输入/门禁失败

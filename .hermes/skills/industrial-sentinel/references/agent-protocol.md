@@ -22,8 +22,13 @@ uv run --project .claude/shared/scripts python \
 ```
 
 - 产物：`<out>/sentinel/alert.json`（sentinel-alert/1.0）+ `watch_report.md`（中文）。
+- 历史案例回溯（`industrial-case-recall`，脚本内自动执行）：watch 写出 alert.json 后立即
+  比对本产线案例库，产出 `<RUN_DIR>/case_recall/{prior_cases.json, prior_cases.md, chapter.md, chapter.html, step_status.json}`，
+  并把章节逐字追加进 `watch_report.md`。`反复出现 / 再现` 的告警参数 = 持续性问题线索（L5 先验，不是根因证明）。
 - 退出码：0 ok / 1 有发现 / 2 输入不合规或冷启动不可行 / 3 契约自检失败。
 - 🛑 **CP-1**：exit ∈ {0, 1}；`alert.json` 存在；`provenance.zero_llm == true`。
+- HTML：`python scripts/build_screen_report.py --run-dir <RUN_DIR>` → `sentinel/quick_screen_report.html`
+  （同样内嵌历史案例章节；exit 0 ok / 1 有告警且已出报告 / 2 不可渲染）。
 
 ## Phase 2 — 门禁
 
@@ -47,6 +52,11 @@ node .claude/skills/industrial-sentinel/scripts/quality_gate.mjs \
 3. `suggested_next_skill` 路由：根因分析 → `industrial-diagnostician`；
    窗口/工况数据分析 → `industrial-doe-analyzer`；不要越权“顺手优化参数”。
 4. **单位不得发明**：报告/解读中的单位只能来自 baseline、`report_context`、本体或数据列声明；缺失或不确定时写“单位未声明（unit undeclared）”，禁止根据产品名/经验猜写 mm、µm、°C 等。若生成 `drift_quantify.json` 等补充 JSON，每个信号必须带 `unit`（可为 null）与 `unit_status`（`declared|undeclared`）。
+5. **历史案例对照（必做）**：读 `case_recall/prior_cases.md`。你写的总结/`report.md` 必须含
+   `## 历史案例对照（案例回溯）` 一节 = `case_recall/chapter.md` 逐字并入（禁止改写任何窗口、相似度、判定词），
+   其后用 3–5 句自己的话写对照解读：此前哪些窗口（案例 ID + 数据窗）同样报了同一批参数、本窗比历史更重/相当/更轻。
+   `反复出现` 的参数在结论里点名为持续性问题；`孤例` 不能写成“从未发生”。步骤为 skipped/empty/failed 时改为一行诚实披露。
+   历史与本次冲突时以本次数据为准并标注「与历史案例不一致」。
 
 ## Phase 4 — fast-screen 增量（可选分支）
 

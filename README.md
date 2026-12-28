@@ -170,7 +170,7 @@
 
 ### 🧠 Elimination-based diagnostic engine
 - **9-stage fully automated pipeline** — raw data to Chinese report, zero intervention
-- **28 standardized skills × 17 dedicated agents** working in concert
+- **29 standardized skills × 17 dedicated agents** working in concert
 - **Nine analysis intents** — Auto routing (dispatcher skill), deep diagnosis, stability report, quick screen / online diagnosis, DOE, experience mining, optimizer campaign, improvement advisory; each runs its own skill protocol and reports artifact-derived score/verdict
 - **Competing-hypotheses protocol** — hypothesize, score discriminability, then eliminate
 - **9 quality gates (CP-1 ~ CP-9)** enforced stage by stage; the pipeline blocks or rolls back
@@ -746,7 +746,7 @@ draw value and the resulting index so the draw is both verifiable and replayable
 
 ## 🧩 Skills & agents
 
-### 28 standardized skills
+### 29 standardized skills
 
 `.claude/skills/<name>/` is the **single skill source** (discovered by OMP through the `claude` provider at priority 80, and simultaneously serving native Claude Code discovery). `scripts/`, `schemas/`, `references/`, `resources/` and `templates/` all live together under it.
 
@@ -780,6 +780,7 @@ draw value and the resulting index so the draw is both verifiable and replayable
 | `industrial-auto-router` | — | Auto-mode dispatcher skill: deterministic question + data-profile router → `auto_route_decision.json`, then executes the selected specialist skill's protocol | auto-router gate |
 | `industrial-watch-dispatch` | — | thin unattended contract: protocol W (watch quick-screen) + protocol D (dispatched re-diagnosis), no-ask discipline; routing stays backend-deterministic | — |
 | `industrial-hetero-preprocessor` | — | E-1H heterogeneous-data preprocessing stage | — |
+| `industrial-case-recall` | — | prior-case recall: every completed analysis becomes a compressed case card in the line library; before any report it finds similar past analyses + each problem's recurrence timeline (孤例 / 再现 / 反复出现) and emits a verbatim chapter | host gates |
 | `rag-knowledge-builder` | — | domain knowledge graph | — |
 | `diagnostic-html-visualizer` | — | HTML design system | — |
 | `darwin-skill` | — | skill fitness evolution assessment | — |
@@ -1074,7 +1075,7 @@ industrial-deep-diagnostic/
 │           ├── i18n/              # zh / en locales
 │           └── stores/            # state management
 │
-├── .claude/skills/                # 28 skill implementations (single source)
+├── .claude/skills/                # 29 skill implementations (single source)
 │   ├── industrial-analysis-auto/  # fully automated orchestrator
 │   ├── industrial-data-processor/ # statistical analysis
 │   ├── industrial-diagnostician/  # competing-hypothesis diagnosis

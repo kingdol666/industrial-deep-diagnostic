@@ -128,7 +128,7 @@ Default outputs:
 
 - `<run_dir>/diagnostic-report.html`
 - `<run_dir>/render_manifest.json` (data-driven page model, including the `_meta.protocol_ack` protocol acknowledgement; mandatory intermediate artifact for the builder, audit baseline for the reviewer)
-- `<run_dir>/html_selfcheck.json` (Step 5 self-check, 9 items PASS/FAIL + evidence; mandatory audit input for the reviewer)
+- `<run_dir>/html_selfcheck.json` (Step 5 self-check, 10 items PASS/FAIL + evidence; mandatory audit input for the reviewer)
 
 The page must satisfy:
 
@@ -249,10 +249,11 @@ Check at minimum:
 - Whether local image paths are accessible relative to the output file
 - **Whether the evidence chain is complete in all three layers, each supported by real images/data/reasoning**
 - **Whether the integrated advisory section matches `render_manifest.advisory`**: `available=false` → exactly one honest `.adv-empty` disclosure line, no invented cards; `available=true` → exactly `advisory.actions.length` `.adv-card`s (grade badge / expected gain + 95%CI / mechanism / verification / rollback) plus the prescriptions count, every number verbatim from `advisory/advisory_actions.json`
+- **Whether the prior-case section matches `render_manifest.case_recall`**: `available=false` → exactly one honest disclosure line under `#case-recall`, no history tables; `available=true` → `case_recall/chapter.html` is embedded verbatim (one `#case-recall` section, not wrapped or split), the similar-case table has `case_recall.similar` rows and the recurrence timeline `case_recall.subjects` rows, and the Reporter's own comparison paragraph follows it
 - Whether main conclusion, key evidence, exclusion logic, action recommendations, and limitations are all present
 - Whether the user can understand "why this conclusion was reached" without statistical jargon
 
-🔴 **CHECKPOINT 4 · Self-check validation**: run the 9 checks above and produce `<run_dir>/html_selfcheck.json` (each item `{name, status: "PASS"|"FAIL", evidence}`). Any FAIL item must be fixed and the selfcheck rewritten. More than 3 fixes → return to Step 4 and re-examine the page structure. This JSON is a mandatory audit input for the reviewer.
+🔴 **CHECKPOINT 4 · Self-check validation**: run the 10 checks above and produce `<run_dir>/html_selfcheck.json` (each item `{name, status: "PASS"|"FAIL", evidence}`). Any FAIL item must be fixed and the selfcheck rewritten. More than 3 fixes → return to Step 4 and re-examine the page structure. This JSON is a mandatory audit input for the reviewer.
 
 If the environment allows previewing the page, actually open the page to verify the load status; do not judge success by statically reading the HTML source alone.
 

@@ -1,0 +1,119 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "case_recall.v1",
+  "title": "Case Recall v1.0 — prior-case recall for one analysis run",
+  "description": "Written by case_library.mjs (recallCases) to <run_dir>/case_recall/prior_cases.json before the report is written: similar prior cases of the same production line, the occurrence timeline of every current problem, and the recurrence verdict (isolated / recurring / chronic). Deterministic; history is an L5 prior for comparison only.",
+  "type": "object",
+  "required": ["schema", "generated_at", "run_id", "intent", "line_key", "current", "library", "similar", "subjects", "history_only", "stats", "notes"],
+  "properties": {
+    "schema": { "const": "case-recall/1.0" },
+    "generated_at": { "type": "string" },
+    "run_id": { "type": "string" },
+    "intent": { "type": "string" },
+    "line_key": { "type": "string" },
+    "line_name": { "type": ["string", "null"] },
+    "current": {
+      "type": "object",
+      "required": ["case_id", "n_problems"],
+      "properties": {
+        "case_id": { "type": "string" },
+        "observed_at": { "type": "string" },
+        "window": { "type": ["object", "null"] },
+        "requested_window": { "type": ["object", "null"] },
+        "verdict": { "type": ["object", "null"] },
+        "n_problems": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "library": {
+      "type": "object",
+      "required": ["cases", "incidents"],
+      "properties": {
+        "cases": { "type": "integer", "minimum": 0 },
+        "incidents": { "type": "integer", "minimum": 0, "description": "Distinct non-overlapping data windows among comparable (time-series) cases." },
+        "first_window": { "type": ["string", "null"] },
+        "last_window": { "type": ["string", "null"] }
+      }
+    },
+    "similar": {
+      "type": "array",
+      "description": "Most similar prior cases; several analyses of the same data window are collapsed into one row.",
+      "items": {
+        "type": "object",
+        "required": ["case_id", "case_ids", "similarity", "window", "intent"],
+        "properties": {
+          "case_id": { "type": "string" },
+          "case_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+          "similarity": { "type": "number", "minimum": 0, "maximum": 1 },
+          "match_current": { "type": "number", "minimum": 0, "maximum": 1 },
+          "match_prior": { "type": "number", "minimum": 0, "maximum": 1 },
+          "observed_at": { "type": "string" },
+          "window": { "type": ["object", "null"] },
+          "requested_window": { "type": ["object", "null"] },
+          "intent": { "type": "string" },
+          "harness": { "type": ["string", "null"] },
+          "verdict": { "type": ["object", "null"] },
+          "n_shared": { "type": "integer", "minimum": 0 },
+          "shared": { "type": "array", "items": { "type": "object" } }
+        }
+      }
+    },
+    "subjects": {
+      "type": "array",
+      "description": "One row per current problem subject, ordered chronic → recurring → isolated.",
+      "items": {
+        "type": "object",
+        "required": ["subject", "current", "incidents", "prior_incidents", "recurrence", "history"],
+        "properties": {
+          "subject": { "type": "string" },
+          "label": { "type": ["string", "null"] },
+          "current": { "type": "object" },
+          "incidents": { "type": "integer", "minimum": 1, "description": "Independent occurrences including this one." },
+          "prior_incidents": { "type": "integer", "minimum": 0 },
+          "same_incident_runs": { "type": "integer", "minimum": 0 },
+          "exact_incidents": { "type": "integer", "minimum": 0 },
+          "recurrence": { "enum": ["isolated", "recurring", "chronic"] },
+          "first_seen": { "type": ["string", "null"] },
+          "last_seen": { "type": ["string", "null"] },
+          "trend": { "enum": ["escalating", "improving", "stable", "n/a"] },
+          "coverage": {
+            "type": ["object", "null"],
+            "properties": { "comparable": { "type": "integer" }, "with": { "type": "integer" } }
+          },
+          "history": { "type": "array", "items": { "type": "object" } }
+        }
+      }
+    },
+    "history_only": {
+      "type": "array",
+      "description": "Problems that recurred historically but are absent from this analysis.",
+      "items": {
+        "type": "object",
+        "required": ["subject", "cases"],
+        "properties": {
+          "subject": { "type": "string" },
+          "cases": { "type": "integer" },
+          "claim_types": { "type": "array", "items": { "type": "string" } },
+          "last_window": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "required": ["library_cases", "library_incidents", "similar", "subjects", "chronic", "recurring", "isolated"],
+      "properties": {
+        "library_cases": { "type": "integer" },
+        "library_incidents": { "type": "integer" },
+        "compared": { "type": "integer" },
+        "similar": { "type": "integer" },
+        "similar_cases": { "type": "integer" },
+        "subjects": { "type": "integer" },
+        "chronic": { "type": "integer" },
+        "recurring": { "type": "integer" },
+        "isolated": { "type": "integer" },
+        "first_window": { "type": ["string", "null"] },
+        "last_window": { "type": ["string", "null"] }
+      }
+    },
+    "notes": { "type": "array", "items": { "type": "string" } }
+  }
+}

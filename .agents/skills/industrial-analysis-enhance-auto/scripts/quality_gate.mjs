@@ -237,6 +237,49 @@ if (knowledge && existsSync(VALIDATOR)) {
   note('C8: .claude/shared/scripts/validate.mjs not found — schema check skipped');
 }
 
+// ── C9: prior-case chapter fidelity (industrial-case-recall, Step 5d) ──
+// The enhancement runs inside the base diagnosis's run dir. When its Step 5d
+// recall completed, enhanced_analysis.md must carry case_recall/chapter.md
+// VERBATIM and enhanced-analysis.html must embed case_recall/chapter.html
+// (section #case-recall) — a silently dropped history chapter is a gate fail.
+// No recall step (absent / skipped / failed) → nothing to grade (noted only).
+const RECALL_DIR = join(RUN_DIR, 'case_recall');
+const recallStepPath = join(RECALL_DIR, 'step_status.json');
+if (existsSync(recallStepPath)) {
+  let recallStep = null;
+  try { recallStep = JSON.parse(readFileSync(recallStepPath, 'utf-8')); } catch { note('C9: case_recall/step_status.json unreadable — prior-case fidelity not graded'); }
+  if (recallStep && recallStep.status === 'completed') {
+    const normText = (t) => String(t).replace(/\r\n/g, '\n').split('\n').map((l) => l.replace(/\s+$/, '')).join('\n');
+    const chapterPath = join(RECALL_DIR, 'chapter.md');
+    const chapterHtmlPath = join(RECALL_DIR, 'chapter.html');
+    const chapterRaw = existsSync(chapterPath) ? readFileSync(chapterPath, 'utf-8') : '';
+    const chapterNorm = chapterRaw ? normText(chapterRaw) : '';
+    const chapterBody = chapterNorm ? chapterNorm.slice(chapterNorm.indexOf('\n') + 1).trim() : '';
+    const chapterHtml = existsSync(chapterHtmlPath) ? readFileSync(chapterHtmlPath, 'utf-8') : '';
+    if (!chapterBody || !chapterHtml.includes('id="case-recall"')) {
+      fail('C9', 'case_recall step completed but case_recall/chapter.md|chapter.html is missing or malformed — the recall artifacts cannot be verified');
+    } else {
+      const md = existsSync(join(ENH, 'enhanced_analysis.md')) ? normText(readFileSync(join(ENH, 'enhanced_analysis.md'), 'utf-8')) : '';
+      if (!md.includes(chapterBody)) {
+        fail('C9', 'enhanced_analysis.md does not carry case_recall/chapter.md verbatim — the prior-case chapter was dropped or rewritten');
+      }
+      const html = existsSync(join(ENH, 'enhanced-analysis.html')) ? readFileSync(join(ENH, 'enhanced-analysis.html'), 'utf-8') : '';
+      if (!html.includes('id="case-recall"')) {
+        fail('C9', 'enhanced-analysis.html does not embed the prior-case section (#case-recall)');
+      } else {
+        const marker = chapterHtml.trim().slice(0, 400);
+        if (marker && !html.includes(marker)) {
+          fail('C9', 'enhanced-analysis.html does not carry case_recall/chapter.html verbatim — the prior-case section was rewritten');
+        }
+      }
+    }
+  } else if (recallStep) {
+    note(`C9: case_recall step status=${recallStep.status} — prior-case chapter fidelity not graded`);
+  }
+} else {
+  note('C9: no case_recall/step_status.json — prior-case chapter fidelity not graded (step absent)');
+}
+
 // ── verdict ────────────────────────────────────────────────────────────
 const contract = {
   recorded_status: recordedStatus?.status ?? null,

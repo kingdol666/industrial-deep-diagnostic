@@ -4,7 +4,7 @@
 // S3 zero-LLM provenance             S4 html exists + selfcheck pass + md companion
 // S5 enum literals match shared closedloop_enums.json
 import { readFileSync, existsSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -127,6 +127,55 @@ if (advSummary) {
 } else {
   warn('no integrated advisory step recorded (pre-integration run) — not blocking');
   results.push(['S6 advisory absent (legacy ok)', true]);
+}
+
+// ---- S7 prior-case recall (optional step; audited when present)
+// The analyzer runs industrial-case-recall once the report exists and records
+// report.case_recall. A completed recall must have produced both chapters from
+// the case-recall/1.0 contract (numbers never recomputed); `skipped` is
+// legitimate only with the opt-out file; empty/failed are disclosed but never
+// block the stability report.
+const RECALL_ZH = { chronic: '反复出现', recurring: '再现', isolated: '孤例' };
+const recallSummary = report.case_recall || null;
+const recallDir = join(outDir, '..', 'case_recall');
+if (recallSummary) {
+  const status = recallSummary.status;
+  results.push(['S7 case-recall step recorded', ['completed', 'skipped', 'empty', 'failed'].includes(status)]);
+  if (status === 'completed') {
+    // the chapter files live beside the report in the run layout (<run>/line_report +
+    // <run>/case_recall); a report copied elsewhere (test fixture, exported JSON) keeps
+    // its recorded status but cannot be cross-checked against the chapter
+    const coLocated = basename(resolve(outDir)) === 'line_report' || existsSync(recallDir);
+    if (!coLocated) {
+      warn('case-recall artifacts are not next to this report copy — chapter cross-check skipped');
+      results.push(['S7 case-recall chapter (report copy, not co-located)', true]);
+    } else {
+    const chapterMd = existsSync(join(recallDir, 'chapter.md')) ? readFileSync(join(recallDir, 'chapter.md'), 'utf-8') : '';
+    const chapterHtml = existsSync(join(recallDir, 'chapter.html')) ? readFileSync(join(recallDir, 'chapter.html'), 'utf-8') : '';
+    results.push(['S7 case-recall chapter.md', chapterMd.includes('## 历史案例对照')]);
+    results.push(['S7 case-recall chapter.html', chapterHtml.includes('id="case-recall"')]);
+    try {
+      const recall = JSON.parse(readFileSync(join(recallDir, 'prior_cases.json'), 'utf-8'));
+      results.push(['S7 case-recall contract', recall.schema === 'case-recall/1.0']);
+      const stats = recallSummary.stats || {};
+      results.push(['S7 case-recall summary consistent',
+        ['library_cases', 'similar', 'chronic', 'recurring', 'isolated'].every((k) => (stats[k] ?? null) === recall.stats[k])]);
+      const verdicts = new Set([...chapterMd.matchAll(/\*\*(反复出现|再现|孤例)\*\*/g)].map((m) => m[1]));
+      results.push(['S7 case-recall verdicts follow the contract',
+        recall.subjects.every((s) => verdicts.has(RECALL_ZH[s.recurrence]))]);
+    } catch (e) {
+      warn(`case-recall artifact unreadable: ${e.message}`);
+      results.push(['S7 case-recall artifact parse', false]);
+    }
+    }
+  } else {
+    warn(`case-recall step ${status}: ${recallSummary.reason || 'no reason recorded'}`);
+    results.push([`S7 case-recall ${status} disclosed`,
+      status !== 'skipped' || existsSync(join(outDir, '..', '00_input', 'case_recall_opt_out'))]);
+  }
+} else {
+  warn('no prior-case recall step recorded (pre-integration run) — not blocking');
+  results.push(['S7 case-recall absent (legacy ok)', true]);
 }
 
 let pass = true;

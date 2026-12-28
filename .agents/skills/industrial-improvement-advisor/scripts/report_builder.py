@@ -14,6 +14,7 @@ Outputs (next to the advisory JSON):
 """
 
 import argparse
+import html as html_mod
 import json
 import sys
 from datetime import datetime, timezone
@@ -36,7 +37,40 @@ def _read(path):
         return json.load(f)
 
 
-def selfcheck(html_text, md_text, report):
+def _case_chapter(run_dir):
+    """Prior-case chapter of this run (industrial-case-recall). Never raises.
+
+    With a run dir the recall compares this advisory's levers / actions with the
+    line's case library and writes <run_dir>/case_recall/; the chapter is then
+    embedded verbatim (Markdown + HTML). A step that did not complete yields the
+    honest disclosure line. Without a run dir nothing is recalled — pages that a
+    host embeds (stability / DOE / diagnosis) leave the recall to the host.
+    Returns (md, html, completed).
+    """
+    if not run_dir:
+        return "", "", False
+    try:
+        import case_recall_bridge as crb
+        if not crb.enabled():  # IDD_CASE_RECALL=0: no step record, no chapter
+            return "", "", False
+        step = crb.run_recall(run_dir) or {}
+        state = step.get("status") or "failed"
+        line = f"[report] case-recall {state}"
+        if state == "completed":
+            line += (f" (library={step.get('library_cases')} similar={step.get('similar')}"
+                     f" recurring-problems={step.get('chronic')}/{step.get('recurring')}"
+                     f"/{step.get('isolated')})")
+        print(line)
+        if state == "completed" and crb.chapter_md(run_dir):
+            return crb.chapter_md(run_dir), crb.chapter_html(run_dir) or "", True
+        note = crb.disclosure(run_dir)
+        return note, f"<p class='rpt-empty'>{html_mod.escape(note)}</p>", False
+    except Exception as exc:  # reference step: the page is delivered without it
+        print(f"[report] case-recall failed (non-blocking): {type(exc).__name__}: {exc}")
+        return "", "", False
+
+
+def selfcheck(html_text, md_text, report, case_completed=False):
     checks = {}
     checks["sections_goal"] = 'id="sec-goal"' in html_text
     checks["sections_roadmap"] = 'id="sec-roadmap"' in html_text
@@ -54,6 +88,8 @@ def selfcheck(html_text, md_text, report):
     checks["hash_in_page"] = str(report.get("data", {}).get("sha256")) in html_text
     checks["md_companion"] = len(md_text.strip()) > 200
     checks["advisory_language"] = "绝不下发参数" in html_text
+    # the prior-case section is on the page iff the recall completed
+    checks["case_recall_iff"] = ('id="case-recall"' in html_text) == bool(case_completed)
     checks["pass"] = all(checks.values())
     return checks
 
@@ -64,6 +100,9 @@ def main(argv=None):
     ap.add_argument("--charts", required=True)
     ap.add_argument("--out", required=True, help="output directory or .html path")
     ap.add_argument("--no-md", action="store_true")
+    ap.add_argument("--run-dir", default=None,
+                    help="run dir of a standalone advisory: runs the prior-case "
+                         "recall and embeds its chapter (host-embedded pages omit it)")
     args = ap.parse_args(argv)
     report = _read(args.advisory)
     charts = _read(args.charts)
@@ -74,13 +113,14 @@ def main(argv=None):
     else:
         out_dir = out
         html_path = out_dir / "improvement_advisory.html"
-    html_text = render.render_page(report, charts)
-    md_text = render.render_markdown(report)
+    case_md, case_html, case_completed = _case_chapter(args.run_dir)
+    html_text = render.render_page(report, charts, case_html=case_html)
+    md_text = render.render_markdown(report, case_md=case_md)
     oc.write_text_contained(html_path, html_text)
     md_path = out_dir / "improvement_advisory.md"
     if not args.no_md:
         oc.write_text_contained(md_path, md_text)
-    checks = selfcheck(html_text, md_text, report)
+    checks = selfcheck(html_text, md_text, report, case_completed)
     selfcheck_path = out_dir / "html_selfcheck.json"
     oc.write_json_strict(selfcheck_path, {
         "contract_version": "improvement-advisory-selfcheck/1.0",

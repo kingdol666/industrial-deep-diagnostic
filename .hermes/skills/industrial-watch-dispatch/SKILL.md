@@ -14,8 +14,9 @@ watch run (protocol W)                 dispatched re-diagnosis (protocol D)
 ─────────────────────                  ──────────────────────────────────
 memory_search (line priors)            read incident_context.json
 profile → baseline → watch             confirm / refute the incident
-fixed report sections                  answer 3 required questions
-memory_propose (1–2 items)             prescription or needs_more_data
+prior-case recall (case_recall/)       answer 3 required questions
+fixed report sections                  prescription or needs_more_data
+memory_propose (1–2 items)
 NO AskUserQuestion                     NO unrelated full-scope analysis
 ```
 
@@ -24,6 +25,7 @@ Everything substantive is executed by existing owners:
 | Concern | Executor | Owner |
 |---|---|---|
 | quick-screen detection | `sentinelcore` scripts | `industrial-sentinel` |
+| prior cases of this line's problems | `case_recall.mjs` (run by `watch`) | `industrial-case-recall` |
 | deep root cause | 9-stage pipeline | `industrial-analysis-auto` |
 | prescription | three-gate advisory | `industrial-improvement-advisor` |
 | memory write | `idd_memory.memory_propose` | memory proposal loop (HITL) |
@@ -44,12 +46,17 @@ Everything substantive is executed by existing owners:
    non-retryable code ends the data attempt (report `needs_more_data`).
 3. **Analyse.** Follow the sentinel quick-screen scripts
    (`profile` → `baseline` → `watch`). Numbers must come from script output —
-   never from memory, never invented.
+   never from memory, never invented. `watch` also runs the prior-case recall
+   (`industrial-case-recall`) and appends its chapter to
+   `sentinel/watch_report.md`; the full reference is `case_recall/prior_cases.md`.
 4. **Report.** Fixed sections, in order:
    1. `既往经验检索` (or `none`)
    2. `快筛结论（先行）` — the headline conclusion with quantified evidence
-   3. `告警明细` — rule, severity, affected parameters, interpretation
-   4. `假设与保守项` — every assumption made instead of asking a human
+   3. `历史案例对照（案例回溯）` — `case_recall/chapter.md` verbatim plus a
+      short comparison in your own words; name a `反复出现` / `再现` problem as
+      a continuing line issue
+   4. `告警明细` — rule, severity, affected parameters, interpretation
+   5. `假设与保守项` — every assumption made instead of asking a human
 5. **Propose.** Submit 1–2 `memory_propose` items (subject + detail with numbers).
    They enter the human review queue; nothing is reused until a human approves.
 

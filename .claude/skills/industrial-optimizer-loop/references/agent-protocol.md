@@ -48,6 +48,14 @@ uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/scripts/optimizer.py
 2. `report.md` is script-generated Chinese; you may append an
    interpretation/建议 section — enrich, never rewrite computed numbers
    (`authored_by` stays "script" on all machine artifacts).
+   `converge` also runs the prior-case recall (`industrial-case-recall`,
+   deterministic): the campaign's final setpoints are compared with the line's
+   case library (earlier campaigns / DOE / stability analyses naming the same
+   factors) → `case_recall/prior_cases.md` (reference) and the
+   `## 历史案例对照（案例回溯）` chapter appended to `report.md` **verbatim** — never
+   reword a window, a setpoint or the verdict words. In your interpretation,
+   say whether this campaign's setpoints agree with earlier ones (case id +
+   window); a factor flagged `反复出现` is a recurring tuning target, not a proof.
 3. Run the gate (must pass before reporting done):
 
 ```bash

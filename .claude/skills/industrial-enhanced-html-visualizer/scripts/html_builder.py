@@ -339,6 +339,29 @@ def _build_fallback_rows(edges: list) -> str:
  
  # ── HTML generation ────────────────────────────────────────────────
 
+def _case_chapter_html(output_path: str) -> str:
+    """Self-styled prior-case chapter of the run (industrial-case-recall), or "".
+
+    The enhancement runs inside the base diagnosis's run dir, whose Step 5d
+    wrote <run>/case_recall/chapter.html; the enhanced page embeds that fragment
+    verbatim (it is already a complete, self-styled section). No completed step
+    embeds nothing — the page never invents a history.
+    """
+    try:
+        from pathlib import Path
+        import json as _json
+        recall_dir = Path(output_path).resolve().parent.parent / "case_recall"
+        step_path = recall_dir / "step_status.json"
+        step = _json.loads(step_path.read_text(encoding="utf-8")) if step_path.is_file() else {}
+        if not isinstance(step, dict) or step.get("status") != "completed":
+            return ""
+        chapter = recall_dir / "chapter.html"
+        text = chapter.read_text(encoding="utf-8") if chapter.is_file() else ""
+        return text if 'id="case-recall"' in text else ""
+    except Exception:
+        return ""
+
+
 def generate_html(knowledge: dict, output_path: str) -> str:
     """Generate standalone HTML file from enhanced_knowledge.json."""
 
@@ -353,6 +376,8 @@ def generate_html(knowledge: dict, output_path: str) -> str:
     oper_matrix_data = build_operability_matrix_data(knowledge)
     physics_data = build_physics_verification_data(knowledge)
     gov_data = build_governance_data(knowledge)
+    # prior-case chapter of the run (industrial-case-recall), embedded verbatim
+    case_html = _case_chapter_html(output_path)
 
     graph = knowledge.get("relationship_graph", {})
     nodes = graph.get("nodes", [])
@@ -692,6 +717,7 @@ body{{font-family:var(--sans);background:var(--bg);color:var(--t1);line-height:1
   </table>
 </section>
 
+{case_html}
 <footer class="page-footer">Enhanced HTML Visualizer · {knowledge.get("run_id", "")}</footer>
 
 </div><!-- .page -->

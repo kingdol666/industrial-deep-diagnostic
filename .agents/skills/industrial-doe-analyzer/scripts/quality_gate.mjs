@@ -272,7 +272,9 @@ const REPORT_PATHS = ['00_input/analysis_context.json', '01_profile/data_profile
   // v1.1: §11 renders these two, so they legitimately appear in report meta
   '01_ontology/ontology_brief.json', 'conclusions/next_design.json',
   // §12 integrated advisory: hashed like every other rendered artifact
-  'advisory/advisory_actions.json', 'advisory/step_status.json'];
+  'advisory/advisory_actions.json', 'advisory/step_status.json',
+  // `↺ 历史案例对照` prior-case recall: hashed like every other rendered artifact
+  'case_recall/prior_cases.json', 'case_recall/step_status.json'];
 const MODE_REQUIRED_ARTIFACTS = mode === 'designed'
   ? ['00_input/analysis_context.json', '01_profile/data_profile.json',
      '02_analysis/effect_table.json', '02_analysis/model.json',
@@ -352,6 +354,38 @@ if (fs.existsSync(reportPath)) {
     if (idx >= 0) hits.push(`${w} at ...${stripped.slice(Math.max(0, idx - 50), idx + 50).replace(/\s+/g, ' ')}...`);
   }
   check('G7e_report_no_leaked_tokens', hits.length === 0, hits.slice(0, 3).join(' | '));
+
+  // G7g: prior-case chapter (optional; audited when the recall step ran)
+  // completed → the page carries case_recall/chapter.html verbatim; any other
+  // recorded status → the honest disclosure section. No step = nothing to audit.
+  const recallStepPath = path.join(runDir, 'case_recall', 'step_status.json');
+  if (fs.existsSync(recallStepPath)) {
+    let step = null;
+    try { step = JSON.parse(fs.readFileSync(recallStepPath, 'utf8')); } catch { step = null; }
+    if (step && step.status === 'completed') {
+      const chapterPath = path.join(runDir, 'case_recall', 'chapter.html');
+      const chapter = fs.existsSync(chapterPath)
+        ? fs.readFileSync(chapterPath, 'utf8').replace(/\r\n/g, '\n') : '';
+      const embedded = chapter.length > 0 && html.replace(/\r\n/g, '\n').includes(chapter);
+      const recall = path.join(runDir, 'case_recall', 'prior_cases.json');
+      let countsOk = true;
+      try {
+        const r = JSON.parse(fs.readFileSync(recall, 'utf8'));
+        countsOk = r.schema === 'case-recall/1.0'
+          && (step.similar ?? null) === r.stats.similar
+          && (step.chronic ?? null) === r.stats.chronic
+          && (step.recurring ?? null) === r.stats.recurring
+          && (step.isolated ?? null) === r.stats.isolated;
+      } catch { countsOk = false; }
+      check('G7g_case_recall_chapter', embedded && countsOk,
+        !chapter ? 'case_recall/chapter.html missing although the step completed'
+          : !embedded ? 'report.html does not carry case_recall/chapter.html verbatim'
+            : 'step_status summary disagrees with case_recall/prior_cases.json');
+    } else {
+      check('G7g_case_recall_disclosed', html.includes('id="sec-case-recall"'),
+        `recall step ${step && step.status} is not disclosed in report.html`);
+    }
+  }
 } else {
   check('G7a_report_present_sized', false, `missing artifact ${reportPath}`);
   check('G7b_report_meta_sha256', false, 'report.html absent');

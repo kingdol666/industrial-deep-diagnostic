@@ -33,13 +33,23 @@ explicit.
 - [ ] `watch` → alerts; keep `sentinel/alert.json` as the source of truth.
 - [ ] For each alert: rule, severity, affected parameters, interpretation.
       Quote script numbers.
+- [ ] Prior-case recall: `watch` already ran `industrial-case-recall` and
+      appended its chapter to `sentinel/watch_report.md`. Confirm
+      `case_recall/step_status.json` exists; if it does not, run
+      `node .claude/skills/industrial-case-recall/scripts/case_recall.mjs recall --run-dir "$RUN_DIR"`.
+      Read `case_recall/prior_cases.md`. A problem judged `反复出现` /
+      `再现` goes into the headline as a continuing line issue.
 
 ## Phase 3 — report (fixed sections, in order)
 
 1. `既往经验检索`
 2. `快筛结论（先行）`
-3. `告警明细`
-4. `假设与保守项` — every conservative assumption made instead of asking.
+3. `历史案例对照（案例回溯）` — `case_recall/chapter.md` verbatim, then
+   2–4 sentences of your own comparison (which earlier windows raised the
+   same parameters, whether this window is worse / better). Write the
+   disclosure line instead when the step did not complete.
+4. `告警明细`
+5. `假设与保守项` — every conservative assumption made instead of asking.
 
 ## Phase 4 — memory
 

@@ -45,3 +45,9 @@
 ### Phase 6: Report
 - [ ] Write execution summary to `<RUN_DIR>/enhancement/execution_summary.md`
 - [ ] Include exact commands run, counts from `verify_enhancement.py` output, and any concerns
+- [ ] Prior-case comparison: when the run has no `<RUN_DIR>/case_recall/`, run
+      `node .claude/skills/industrial-case-recall/scripts/case_recall.mjs recall --run-dir "$RUN_DIR"`
+      (deterministic, seconds). Append `case_recall/chapter.md` verbatim under
+      `## 历史案例对照（案例回溯）` in the summary, then state in 3–6 sentences whether the
+      E1–E4 coverage / derived features / tradeoffs you found agree with the problems the
+      chapter marks `反复出现` (recurring) — a lead, never proof; conflicts → this run wins

@@ -5,6 +5,7 @@
 //   GET  /lines                                   产线索引（stats + latest_state）
 //   GET  /lines/:key                              产线详情（consensus entries + proposals）
 //   GET  /lines/:key/findings?limit&offset&subject&claim_type   原始 findings（分页）
+//   GET  /lines/:key/cases?limit&offset                         已入库的历史案例卡（分页，新→旧）
 //   GET  /lines/:key/ontology                     本体版本链（含各别名 scene）
 //   POST /lines/:key/refute                       人工反证 {entry_key, reason}
 //   POST /lines/:key/unrefute                     撤销人工反证 {entry_key}
@@ -16,7 +17,7 @@ import { Router } from 'express';
 import { listReviewedMemory } from '../services/human-review.service.mjs';
 
 import {
-  listLines, getLineDetail, listLineFindings, ontologyVersionsForLine,
+  listLines, getLineDetail, listLineFindings, listLineCases, ontologyVersionsForLine,
   refuteEntry, mergeLine, consolidateLine, decideProposalById,
 } from '../services/line-memory.service.mjs';
 import { readProposalLog } from '../../../../.claude/shared/scripts/line_memory.mjs';
@@ -59,6 +60,14 @@ router.get('/lines/:key/findings', adminOnly, wrap((req, res) => {
   res.json({
     success: true,
     data: listLineFindings(req.params.key, { limit, offset, subject, claim_type }),
+  });
+}));
+
+router.get('/lines/:key/cases', adminOnly, wrap((req, res) => {
+  const { limit, offset } = req.query;
+  res.json({
+    success: true,
+    data: listLineCases(req.params.key, { limit, offset }),
   });
 }));
 

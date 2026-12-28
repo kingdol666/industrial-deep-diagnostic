@@ -60,6 +60,7 @@
               "plain_language_translation",
               "action_and_limitations",
               "advisory_section_consistency",
+              "case_recall_section_consistency",
               "render_manifest_produced",
               "manifest_page_consistency",
               "no_cross_run_pollution",

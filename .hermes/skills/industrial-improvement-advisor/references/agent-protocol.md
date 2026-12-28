@@ -35,19 +35,24 @@ uv run --project "$SHARED_PATH/scripts" python \
 - 产出：`02_evidence/{dose_response.json, window_check.json, attributions/}` + `advisory/{objective_resolved.json, advisory_actions.json, optimizer_seed.json, charts.json}`。
 - **读 `advisory/objective_resolved.json`**：若 `inferred=true`，在解读中显著声明"目标为系统推断"。
 
-## Phase 2 — HTML 落地页 + 门禁
+## Phase 2 — HTML 落地页 + 历史案例对照 + 门禁
 
 ```bash
 uv run --project "$SHARED_PATH/scripts" python \
   "$SKILL_PATH/scripts/report_builder.py" \
   --advisory "$RUN_DIR/advisory/advisory_actions.json" \
   --charts "$RUN_DIR/advisory/charts.json" \
-  --out "$RUN_DIR/advisory/improvement_advisory.html"
+  --out "$RUN_DIR/advisory/improvement_advisory.html" \
+  --run-dir "$RUN_DIR"
 
 node "$SKILL_PATH/scripts/quality_gate.mjs" \
   "$RUN_DIR/advisory/advisory_actions.json" "$RUN_DIR/advisory"
 ```
 
+- `--run-dir` 让构建器先运行历史案例回溯（`industrial-case-recall`，确定性、秒级、零额外 LLM）：把本次建议的杠杆/动作作为问题签名，
+  与本产线案例库比对，产出 `RUN_DIR/case_recall/`（`prior_cases.md` 给你的参考稿：相近的历史分析 + 每个杠杆的历史再现时间线；
+  `chapter.md` / `chapter.html` 报告章节），并把章节逐字并入 `improvement_advisory.md` 与 `.html`（导航 `↺ 历史案例`）。
+  `00_input/case_recall_opt_out` 文件可关闭；status 如实记录 completed|skipped|empty|failed（gate S6）。本次 run 自己的案例卡在作业完成时由系统入库。
 - gate 必须 exit 0（not_actionable 产物按 exit 2 语义放行）。修复 = 重跑脚本；**禁止手改任何数值产物**；最多 3 轮，仍败则上报。
 - `html_selfcheck.json pass=false` 时看哪项 checks 为 false（通常=图表数据为空或占位文本残留）。
 
@@ -58,6 +63,12 @@ node "$SKILL_PATH/scripts/quality_gate.mjs" \
 ```json
 { "authored_by": "<agent-id>", "text": "中文解读：这条建议做什么 → 为什么可信（引用证据值）→ 执行前注意什么" }
 ```
+
+**历史案例对照解读（必做）**：你写的 `report.md` / 总结必须含 `## 历史案例对照（案例回溯）` 一节 =
+`case_recall/chapter.md` 逐字并入（禁止改写任何窗口、相似度、判定词），其后用 3–6 句自己的话写对照解读：
+此前哪些分析（案例 ID + 数据窗）给过同一杠杆的同向/反向建议、这次的等级比历史更高还是更低；
+判定为 `反复出现 / 再现` 的杠杆在结论里点名为持续性问题线索（不是根因证明）；`孤例` 不能写成"从未发生"。
+步骤为 skipped/empty/failed 时改为一行诚实披露；历史与本次冲突时以本次数据为准并标注「与历史案例不一致」。
 
 解读纪律：
 1. 每条解读必须引用该 action 的 `expected_gain` / `grade_reasons` / `evidence_refs` 中的数值，**不得引入 JSON 之外的新数字**。

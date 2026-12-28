@@ -186,6 +186,7 @@ workspace/field-tests/
 # Test-runner fixture copies (tests write here, then delete; keep repo clean
 # even if a crashed run leaves the directory behind)
 .claude/skills/*/tests/.tmp-fixtures-*/
+.claude/skills/*/tests/lsr-tests-*/
 
 # ------------------------------------------------------- Local datasets
 # data/ holds working/synthetic datasets that stay local; every folder under it

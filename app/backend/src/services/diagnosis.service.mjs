@@ -133,6 +133,7 @@ import { assertKnowledgeExecutionPolicy, assertKnowledgeHarness, bindKnowledgeTo
 import { bindToolRuntime } from './tool-runtime.service.mjs';
 import { parseResultJson } from '../engine/blocks/canonical.mjs';
 import { formatHilAnswerText } from '../engine/hil-protocol.mjs';
+import { withRunScope } from '../engine/run-scope.mjs';
 import {
   openHil, resolveHil, cancelHil, cancelScope, getPendingHil,
   findPendingByNative, resolveScopedHil,
@@ -1256,7 +1257,7 @@ export async function sendChatMessage(runId, message, viewer = INTERNAL, { maxTu
       data: { message: `已发送到当前 ${engineLabel} session，不重新启动诊断流程。` },
     });
 
-    const result = engine.startSessionChat({
+    const result = withRunScope(run, () => engine.startSessionChat({
       runId,
       sessionId: run.session_id,
       // Resume turns carry the user's message VERBATIM: the run's context lives
@@ -1265,7 +1266,7 @@ export async function sendChatMessage(runId, message, viewer = INTERNAL, { maxTu
       maxTurns: clampChatTurns(maxTurns),
       harness: run.harness || 'claude',
       hil: makeRunHil(runId, run, { sessionChat: true }),
-    });
+    }));
     setChild(runId, result.query);
     engine.registerChild(runId, result.query);
     consumeSessionChat(runId, result.query, run.session_id, engine);
@@ -1937,7 +1938,10 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
       ? `iddline_${runId.replace(/[^a-z0-9]/gi, '')}`
       : run.scene_name;
     const runHil = makeRunHil(runId, run, { sessionChat: false });
-    const result = engine.startDiagnosis({
+    // The engine child inherits the run's line identity (engine/run-scope.mjs):
+    // the agent creates the run dir itself and may rewrite any file in it, so
+    // in-run consumers (prior-case recall) must not depend on files for it.
+    const result = withRunScope(run, () => engine.startDiagnosis({
       analysisTarget,
       userQuestion: run.user_question,
       sceneName: workspaceScene,
@@ -1977,7 +1981,7 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
       model: meta.model || null,
       permissionMode: meta.permissionMode || null,
       hil: runHil,
-    });
+    }));
 
     const privateToolUses = new Set();
     // Last provider failure reported by the engine during this run (quota /
@@ -2127,8 +2131,18 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
         emit(runId, { type: 'stats', data: { subtype: parsed.subtype, durationMs: parsed.duration_ms, numTurns: parsed.num_turns, totalCost: parsed.total_cost_usd, stopReason: parsed.stop_reason } });
         // Handle completion
         try {
-          const runDir = await findLatestRunDir(workspaceScene, preExistingDirs, Boolean(run.line_id),
+          let runDir = await findLatestRunDir(workspaceScene, preExistingDirs, Boolean(run.line_id),
             REQUIRED_ARTIFACTS[run.analysis_intent] ?? null);
+          // Continue/resume of a run whose earlier attempt already created its
+          // run directory but never linked it (it failed before report.md, so
+          // workspace_path/report_path are NULL): findLatestRunDir only adopts
+          // NEW directories, so the resumed turn found no run dir and the
+          // false-success guard failed a pipeline that had in fact produced
+          // every artifact (live 2026-12-28, run 649609c1). Adopt the run's own
+          // directory by its scene suffix instead.
+          if (!runDir && isRetry) {
+            runDir = await findOwnRunDir(workspaceScene, run.workspace_path ?? null);
+          }
           let workspacePath = null, reportPath = null, score = null, verdict = null;
           let outcomeSource = null;
           if (runDir) {
@@ -2266,6 +2280,15 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
                 ingestCompletedRun(runId);
               } catch (e) {
                 logger.warn(`Line-memory ingest failed for ${runId}: ${e.message}`, { context: 'LineMemory', runId });
+              }
+              // Case library (deterministic, idempotent): the completed analysis is
+              // compressed into a case card so later runs can recall it
+              // (industrial-case-recall). Best-effort — never disturbs the terminal state.
+              try {
+                const { recordCompletedCase } = await import('./line-memory.service.mjs');
+                recordCompletedCase(runId);
+              } catch (e) {
+                logger.warn(`Case-library record failed for ${runId}: ${e.message}`, { context: 'CaseLibrary', runId });
               }
               // Watchdog 值班会话 (PR4): append the cycle record for watch-scene
               // runs. Best-effort by design — never disturbs the terminal state.
@@ -2516,6 +2539,48 @@ function releaseExecutionSlot(runId) {
 export function snapshotWorkspaceDirs() {
   if (!existsSync(WORKSPACE_DIR)) return new Set();
   return new Set(readdirSync(WORKSPACE_DIR));
+}
+
+// The run's OWN existing run directory, for Continue/resume turns where the
+// earlier attempt created `<ts>_<scene>` but never linked it (failed before
+// report.md). Unlike findLatestRunDir this is not limited to new dirs: it
+// matches the scene suffix and skips dirs claimed by other runs. Line runs
+// (`iddline_<runId>`) are unique by construction; scene-named runs are only
+// adopted when the pick is unambiguous (or already the run's own workspace).
+export async function findOwnRunDir(sceneName, ownWorkspacePath = null) {
+  if (!existsSync(WORKSPACE_DIR)) return null;
+  const pathKey = (path) => {
+    const full = resolve(PROJECT_ROOT, path);
+    return process.platform === 'win32' ? full.toLowerCase() : full;
+  };
+  const ownKey = ownWorkspacePath ? pathKey(ownWorkspacePath) : null;
+  const claimedByOthers = new Set(
+    stmts.getClaimedWorkspacePaths.all()
+      .map((r) => pathKey(r.workspace_path))
+      .filter((k) => k !== ownKey),
+  );
+  const escapedName = sceneName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`_${escapedName}$`);
+  const entries = await readdir(WORKSPACE_DIR);
+  const matches = [];
+  for (const entry of entries) {
+    if (!pattern.test(entry)) continue;
+    const fullPath = join(WORKSPACE_DIR, entry);
+    if (claimedByOthers.has(pathKey(fullPath))) continue;
+    try {
+      const s = await lstat(fullPath);
+      if (!s.isDirectory() || s.isSymbolicLink()) continue;
+      matches.push({ path: fullPath, mtime: s.mtimeMs });
+    } catch {}
+  }
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => b.mtime - a.mtime);
+  if (/^iddline_[a-z0-9]+$/i.test(sceneName)) return matches[0].path;
+  if (ownKey) {
+    const own = matches.find((m) => pathKey(m.path) === ownKey);
+    if (own) return own.path;
+  }
+  return matches.length === 1 ? matches[0].path : null;
 }
 
 export async function findLatestRunDir(sceneName, knownDirs = new Set(), exact = false, requiredArtifacts = null) {

@@ -52,7 +52,8 @@ AgentWorkShop bridge gap): **`references/platform-integration.md`**.
 | `conclusions/recommendations.json` | **downstream contract v1.1** — marginal windows (`window_role=marginal_diagnostic`), `joint_windows`/`joint_setpoints` (the only executable carrier), `factor_response_matrix`, `units`, `design_region`, `grid_plan`, four interval types, conflicts, confirmations, applicability domain |
 | `conclusions/next_design.json` | fold-over / augment / space-filling / confirm, executable settings inside hard constraints |
 | `conclusions/optimization_guidance.json` | platform handoff: `recipe_patch` / `node_setpoints` with mandatory `platform_ref`, lineage |
-| `report.html` | G7: interactive analysis report deterministically rendered by `analyze.py report` (agent never hand-edits it); §11 renders the ontology brief, joint setpoints and next design |
+| `report.html` | G7: interactive analysis report deterministically rendered by `analyze.py report` (agent never hand-edits it); §11 renders the ontology brief, joint setpoints and next design; §12 the integrated advisory; `↺ 历史案例对照` the prior-case chapter |
+| `case_recall/` | prior-case recall run by `analyze.py report` (`industrial-case-recall`, deterministic): `prior_cases.json` similar past cases + per-factor recurrence timeline · `prior_cases.md` agent reference · `chapter.md` / `chapter.html` report chapter · `step_status.json` (completed\|skipped\|empty\|failed) |
 
 ### Subcommands
 
@@ -91,7 +92,8 @@ Key constraints:
 - conclusions authored in Phase 3-4 are ENRICHMENTS of the script-generated baseline
   (flip authored_by "script"→"agent" only; never change computed numbers)
 - Phase 5 gate (quality_gate.mjs) must pass before reporting done; fix loop max 3
-- Phase 6: run `analyze.py report` to render report.html — the HTML is script-generated; never hand-edit it. The report step FIRST runs the integrated improvement-advisory adapter (origin=doe, deterministic, default on; `00_input/advisory_opt_out` disables): it derives the response target from recommendations.response_specs, reuses effect_table.json first-order coefficients as **randomized design evidence** (A-grade intervention path), writes `advisory/` (graded actions + prescriptions + chapter.md + standalone HTML) and §12 renders it in report.html
+- Phase 6: run `analyze.py report` to render report.html — the HTML is script-generated; never hand-edit it. The report step FIRST runs the integrated improvement-advisory adapter (origin=doe, deterministic, default on; `00_input/advisory_opt_out` disables): it derives the response target from recommendations.response_specs, reuses effect_table.json first-order coefficients as **randomized design evidence** (A-grade intervention path), writes `advisory/` (graded actions + prescriptions + chapter.md + standalone HTML) and §12 renders it in report.html. It THEN runs the prior-case recall (industrial-case-recall, deterministic, default on; `00_input/case_recall_opt_out` disables): this run's effects / conclusions are compared with the line's case library, `case_recall/` is written (prior_cases.md reference + chapter.md/.html) and the `↺ 历史案例对照` section renders it in report.html
+- Phase 6 report.md: section 「四、历史案例对照（案例回溯）」 = `case_recall/chapter.md` verbatim + your own 3–6 sentence comparison (case id + window from case_recall/prior_cases.md); `反复出现` is a repeating lead, never proof; a non-completed step gets one honest disclosure line
 - Observational windows keep confirmation_needed:true — never flip it off
 - Output report.md in Chinese; keep JSON enums in English
 `,

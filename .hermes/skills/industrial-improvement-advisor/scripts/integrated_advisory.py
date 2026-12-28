@@ -101,10 +101,30 @@ def _analyzed_table(run_dir):
     DATA_CANDIDATES (e.g. an in-run landed online-API CSV under
     ``00_input/data/``, live 2026-12-27) used to end the advisory step with
     "no analysis data file found in run dir".
+
+    A deep-diagnosis run records its input table in ``00_input/run_config.json``
+    (``data_path``: the absolute landed CSV) and the Step-1 inspect manifest
+    ``00_input/input_manifest.json`` (``files[].path``) — live 2026-12-28 a
+    deep-diagnosis run over an online-API window (721 rows, landed bundle
+    outside the run dir) ended advisory with the same message because only
+    the stability report was consulted. Fall back to those two records when
+    the stability report carries no table path.
     """
+    raw = None
     rep = _read(run_dir / "line_report" / "stability_report.json")
     data = rep.get("data") if isinstance(rep, dict) else None
-    raw = data.get("path") if isinstance(data, dict) else None
+    if isinstance(data, dict) and isinstance(data.get("path"), str) and data["path"].strip():
+        raw = data["path"]
+    if raw is None:
+        cfg = _read(run_dir / "00_input" / "run_config.json")
+        if isinstance(cfg, dict) and isinstance(cfg.get("data_path"), str) and cfg["data_path"].strip():
+            raw = cfg["data_path"]
+    if raw is None:
+        manifest = _read(run_dir / "00_input" / "input_manifest.json")
+        files = manifest.get("files") if isinstance(manifest, dict) else None
+        if isinstance(files, list) and files and isinstance(files[0], dict) \
+                and isinstance(files[0].get("path"), str) and files[0]["path"].strip():
+            raw = files[0]["path"]
     if not isinstance(raw, str) or not raw.strip():
         return None
     p = Path(raw.strip())

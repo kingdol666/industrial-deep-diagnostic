@@ -113,6 +113,16 @@
       "fallback_paths": ["columns[].model_derived", "columns[].stats_eligible"],
       "expect": "model_derived_or_insufficient_never_response",
       "drift_history": []
+    },
+    {
+      "id": "case_recall_chapter",
+      "description": "Every analysis skill runs the prior-case recall after its result artifacts exist and embeds the chapter verbatim (Markdown) / as-is (HTML) in its report. The chapter's numbers come only from case_recall/prior_cases.json (case-recall/1.0).",
+      "producer": "industrial-case-recall:case_recall/{prior_cases.json,chapter.md,chapter.html,step_status.json}",
+      "consumer": "industrial-line-stability-report, industrial-sentinel, industrial-doe-analyzer, industrial-improvement-advisor, industrial-optimizer-loop, industrial-analysis-enhance-auto (script-built reports); industrial-reporter + diagnostic-html-visualizer (deep-diagnosis chain); industrial-watch-dispatch, industrial-tuning-memory (agent-written reports)",
+      "primary_path": "case_recall/step_status.json#status",
+      "fallback_paths": ["case_recall/chapter.md", "case_recall/chapter.html#case-recall"],
+      "expect": "completed_or_skipped_or_empty_never_blocks_host",
+      "drift_history": []
     }
   ]
 }

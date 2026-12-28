@@ -19,6 +19,17 @@ test('completion chokepoint ingests line memory after the observation projection
   assert.ok(ingest > observation, 'line-memory ingest must run in the completed branch');
 });
 
+test('completion chokepoint records the case card after the line-memory ingest', () => {
+  const src = read('src/services/diagnosis.service.mjs');
+  const ingest = src.indexOf('ingestCompletedRun(runId)');
+  const record = src.indexOf('recordCompletedCase(runId)');
+  assert.ok(ingest > 0, 'line-memory ingest still wired');
+  assert.ok(record > ingest, 'the case card (analysis-case/1.0) is written in the same completed branch, after the ingest');
+  const svc = read('src/services/line-memory.service.mjs');
+  assert.match(svc, /export function recordCompletedCase\(/, 'recordCompletedCase is exported by the line-memory service');
+  assert.match(svc, /extra:\s*\{[^}]*harness/, 'the card carries the harness fact so mock runs stay out of the library');
+});
+
 test('run start collects the line-memory brief for the completion snapshot', () => {
   const src = read('src/services/diagnosis.service.mjs');
   assert.match(src, /buildStartMemory\(run/, 'the brief must be collected so 00_input/context/line_memory.json is written');

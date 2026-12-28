@@ -42,6 +42,7 @@
 
 ### E7a: Markdown Publisher
 - [ ] Run `markdown_publisher.py --knowledge <JSON> --template <TMPL> --output <MD>`
+- [ ] Prior-case chapter: when `<RUN_DIR>/case_recall/chapter.md` exists with `step_status.status=completed` (written by the base diagnosis's Step 5d), the publisher appends it VERBATIM as the last section of `enhanced_analysis.md` and the HTML builder embeds `chapter.html` in `enhanced-analysis.html` — never reword its windows / similarity / verdict words. When the run has no `case_recall/` (standalone enhancement), run `node .claude/skills/industrial-case-recall/scripts/case_recall.mjs recall --run-dir "$RUN_DIR"` first (deterministic, seconds) and mention in your summary whether the enhanced findings (E1–E4) agree with the recurring problems it lists
 - [ ] Verify output has ≥9 `##` sections
 - [ ] Verify each core relationship has an embedded ```json claim block
 - [ ] Verify zero hardcoded numbers (all from variable substitution)

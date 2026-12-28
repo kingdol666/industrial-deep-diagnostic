@@ -402,7 +402,7 @@ def render_section(report, *, mode="full", include_style=True,
 
 
 def render_markdown(report, *, heading="## 改善建议与验证计划",
-                    include_disclaimer=True):
+                    include_disclaimer=True, case_md=""):
     """Deterministic Chinese Markdown chapter for report.md (verbatim contract)."""
     status = STATUS_LABEL.get(report.get("status"), report.get("status"))
     goal = report.get("goal") or {}
@@ -462,6 +462,10 @@ def render_markdown(report, *, heading="## 改善建议与验证计划",
         lines.append("> 本节为确定性脚本生成的咨询建议（advisory），不构成参数下发；"
                      "执行须经产线审批 / optimizer-campaign 验证。")
         lines.append("")
+    # prior-case chapter (industrial-case-recall): appended verbatim after the advice
+    if case_md:
+        lines.append(case_md.rstrip())
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -479,8 +483,12 @@ def _execution_block(report):
             f"optimizer-loop objective 种子（需人工确认后使用）。</p>")
 
 
-def render_page(report, charts, *, title="产线优化改善指导报告"):
-    """Standalone advisory page — A ledger shell, inline SVG, no CDN."""
+def render_page(report, charts, *, title="产线优化改善指导报告", case_html=""):
+    """Standalone advisory page — A ledger shell, inline SVG, no CDN.
+
+    ``case_html`` is the self-styled prior-case chapter (industrial-case-recall),
+    embedded verbatim between the prescriptions and the execution plan.
+    """
     enriched = dict(report)
     enriched["_charts"] = charts or {}
     data = report.get("data") or {}
@@ -514,8 +522,11 @@ def render_page(report, charts, *, title="产线优化改善指导报告"):
     status = report.get("status")
     nav_items = [("sec-goal", "01", "目标与水位线"), ("sec-roadmap", "02", "路线图"),
                  ("sec-actions", "03", "动作卡"), ("sec-evidence", "04", "证据链"),
-                 ("sec-prescriptions", "05", "处方区"), ("sec-execution", "06", "执行验证"),
+                 ("sec-prescriptions", "05", "处方区"),
+                 ("case-recall", "↺", "历史案例"), ("sec-execution", "06", "执行验证"),
                  ("sec-data", "07", "数据口径")]
+    if 'id="case-recall"' not in (case_html or ""):
+        nav_items = [item for item in nav_items if item[0] != "case-recall"]
     nav = "".join(f'<a href="#{sid}"{" class=\'is-on\'" if i == 0 else ""}>'
                   f'<b>{no}</b>{label}</a>' for i, (sid, no, label) in enumerate(nav_items))
     if acts:
@@ -557,8 +568,10 @@ def render_page(report, charts, *, title="产线优化改善指导报告"):
         f"<section class='rpt-sec' id=\"sec-prescriptions\">"
         f"<div class='rpt-sec-head'><span class='rpt-sec-no'>05</span>"
         f"<h2>处方区（不成建议）</h2><div class='rpt-sec-sub'>「接下来该补什么」的清单，"
-        f"不是参数指令。</div></div>{_prescriptions(report)}</section>"
+            f"不是参数指令。</div></div>{_prescriptions(report)}</section>"
     )
+    if case_html:
+        sections += case_html
     return (f"<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>{esc(title)}</title>{css_block()}</head><body class='rpt-scope'>"

@@ -1,0 +1,84 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "analysis_case.v1",
+  "title": "Analysis Case v1.0 — one compressed analysis result (case card)",
+  "description": "Written by case_library.mjs (recordCase) when an analysis run completes: data window, line, verdict, the top problem signatures and the remaining presence list. Stored per production line in data/line_memory/<line_key>/cases.jsonl (one JSON object per line). Zero LLM; problem identity is the line-memory finding signature <subject>::<claim_type>.",
+  "type": "object",
+  "required": ["schema", "case_id", "line_key", "intent", "observed_at", "problems", "also_seen", "summary"],
+  "properties": {
+    "schema": { "const": "analysis-case/1.0" },
+    "case_id": { "type": "string", "minLength": 1, "description": "Run id." },
+    "line_key": { "type": "string", "minLength": 1 },
+    "line_name": { "type": ["string", "null"] },
+    "line_id": { "type": ["string", "null"] },
+    "intent": { "type": "string", "description": "Effective intent (auto resolved through auto_route_decision.json)." },
+    "requested_intent": { "type": ["string", "null"] },
+    "harness": { "type": ["string", "null"] },
+    "scene_name": { "type": ["string", "null"] },
+    "observed_at": { "type": "string", "description": "When the analysis happened (run completion time)." },
+    "window": {
+      "type": ["object", "null"],
+      "description": "Data window on the data time axis; used to decide whether two cases are the same incident.",
+      "properties": {
+        "start": { "type": "string" },
+        "end": { "type": "string" },
+        "source": { "type": "string" }
+      },
+      "required": ["start", "end"]
+    },
+    "requested_window": {
+      "type": ["object", "null"],
+      "description": "Wall-clock window the requester asked for (e.g. the line-API request body); display only.",
+      "properties": { "start": { "type": "string" }, "end": { "type": "string" }, "source": { "type": "string" } },
+      "required": ["start", "end"]
+    },
+    "profile": { "type": ["object", "null"] },
+    "verdict": {
+      "type": ["object", "null"],
+      "properties": {
+        "source": { "type": "string" },
+        "score": { "type": ["number", "null"] },
+        "grade": { "type": ["string", "null"] },
+        "label": { "type": ["string", "null"] },
+        "summary": { "type": "string", "maxLength": 300 },
+        "counts": { "type": "object" }
+      },
+      "required": ["source", "summary"]
+    },
+    "problems": {
+      "type": "array",
+      "maxItems": 20,
+      "description": "Top problem signatures of this analysis (severity, parameter score, magnitude).",
+      "items": {
+        "type": "object",
+        "required": ["sig", "subject", "claim_type"],
+        "properties": {
+          "sig": { "type": "string", "pattern": "^.+::.+$" },
+          "subject": { "type": "string", "minLength": 1 },
+          "label": { "type": ["string", "null"] },
+          "claim_type": { "type": "string", "minLength": 1 },
+          "direction": { "enum": ["up", "down", null] },
+          "severity": { "enum": ["info", "warn", "high", "critical", null] },
+          "confidence": { "type": ["number", "null"] },
+          "evidence_level": { "type": ["string", "null"] },
+          "detail": { "type": "string", "maxLength": 120 },
+          "metric": { "type": ["string", "null"] },
+          "magnitude": { "type": ["number", "null"] },
+          "score": { "type": ["number", "null"] }
+        }
+      }
+    },
+    "also_seen": {
+      "type": "array",
+      "maxItems": 120,
+      "description": "Other problem signatures present in this analysis (presence only), so timelines never under-count.",
+      "items": { "type": "string", "pattern": "^.+::.+$" }
+    },
+    "tags": { "type": "array", "items": { "type": "string" }, "maxItems": 8 },
+    "summary": { "type": "string", "maxLength": 300 },
+    "sources": { "type": "array", "items": { "type": "string" }, "maxItems": 12 },
+    "fingerprint": { "type": "string", "description": "Content hash; an unchanged run is not rewritten." },
+    "recorded_at": { "type": "string" },
+    "recorded_by": { "type": "string" }
+  }
+}

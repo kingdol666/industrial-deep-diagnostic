@@ -65,7 +65,7 @@ function walk(dir, pred, acc = []) {
 
 // ── Skills ─────────────────────────────────────────────────────────────
 const skillDirs = readdirSync(SKILLS).filter((d) => statSync(join(SKILLS, d)).isDirectory()).sort();
-check('skill count = 28 (27 core + industrial-hetero-preprocessor)', skillDirs.length === 28, skillDirs.length);
+check('skill count = 29 (27 core + industrial-hetero-preprocessor + industrial-case-recall)', skillDirs.length === 29, skillDirs.length);
 
 const scriptRefMissing = [];
 const schemaCount = { total: 0, bad: 0 };

@@ -815,6 +815,39 @@ def alerts_table_md(alerts):
     return "\n".join(rows) + "\n"
 
 
+def case_recall_section(run_dir):
+    """Markdown chapter of the prior-case recall (industrial-case-recall).
+
+    Runs once the alert contract is on disk, so the comparison sees this
+    window's own findings before the report is rendered. Returns the chapter
+    body, or the honest disclosure line when the step did not complete; ""
+    when the watch is not inside a run directory. Never blocks the watch.
+    """
+    if not run_dir:
+        return ""
+    try:
+        run_dir = _io._contained(run_dir)
+        shared_scripts = Path(__file__).resolve().parents[4] / ".claude" / "shared" / "scripts"
+        if str(shared_scripts) not in sys.path:
+            sys.path.insert(0, str(shared_scripts))
+        import case_recall_bridge as crb
+        if not crb.enabled():  # IDD_CASE_RECALL=0: no step record, no chapter
+            return ""
+        step = crb.run_recall(run_dir) or {}
+        state = step.get("status", "failed")
+        detail = step.get("reason") or ""
+        if state == "completed":
+            detail = (f"案例库 {step.get('library_cases')} 例 · 相近 {step.get('similar')} 例 · "
+                      f"反复出现 {step.get('chronic')} / 再现 {step.get('recurring')} / "
+                      f"孤例 {step.get('isolated')}")
+        print(f"[sentinel] case-recall {state}" + (f": {detail}" if detail else ""))
+        return crb.chapter_md(run_dir) or crb.disclosure(run_dir)
+    except Exception:  # reference step: any failure only removes the chapter
+        print("[sentinel] case-recall failed: "
+              + traceback.format_exc(limit=1).strip().splitlines()[-1])
+        return ""
+
+
 # ------------------------------------------------------------------ main
 
 def cmd_watch(args):
@@ -1264,6 +1297,8 @@ def cmd_watch(args):
         "\n".join(window_census_lines) if window_census_lines
         else (f"- 已逐行核验 {len(window_census)} 个声明窗口：0 行越窗"
               if window_census else ""))
+    # prior-case recall: needs alert.json (written above), feeds the chapter
+    case_section = case_recall_section(run_dir)
     report = render_report(template, {
         "GENERATED_AT": generated_at,
         "MODE": payload["mode"],
@@ -1296,6 +1331,7 @@ def cmd_watch(args):
             f"{SUPPRESSION_DEFAULTS['suppress_window_minutes']} 分钟；迟滞 "
             f"{SUPPRESSION_DEFAULTS['hysteresis_points']} 点"),
         "EVENTS_SECTION": events_digest_md(events),
+        "CASE_RECALL_SECTION": case_section,
         "DURATION_MS": duration_ms,
     })
     _io.write_text(out_dir / "watch_report.md", report)

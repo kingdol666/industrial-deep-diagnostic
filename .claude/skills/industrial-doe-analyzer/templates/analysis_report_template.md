@@ -54,5 +54,20 @@
 
 ---
 
+## 四、历史案例对照（案例回溯）
+
+> **本节由确定性脚本生成**（`case_recall/chapter.md`，`analyze.py report` 运行
+> `industrial-case-recall` 产出），必须逐字并入：相近的历史案例、每个因子/结论的
+> 历史再现时间线与判定（反复出现 / 再现 / 孤例）均为脚本产出，禁止改写。
+> 若 `case_recall/step_status.json` 不是 completed，改为一行诚实披露，绝不编造历史。
+
+{{CASE_RECALL_CHAPTER}}
+
+### 与历史的对照解读
+
+{{CASE_RECALL_COMPARISON}}
+
+---
+
 ## 附：工件索引
 {{ARTIFACT_INDEX}}
