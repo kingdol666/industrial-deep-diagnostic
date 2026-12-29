@@ -403,6 +403,8 @@ input/editor/approval, zh/en keys `hil.*`, testids `hil-*`). Unattended runs (wa
 - `physics_check.py` / `dp_toolkit.py` — physical constraint validation
 - `visual_analysis.py` — VLM visual analysis
 - `uv_env_setup.mjs` — Python venv manager
+- `proc_cache.mjs` — 数据处理缓存（零 LLM、内容寻址：数据 sha256 + 预处理 profile + 本体指纹；同窗重复分析免重算——`get` 命中恢复 02_processed 脚本产物与 `data_analysis_conclusion.json` 并写 `proc_cache_hit.json`，`put` 只收白名单内脚本产物；`PROC_CACHE_DIR` 可覆盖存储）——data-processor 协议 Phase 2.0-CACHE 强制查存
+- `industrial-html-visualizer/scripts/render_page.py` — 深度报告页**确定性渲染器**（html-builder-protocol v3.1）：Agent 只做 Understand+Model（manifest 每个图表带 `echarts_option`），页面组装/9 项 selfcheck 由脚本完成（design-system 壳逐字携带，advisory/case-recall 章节逐字嵌入）——实测替代 ~11 分钟的手写整页生成
 
 ### Evidence System
 | Level | Source | Confidence |

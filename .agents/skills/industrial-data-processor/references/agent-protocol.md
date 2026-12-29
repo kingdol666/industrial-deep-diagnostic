@@ -139,6 +139,14 @@ The data-processor MUST wait for `01_ontology/ontology.json` before performing a
 
 ## Phase 2: Universal Analysis (Gate: Phase 0.4 MUST Be Complete)
 
+- [ ] **2.0-CACHE 处理缓存查/存（强制动刀，先于一切脚本）**：同一份数据（sha256 相同）+ 同一预处理 profile + 同一本体列角色指纹 ⇒ 02_processed 的脚本产物逐字节相同，重复分析不重算。流程：
+  1. 计算本体指纹：`FP=$(sha256sum "$RUN_DIR/01_ontology/ontology.json" | cut -c1-16)`；
+  2. 查缓存：`node "$SHARED_PATH/scripts/proc_cache.mjs" get --run-dir "$RUN_DIR" --profile deep --ontology-fp "$FP" --with-conclusion`
+     —— **退出码 0 = 命中**（`02_processed/proc_cache_hit.json` 记录还原清单与来源 run）：跳过 2.1–2.6 的全部脚本执行与 2.2.5 重验，改为通读还原的 `evidence_pack.json` / `data_quality_report.json` / `data_analysis_conclusion.json`，**核对结论是否覆盖本次 objective**（一句话核对写进 data_analysis_conclusion 顶部 `cache_note` 字段即可，不重写结论正文），随后直接进入 Phase 3；
+     —— **退出码 2 = 未命中**：正常执行 2.1 起（见下），并在 Phase 2 全部产物落盘、结论写完后执行
+     `node "$SHARED_PATH/scripts/proc_cache.mjs" put --run-dir "$RUN_DIR" --profile deep --ontology-fp "$FP" --source-run-id "$RUN_ID" --with-conclusion`；
+     —— 数据 sha 由脚本自动解析（落盘清单优先，回退 CSV 流式）；`--profile` 按 run_mode 填（full/fast）。
+  缓存永不改变产物内容：键含数据 sha + profile + 本体指纹，任一不同即 miss；hit 时 `proc_cache_hit.json` 必须存在，缺失视为未命中。
 - [ ] **2.0** Check edge cases table before running scripts: no time col → skip CCF/lag; no group col → skip stratified; <50 rows → low confidence; process_only → no dual-drive; etc.
   → Full table: `resources/execution_reference.md#phase-2`
 - [ ] **2.1** Convert data: `node "$SHARED_PATH/scripts/convert.mjs"` → `data.json`
@@ -301,6 +309,7 @@ PYTHON=$(node "$SHARED_PATH/scripts/uv_env_setup.mjs" 2>/dev/null | node -e "let
 ## Phase 6: Stabilize
 
 - [ ] Generate/validate `image_captions.json`: use `generate_captions.mjs` unless VLM captions already exist. Each entry must have `key_observations` (3-5 bullets with ACTUAL NUMBERS) and `diagnostic_implication`.
+- [ ] **缓存兜底写入**：若 2.0-CACHE 未命中，此时全部产物与结论已定稿——补执行 `proc_cache.mjs put --run-dir "$RUN_DIR" --profile <full|fast> --ontology-fp "$FP" --source-run-id "$RUN_ID" --with-conclusion`（miss 时必做；命中时跳过）。
 - [ ] Verify all output contract files exist — see full list in `resources/execution_reference.md#phase-6.2`
 - [ ] Append pipeline events: `agent_start` + `agent_complete` via `$SHARED_PATH/scripts/append-pipeline-event.mjs`
 - Gate: All mandatory output files exist and are non-empty. Pipeline events logged.

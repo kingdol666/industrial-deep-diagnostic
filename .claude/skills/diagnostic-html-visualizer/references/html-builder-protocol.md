@@ -182,6 +182,27 @@ Read that file, understand the shared tokens, the component-class contract, and 
 3. **Apply the visual grammar**: take every style class name from the design system reference; inventing new colors or components is forbidden
 4. **Bind real data**: every value / piece of copy / path comes from the manifest (whose source is the real run_dir JSON); fabrication is forbidden
 
+### Phase 3.1 · Render by script (v3.1 — deterministic, default)
+
+Phase 3 的"手工组装"自 v3.1 起默认由**确定性渲染器**执行（Agent 逐字手写整页已被实测证明是
+深度 run 中最慢的纯生成块之一，且组装是机械工作）：
+
+1. Agent 在 manifest 的每个 `charts[]` 条目里补 `echarts_option`（内联 ECharts option JSON —— 这是
+   Agent 保留的设计工作：图型/编码/读法仍由 Agent 依据数据决定）；缺 option 的图表渲染器给出诚实
+   占位并在 `html_selfcheck.chart_initialized` 记 FAIL，html-reviewer 会拦截。
+2. Agent 运行：
+   ```bash
+   uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/scripts/render_page.py" --run-dir "$RUN_DIR"
+   ```
+   渲染器逐字携带 design-system 模板的 `<style>`/loader-strip/importmap/加载设施，按 manifest 组装
+   全部 `.rpt-sec` 区块（masthead/位置/推理/证据链+图表/治理/advisory 逐字嵌入/case-recall 逐字嵌入），
+   并**脚本计算 `html_selfcheck.json` 的 9 项**（页面尺寸/CDN 双源/图表覆盖/3D 就位/PNG 路径/三层证据/
+   理解路径/manifest 对齐标记/运行时降级披露）。
+3. 渲染器规则不变：数字与文案全部来自 manifest 与工件；页面头部带
+   `rendered by render_page.py (deterministic, manifest-driven)` 标记；自检 9/9 才进入 Step 5 评审，
+   有 FAIL → 修 manifest（通常为补 `echarts_option`）后重跑渲染器，**不要手改页面**。
+4. 手工组装仅在渲染器不可用时作为降级路径（如实写进 selfcheck notes：deterministic renderer unavailable）。
+
 **Forbidden**: hardcoding the equipment count (e.g. "18 rolls"), hardcoding the hypothesis count, hardcoding the chart count, or carrying residual BOPET data into a new run.
 
 ## Pre-flight Questions
