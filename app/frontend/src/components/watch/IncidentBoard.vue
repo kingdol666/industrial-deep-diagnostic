@@ -12,7 +12,7 @@
         <h4>{{ lane.label }} <span class="count">{{ byStatus(lane.status).length }}</span></h4>
         <article v-for="incident in byStatus(lane.status)" :key="incident.incident_id" class="incident-card">
           <button type="button" class="card-toggle" :aria-expanded="expanded === incident.incident_id" @click="toggle(incident)">
-            <span class="sev" :class="incident.severity_peak">{{ incident.severity_peak }}</span>
+            <span class="sev" :class="incident.severity_peak">{{ label('severity', incident.severity_peak) }}</span>
             <strong>{{ incident.title }}</strong>
             <code>{{ incident.incident_id }}</code>
           </button>
@@ -27,8 +27,8 @@
             <p v-if="!detail.decisions?.length" class="hint">{{ $t('lines.watch.incidents.noDecision') }}</p>
             <ol v-else class="chain">
               <li v-for="decision in detail.decisions" :key="decision.decision_id">
-                <span class="status" :class="decision.status">{{ decision.status }}</span>
-                <b>{{ decision.intent }}</b>
+                <span class="status" :class="decision.status">{{ label('status', decision.status) }}</span>
+                <b>{{ label('results.intentNames', decision.intent) }}</b>
                 <small>{{ decision.reason }}</small>
                 <small v-if="decision.dispatched_run_id">{{ $t('lines.watch.incidents.run') }}: <code>{{ decision.dispatched_run_id }}</code></small>
                 <details>
@@ -60,6 +60,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { parseTimestamp } from '../../utils/time.js';
 import { api } from '../../api/index.js';
 
 const props = defineProps({
@@ -68,7 +69,12 @@ const props = defineProps({
   refreshKey: { type: Number, default: 0 },
 });
 const emit = defineEmits(['changed']);
-const { t } = useI18n();
+const { t, te, locale } = useI18n();
+
+function label(namespace, value) {
+  const key = namespace + '.' + String(value).toLowerCase();
+  return te(key) ? t(key) : value;
+}
 
 const incidents = ref([]);
 const expanded = ref(null);
@@ -93,8 +99,8 @@ function byStatus(status) {
 
 function formatTime(iso) {
   if (!iso) return '—';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+  const d = parseTimestamp(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(locale.value);
 }
 
 async function load() {

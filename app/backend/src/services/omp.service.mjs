@@ -11,7 +11,8 @@ import { join, basename, extname } from 'path';
 import { PROJECT_ROOT } from '../../../../config/loader.mjs';
 import { repairedSummary } from '../../../../.claude/shared/scripts/line_memory.mjs';
 import { resolveInside } from '../utils/pathGuard.mjs';
-import { canViewWorkspaceRun } from './files.service.mjs';
+import { canViewWorkspaceRun, workspaceRunRow } from './files.service.mjs';
+import { effectiveIntent } from './intent-outcome.service.mjs';
 import { INTERNAL } from './tenancy.mjs';
 
 const RUNS_DIR = join(PROJECT_ROOT, 'workspace', 'diagnostic-runs');
@@ -77,31 +78,60 @@ export function parsePipelineEvents(runDir) {
   return events;
 }
 
-/** Derive baseline pipeline status from events + optimizer + report presence. */
-function deriveBaselineStatus(runDir) {
+// A stability report also contains an advisory HTML chapter. Resolve the
+// primary document by effective intent, never by scanning for the first HTML.
+const SPECIALIST_HTML = new Map([
+  ['stability-report', 'line_report/line_stability_report.html'],
+  ['quick-screen', 'sentinel/quick_screen_report.html'],
+  ['online-diagnosis', 'sentinel/quick_screen_report.html'],
+  ['improvement-advisory', 'advisory/improvement_advisory.html'],
+  ['doe-analysis', 'report.html'],
+  ['experience-mining', null],
+  ['optimizer-campaign', null],
+]);
+
+function baselineProfile(runDir, manifest = tryReadJson(join(runDir, 'run_manifest.json'))) {
+  const row = workspaceRunRow(basename(runDir));
+  const intent = effectiveIntent(runDir, row?.analysis_intent || manifest?.analysis_intent);
+  const specialist = SPECIALIST_HTML.has(intent);
+  const path = specialist ? SPECIALIST_HTML.get(intent) : 'diagnostic-report.html';
+  const info = path && statSync(join(runDir, path), { throwIfNoEntry: false });
+  const htmlPath = info?.isFile() && info.size > 0 ? path : null;
+  return { specialist, htmlPath, status: row?.status || manifest?.status };
+}
+
+/** A specialist has a terminal state, but no deep-diagnosis audit verdict. */
+function deriveBaselineStatus(runDir, manifest) {
+  const profile = baselineProfile(runDir, manifest);
   const events = parsePipelineEvents(runDir);
   const agents = [...new Set(events.map((e) => e.agent).filter(Boolean))];
   const completedSteps = new Set(
     events.filter((e) => e.type === 'agent_complete' || e.type === 'step_complete').map((e) => e.step || e.agent)
   );
-  const optimizer = tryReadText(join(runDir, 'optimizer.md'), 60_000) || '';
+  const optimizer = profile.specialist ? '' : tryReadText(join(runDir, 'optimizer.md'), 60_000) || '';
   let verdict = null;
   if (/ENDORSED/.test(optimizer)) verdict = 'ENDORSED';
   else if (/CONDITIONAL/.test(optimizer)) verdict = 'CONDITIONAL';
   else if (/REJECTED/.test(optimizer)) verdict = 'REJECTED';
 
   const hasReport = existsSync(join(runDir, 'report.md'));
-  const hasHtml = existsSync(join(runDir, 'diagnostic-report.html'));
+  const hasHtml = !!profile.htmlPath;
   const hasDiagnosis = existsSync(join(runDir, '04_diagnostics', 'diagnosis.json'));
 
   let status = 'unknown';
-  if (verdict === 'ENDORSED' && hasHtml && hasReport) status = 'completed';
+  if (['failed', 'stopped', 'interrupted', 'expired'].includes(profile.status)) status = profile.status;
+  else if (profile.specialist) {
+    if (profile.status === 'completed' && hasReport) status = 'completed';
+    else if (profile.status === 'running' || events.length) status = 'in_progress';
+    else status = hasReport ? 'report_ready' : 'initialized';
+  }
+  else if (verdict === 'ENDORSED' && hasHtml && hasReport) status = 'completed';
   else if (hasReport && hasDiagnosis) status = 'report_ready';
   else if (hasDiagnosis) status = 'diagnosed';
   else if (events.length > 0) status = 'in_progress';
   else status = 'initialized';
 
-  return { status, verdict, agents, completedSteps: [...completedSteps], hasReport, hasHtml, hasDiagnosis };
+  return { status, verdict, agents, completedSteps: [...completedSteps], hasReport, hasHtml, htmlPath: profile.htmlPath, hasDiagnosis };
 }
 
 /** Derive enhancement pipeline status from enhancement/ artifacts. */
@@ -128,7 +158,7 @@ function deriveEnhancementStatus(runDir) {
 }
 
 /** Build artifact inventory for a run dir (key files with sizes). */
-function artifactInventory(runDir) {
+function artifactInventory(runDir, htmlPath) {
   const entries = [];
   const KEYS = [
     ['01_ontology/ontology.json', 'ontology'],
@@ -148,7 +178,7 @@ function artifactInventory(runDir) {
     ['report.md', 'report'],
     ['run_summary.json', 'run_summary'],
     ['optimizer.md', 'optimizer'],
-    ['diagnostic-report.html', 'html'],
+    [htmlPath, 'html'],
     ['evidence_closure_report.json', 'evidence_closure'],
     // DOE analyzer run artifacts (same contract paths the manifest publishes)
     ['01_ontology/ontology_brief.json', 'ontology_brief'],
@@ -162,6 +192,7 @@ function artifactInventory(runDir) {
     ['conclusions/optimization_guidance.json', 'optimization_guidance'],
   ];
   for (const [rel, key] of KEYS) {
+    if (!rel) continue;
     const p = join(runDir, rel);
     if (existsSync(p)) {
       entries.push({ key, path: rel, size: statSync(p).size });
@@ -195,7 +226,7 @@ export function listOmpRuns(viewer = INTERNAL) {
     .map((d) => {
       const dir = join(RUNS_DIR, d.name);
       const manifest = tryReadJson(join(dir, 'run_manifest.json')) || {};
-      const baseline = deriveBaselineStatus(dir);
+      const baseline = deriveBaselineStatus(dir, manifest);
       const enhancement = deriveEnhancementStatus(dir);
       const created = statSync(dir).birthtime?.toISOString() || null;
       return {
@@ -208,10 +239,11 @@ export function listOmpRuns(viewer = INTERNAL) {
         completed_steps: baseline.completedSteps,
         has_report: baseline.hasReport,
         has_html: baseline.hasHtml,
+        html_path: baseline.htmlPath,
         has_diagnosis: baseline.hasDiagnosis,
         enhancement_status: enhancement?.status || null,
         enhancement_ready: enhancement?.artifacts?.['enhanced-analysis.html'] || false,
-        artifact_count: artifactInventory(dir).length,
+        artifact_count: artifactInventory(dir, baseline.htmlPath).length,
       };
     })
     .sort((a, b) => (b.created || '').localeCompare(a.created || ''));
@@ -223,7 +255,7 @@ export function getOmpRun(name, viewer = INTERNAL) {
   const runDir = safeRunDir(name);
   if (!runDir || !existsSync(runDir) || !existsSync(join(runDir, 'run_manifest.json'))) return null;
   const manifest = tryReadJson(join(runDir, 'run_manifest.json')) || {};
-  const baseline = deriveBaselineStatus(runDir);
+  const baseline = deriveBaselineStatus(runDir, manifest);
   const enhancement = deriveEnhancementStatus(runDir);
   return {
     name,
@@ -231,7 +263,7 @@ export function getOmpRun(name, viewer = INTERNAL) {
     manifest,
     baseline,
     enhancement,
-    artifacts: artifactInventory(runDir),
+    artifacts: artifactInventory(runDir, baseline.htmlPath),
     events: parsePipelineEvents(runDir),
   };
 }
@@ -243,7 +275,6 @@ export function getOmpArtifact(name, kind, viewer = INTERNAL) {
   const MAP = {
     report: 'report.md',
     optimizer: 'optimizer.md',
-    html: 'diagnostic-report.html',
     run_summary: 'run_summary.json',
     diagnosis: '04_diagnostics/diagnosis.json',
     evidence: '04_diagnostics/evidence.json',
@@ -272,7 +303,7 @@ export function getOmpArtifact(name, kind, viewer = INTERNAL) {
     preflight: '05_review/optimizer_preflight.md',
     evidence_closure: 'evidence_closure_report.json',
   };
-  const rel = MAP[kind];
+  const rel = kind === 'html' ? baselineProfile(runDir).htmlPath : MAP[kind];
   if (!rel) return null;
   const p = join(runDir, rel);
   if (!existsSync(p)) return null;

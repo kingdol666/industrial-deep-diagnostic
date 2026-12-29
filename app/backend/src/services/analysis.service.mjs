@@ -1,98 +1,88 @@
-import { existsSync, readdirSync, readFileSync } from 'fs';
-import { join } from 'path';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import { join, sep } from 'node:path';
 import { WORKSPACE_DIR } from '../engine/claude-client.mjs';
 import { canViewWorkspaceRun } from './files.service.mjs';
 import { INTERNAL } from './tenancy.mjs';
+import { watchEvidenceIssue } from '../../../../.claude/shared/scripts/watch_evidence.mjs';
 
-/**
- * Extract chart-ready data from a completed diagnostic run workspace.
- * Returns structured data for each chart type, or null if unavailable.
- * Viewer-scoped: a run directory the caller may not see yields null exactly
- * like a missing one (the route answers 200 + null data either way).
- */
-export function getRunChartData(runDirName, viewer = INTERNAL) {
-  if (!canViewWorkspaceRun(viewer, runDirName)) return null;
-  const runDir = join(WORKSPACE_DIR, runDirName);
-  if (!existsSync(runDir)) return null;
+// Reading the chart tab must not load raw time series, evidence, or every
+// artifact in the run. Reject a linked file outside its authorised run.
+async function artifact(root, file) {
+  try {
+    const path = await realpath(join(root, file));
+    if (!path.startsWith(root + sep)) return null;
+    const info = await stat(path);
+    if (!info.isFile() || info.size > 16 * 1024 * 1024) return null;
+    return JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/, ''));
+  } catch {
+    return null; // incomplete, old or still being written
+  }
+}
 
-  const result = {};
+function score(value) {
+  return Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+}
 
-  // Read processed feature summary (correlation data)
-  const processedDir = join(runDir, '02_processed');
-  if (existsSync(processedDir)) {
-    const files = readdirSync(processedDir);
-    for (const f of files) {
-      if (f === 'feature_summary.json') {
-        try {
-          result.featureSummary = JSON.parse(readFileSync(join(processedDir, f), 'utf-8'));
-        } catch {}
-      }
+function heatmap(matrix, meta) {
+  if (!matrix || typeof matrix !== 'object' || Array.isArray(matrix)) return null;
+  const variables = Object.keys(matrix);
+  // Skip malformed/oversized input rather than displaying a truncated matrix.
+  if (!variables.length || variables.length > 256) return null;
+  const data = [];
+  for (const [x, key] of variables.entries()) {
+    const row = matrix[key];
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    for (const [y, name] of variables.entries()) {
+      const value = row[name];
+      // Constant signals and untestable pairs are absent. Measured zero is valid.
+      if (Number.isFinite(value) && Math.abs(value) <= 1) data.push({ x, y, value });
     }
   }
+  return data.length ? { type: 'correlation', variables, data, xLabels: variables, yLabels: variables, ...meta } : null;
+}
 
-  // Read diagnosis JSON
-  const diagDir = join(runDir, '04_diagnostics');
-  if (existsSync(diagDir)) {
-    const files = readdirSync(diagDir);
-    for (const f of files) {
-      if (f === 'diagnosis.json') {
-        try {
-          result.diagnosis = JSON.parse(readFileSync(join(diagDir, f), 'utf-8'));
-        } catch {}
-      }
-      if (f === 'evidence.json') {
-        try {
-          result.evidence = JSON.parse(readFileSync(join(diagDir, f), 'utf-8'));
-        } catch {}
-      }
-    }
-  }
-
-  // Read run summary
-  const summaryFile = join(runDir, 'run_summary.json');
-  if (existsSync(summaryFile)) {
-    try {
-      result.runSummary = JSON.parse(readFileSync(summaryFile, 'utf-8'));
-    } catch {}
-  }
-
-  // Build chart-friendly datasets
+export async function readRunCharts(root) {
+  const [validation, conf, summary, judge] = await Promise.all([
+    '02_processed/validate_report.json', '04_diagnostics/confidence.json',
+    'run_summary.json', '05_review/judge_feedback.json',
+  ].map(name => artifact(root, name)));
   const charts = {};
+  if (await stat(join(root, 'sentinel/alert.json')).then(s => s.isFile(), () => false)
+      && watchEvidenceIssue(root) === 'baseline_reuses_watch_input') {
+    charts.watchBaselineConflict = true;
+  }
+  const source = validation?.statistics_input;
+  const primary = heatmap(validation?.correlation?.correlation_matrices?.pearson, {
+    method: 'pearson',
+    population: source?.population ?? null,
+    sampleSize: source?.sample_size ?? validation?.correlation?.data_summary?.total_rows ?? null,
+  });
+  const matrix = primary ?? heatmap((await artifact(root, '02_processed/feature_summary.json'))?.correlations);
+  if (matrix) charts.heatmap = matrix;
 
-  // 1. Feature correlation heatmap
-  if (result.featureSummary?.correlations) {
-    const corr = result.featureSummary.correlations;
-    const vars = Object.keys(corr);
-    charts.heatmap = {
-      type: 'correlation',
-      variables: vars,
-      data: vars.flatMap((v1, i) =>
-        vars.map((v2, j) => ({ x: i, y: j, value: corr[v1]?.[v2] ?? 0 }))
-      ),
-      xLabels: vars,
-      yLabels: vars,
-    };
+  const legacy = conf ? null : (await artifact(root, '04_diagnostics/diagnosis.json'))?.confidence;
+  const overall = score(conf?.overall_confidence?.score) ?? score(conf?.overall_confidence)
+    ?? score(legacy?.overall) ?? score(summary?.confidence_score);
+  if (overall !== null) {
+    const dimensions = [];
+    for (const [name, entry] of Object.entries(conf?.confidence_breakdown ?? legacy ?? {})) {
+      if (name === 'overall') continue;
+      const value = score(entry?.confidence_score ?? entry?.score ?? entry);
+      if (value !== null) dimensions.push({ name, value });
+    }
+    charts.confidence = { type: 'gauge', overall, dimensions };
   }
 
-  // 2. Confidence/score gauge
-  if (result.diagnosis?.confidence) {
-    const conf = result.diagnosis.confidence;
-    charts.confidence = {
-      type: 'gauge',
-      overall: typeof conf.overall === 'number' ? conf.overall : 0,
-      dimensions: Object.entries(conf)
-        .filter(([k]) => k !== 'overall')
-        .map(([k, v]) => ({ name: k, value: typeof v === 'number' ? v : (v?.score || 0) })),
-    };
+  const reviewScore = score(judge?.overall_score) ?? score(summary?.score);
+  const verdict = judge?.verdict ?? summary?.judge_verdict ?? summary?.verdict;
+  if (reviewScore !== null || typeof verdict === 'string') {
+    charts.runSummary = { score: reviewScore, verdict: typeof verdict === 'string' ? verdict : null };
   }
+  return Object.keys(charts).length ? charts : null;
+}
 
-  // 3. Score and verdict from run summary
-  if (result.runSummary) {
-    charts.runSummary = {
-      score: result.runSummary.score,
-      verdict: result.runSummary.verdict || result.runSummary.judge_verdict,
-    };
-  }
-
-  return Object.keys(charts).length > 0 ? charts : null;
+export async function getRunChartData(runDirName, viewer = INTERNAL) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(runDirName) || !canViewWorkspaceRun(viewer, runDirName)) return null;
+  const root = await realpath(join(WORKSPACE_DIR, runDirName)).catch(() => null);
+  return root ? readRunCharts(root) : null;
 }

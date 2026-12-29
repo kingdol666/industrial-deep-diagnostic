@@ -13,6 +13,7 @@
     "line_id": { "type": ["string", "null"] },
     "intent": { "type": "string", "description": "Effective intent (auto resolved through auto_route_decision.json)." },
     "requested_intent": { "type": ["string", "null"] },
+    "recall_exclusion": { "enum": ["baseline_reuses_watch_input"] },
     "harness": { "type": ["string", "null"] },
     "scene_name": { "type": ["string", "null"] },
     "observed_at": { "type": "string", "description": "When the analysis happened (run completion time)." },

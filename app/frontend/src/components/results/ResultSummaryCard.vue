@@ -102,7 +102,7 @@ const props = defineProps({
 });
 const emit = defineEmits(['updated']);
 
-const { t } = useI18n();
+const { t, te } = useI18n();
 const detail = ref(null);
 const loading = ref(false);
 const error = ref(null);
@@ -134,7 +134,7 @@ const profileSentence = computed(() => {
 });
 
 function keyLabel(k) {
-  return t(`results.kn.${k}`) !== `results.kn.${k}` ? t(`results.kn.${k}`) : k;
+  return te(`results.kn.${k}`) ? t(`results.kn.${k}`) : k;
 }
 
 function formatKn(v) {

@@ -73,6 +73,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { parseTimestamp } from '../../utils/time.js';
 import { api } from '../../api/index.js';
 
 const props = defineProps({
@@ -82,7 +83,7 @@ const props = defineProps({
   refreshKey: { type: Number, default: 0 },
 });
 const emit = defineEmits(['changed']);
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const summary = ref(null);
 const busy = ref(false);
@@ -135,8 +136,8 @@ async function sweep(dryRun) {
 
 function formatTime(iso) {
   if (!iso) return '—';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+  const d = parseTimestamp(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(locale.value);
 }
 
 function formatBytes(n) {

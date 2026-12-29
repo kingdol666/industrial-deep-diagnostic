@@ -36,7 +36,7 @@ export function setLocale(locale) {
   try {
     localStorage.setItem(STORAGE_KEY, locale);
   } catch {}
-  document.documentElement.lang = locale;
+  syncDocument();
 }
 
 /**
@@ -54,7 +54,12 @@ export function getLocale() {
   return i18n.global.locale.value;
 }
 
-// Keep <html lang> in sync on first load
-document.documentElement.lang = i18n.global.locale.value;
+function syncDocument() {
+  if (typeof document === 'undefined') return;
+  document.documentElement.lang = i18n.global.locale.value;
+  document.title = i18n.global.t('auth.appTitle');
+}
+
+syncDocument();
 
 export default i18n;

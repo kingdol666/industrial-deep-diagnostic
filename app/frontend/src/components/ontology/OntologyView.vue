@@ -160,18 +160,18 @@
                   <span>{{ $t('ontology.graph.filterConfidence') }}</span>
                   <select v-model="filterConfidence">
                     <option value="all">{{ $t('ontology.graph.filterNone') }}</option>
-                    <option value="KNOWN">KNOWN</option>
-                    <option value="INFERRED">INFERRED</option>
-                    <option value="UNKNOWN">UNKNOWN</option>
+                    <option value="KNOWN">{{ $t('ontology.known') }}</option>
+                    <option value="INFERRED">{{ $t('ontology.inferred') }}</option>
+                    <option value="UNKNOWN">{{ $t('ontology.unknown') }}</option>
                   </select>
                 </label>
                 <label class="onto-filter">
                   <span>{{ $t('ontology.graph.filterBehavior') }}</span>
                   <select v-model="filterBehavior">
                     <option value="all">{{ $t('ontology.graph.filterNone') }}</option>
-                    <option value="CONSISTENT">CONSISTENT</option>
-                    <option value="CONTRADICTED">CONTRADICTED</option>
-                    <option value="UNVERIFIED">UNVERIFIED</option>
+                    <option value="CONSISTENT">{{ $t('ontology.consistent') }}</option>
+                    <option value="CONTRADICTED">{{ $t('ontology.contradicted') }}</option>
+                    <option value="UNVERIFIED">{{ $t('ontology.unverified') }}</option>
                   </select>
                 </label>
                 <label class="onto-filter">
@@ -251,9 +251,9 @@
                   <section class="onto-metric-card">
                     <h5>{{ $t('ontology.metricsConsistency') }}</h5>
                     <dl class="onto-dl compact">
-                      <div><dt>CONSISTENT</dt><dd class="mono good">{{ metrics.consistency.behavior.CONSISTENT }}</dd></div>
-                      <div><dt>CONTRADICTED</dt><dd class="mono bad">{{ metrics.consistency.behavior.CONTRADICTED }}</dd></div>
-                      <div><dt>UNVERIFIED</dt><dd class="mono">{{ metrics.consistency.behavior.UNVERIFIED }}</dd></div>
+                      <div><dt>{{ $t('ontology.consistent') }}</dt><dd class="mono good">{{ metrics.consistency.behavior.CONSISTENT }}</dd></div>
+                      <div><dt>{{ $t('ontology.contradicted') }}</dt><dd class="mono bad">{{ metrics.consistency.behavior.CONTRADICTED }}</dd></div>
+                      <div><dt>{{ $t('ontology.unverified') }}</dt><dd class="mono">{{ metrics.consistency.behavior.UNVERIFIED }}</dd></div>
                       <div><dt>{{ $t('ontology.dangling') }}</dt><dd class="mono" :class="{ bad: metrics.consistency.dangling_relationships }">{{ metrics.consistency.dangling_relationships }}</dd></div>
                       <div><dt>{{ $t('ontology.orphanSignals') }}</dt><dd class="mono" :class="{ warn: metrics.consistency.orphan_signals }">{{ metrics.consistency.orphan_signals }}</dd></div>
                       <div><dt>{{ $t('ontology.duplicateColumns') }}</dt><dd class="mono" :class="{ bad: metrics.consistency.duplicate_columns.length }">{{ metrics.consistency.duplicate_columns.length }}</dd></div>
@@ -265,13 +265,13 @@
                     <dl class="onto-dl compact">
                       <div><dt>{{ $t('ontology.causalCycles') }}</dt>
                         <dd class="mono" :class="{ bad: metrics.topology.causal_cycle_count }">{{ metrics.topology.causal_cycle_count }}</dd></div>
-                      <div><dt>mean degree</dt><dd class="mono">{{ metrics.topology.mean_degree }}</dd></div>
-                      <div><dt>degree σ</dt><dd class="mono">{{ metrics.topology.degree_sd }}</dd></div>
+                      <div><dt>{{ $t('ontology.meanDegree') }}</dt><dd class="mono">{{ metrics.topology.mean_degree }}</dd></div>
+                      <div><dt>{{ $t('ontology.degreeDeviation') }}</dt><dd class="mono">{{ metrics.topology.degree_sd }}</dd></div>
                       <div><dt>{{ $t('ontology.degreeOutliers') }}</dt>
                         <dd class="mono" :class="{ warn: metrics.topology.degree_outliers.length }">{{ metrics.topology.degree_outliers.length }}</dd></div>
                       <div><dt>{{ $t('ontology.contradictionClusters') }}</dt>
                         <dd class="mono" :class="{ warn: metrics.topology.contradiction_clusters.length }">{{ metrics.topology.contradiction_clusters.length }}</dd></div>
-                      <div><dt>attribute richness</dt><dd class="mono">{{ metrics.topology.attribute_richness ?? '—' }}</dd></div>
+                      <div><dt>{{ $t('ontology.attributeRichness') }}</dt><dd class="mono">{{ metrics.topology.attribute_richness ?? '—' }}</dd></div>
                     </dl>
                   </section>
                 </div>

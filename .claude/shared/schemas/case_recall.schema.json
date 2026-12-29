@@ -34,6 +34,21 @@
         "last_window": { "type": ["string", "null"] }
       }
     },
+    "same_window_other_intents": {
+      "type": "array",
+      "description": "Latest other analyses per intent with identical zoned observation endpoints. Comparison only, not independent validation.",
+      "items": {
+        "type": "object",
+        "required": ["case_id", "intent", "window"],
+        "properties": {
+          "case_id": { "type": "string" },
+          "intent": { "type": "string" },
+          "window": { "type": "object" },
+          "requested_window": { "type": ["object", "null"] },
+          "verdict": { "type": ["object", "null"] }
+        }
+      }
+    },
     "similar": {
       "type": "array",
       "description": "Most similar prior cases; several analyses of the same data window are collapsed into one row.",

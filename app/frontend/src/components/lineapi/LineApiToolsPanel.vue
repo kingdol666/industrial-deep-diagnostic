@@ -137,6 +137,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { parseTimestamp } from '../../utils/time.js';
 import { api } from '../../api/index.js';
 import LineApiToolEditor from './LineApiToolEditor.vue';
 import LineApiTryCard from './LineApiTryCard.vue';
@@ -149,7 +150,7 @@ const props = defineProps({
 // `use-in-diagnosis`: { lineId, sourceId } — the bench hands this line and this
 // tool to the diagnosis workbench (the page forwards it to the app shell).
 const emit = defineEmits(['use-in-diagnosis']);
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 // `manage` may configure and run test calls; `run` may pull; `read` only looks.
 const canManage = computed(() => props.memberRole === 'manage');
@@ -172,8 +173,8 @@ function showError(err, fallback) {
 
 function formatTime(iso) {
   if (!iso) return '';
-  const d = new Date(String(iso).includes('T') ? iso : `${iso.replace(' ', 'T')}Z`);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+  const d = parseTimestamp(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(locale.value);
 }
 
 async function load() {
@@ -208,11 +209,11 @@ async function onSaved({ stay = false, toolId = null } = {}) {
   }
 }
 
-function onUseInDiagnosis({ lineId, sourceId }) {
+function onUseInDiagnosis({ lineId, sourceId, sourceRange }) {
   error.value = '';
   errorHint.value = '';
   notice.value = '';
-  emit('use-in-diagnosis', { lineId, sourceId });
+  emit('use-in-diagnosis', { lineId, sourceId, sourceRange });
 }
 
 async function toggle(tool) {

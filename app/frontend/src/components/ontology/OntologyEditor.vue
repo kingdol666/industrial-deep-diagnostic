@@ -69,7 +69,7 @@
           <div class="onto-field-grid">
             <label class="onto-field"><span>{{ $t('ontology.editor.equipId') }}</span>
               <input :value="eq.id" @input="setItem('scene.equipment', i, 'id', $event.target.value)" /></label>
-            <label class="onto-field"><span>name</span>
+            <label class="onto-field"><span>{{ $t('ontology.entityName') }}</span>
               <input :value="eq.name" @input="setItem('scene.equipment', i, 'name', $event.target.value)" /></label>
             <label class="onto-field"><span>{{ $t('ontology.editor.equipType') }}</span>
               <input :value="eq.type" @input="setItem('scene.equipment', i, 'type', $event.target.value)" /></label>
@@ -100,7 +100,7 @@
           <div class="onto-field-grid">
             <label class="onto-field"><span>{{ $t('ontology.editor.stageId') }}</span>
               <input :value="st.id" @input="setItem('scene.stages', i, 'id', $event.target.value)" /></label>
-            <label class="onto-field"><span>name</span>
+            <label class="onto-field"><span>{{ $t('ontology.entityName') }}</span>
               <input :value="st.name" @input="setItem('scene.stages', i, 'name', $event.target.value)" /></label>
             <label class="onto-field"><span>{{ $t('ontology.editor.stageSeq') }}</span>
               <input type="number" :value="st.sequence" @input="setItem('scene.stages', i, 'sequence', Number($event.target.value))" /></label>
@@ -287,7 +287,7 @@
         <div class="onto-list-head">
           <h4>{{ $t('ontology.editor.groups') }}</h4>
           <span class="onto-head-actions">
-            <input v-model="newGroupName" class="onto-input-inline" placeholder="group_name" />
+            <input v-model="newGroupName" class="onto-input-inline" :placeholder="$t('ontology.editor.groupName')" />
             <button type="button" class="onto-mini-btn" @click="addGroup">+</button>
           </span>
         </div>
@@ -375,7 +375,7 @@
           <div class="onto-card-head">
             <span class="onto-card-title">{{ d.id || `#${i + 1}` }} · {{ d.type || '' }}</span>
             <span class="onto-badge-row">
-              <span v-if="d.severity" class="onto-badge" :class="`sev-${String(d.severity).toLowerCase()}`">{{ d.severity }}</span>
+              <span v-if="d.severity" class="onto-badge" :class="`sev-${String(d.severity).toLowerCase()}`">{{ severityLabel(d.severity) }}</span>
             </span>
             <span class="onto-card-actions">
               <button type="button" class="onto-icon-btn danger" @click="removeItem('discrepancy_signals', i, d.id)">✕</button>
@@ -389,7 +389,7 @@
             <label class="onto-field"><span>{{ $t('ontology.editor.dsSeverity') }}</span>
               <select :value="d.severity" @change="setItem('discrepancy_signals', i, 'severity', $event.target.value)">
                 <option value="">—</option>
-                <option v-for="s in severities" :key="s" :value="s">{{ s }}</option>
+                <option v-for="s in severities" :key="s" :value="s">{{ severityLabel(s) }}</option>
               </select></label>
             <label class="onto-field wide"><span>{{ $t('ontology.editor.dsColumns') }}</span>
               <input class="mono" :value="(d.columns || []).join(', ')" @input="setItem('discrepancy_signals', i, 'columns', splitList($event.target.value))" /></label>
@@ -455,7 +455,12 @@
 import { ref, computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 
-const { t } = useI18n();
+const { t, te } = useI18n();
+
+function severityLabel(value) {
+  const key = 'severity.' + String(value).toLowerCase();
+  return te(key) ? t(key) : value;
+}
 
 const props = defineProps({
   ontology: { type: Object, required: true },

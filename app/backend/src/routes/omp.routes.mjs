@@ -5,6 +5,7 @@
 
 import { Router } from 'express';
 import logger from '../utils/logger.mjs';
+import { protectReport, rewriteHtmlAssetUrls } from '../utils/html-assets.mjs';
 import {
   ompHealth,
   listOmpRuns,
@@ -63,25 +64,31 @@ router.get('/runs/:name/artifact/:kind', (req, res) => handle(res, () => {
   return ok(res, art);
 }, 'OMP_ARTIFACT_FAILED'));
 
-/** GET /api/omp/runs/:name/enhancement/:kind — enhancement artifact content */
-router.get('/runs/:name/enhancement/:kind', (req, res) => handle(res, () => {
-  const art = getOmpEnhancement(req.params.name, req.params.kind, req.user);
-  if (!art) return fail(res, 404, `Enhancement artifact '${req.params.kind}' not found in ${req.params.name}`);
-  return ok(res, art);
-}, 'OMP_ENHANCEMENT_FAILED'));
+function sendHtml(req, res, art) {
+  protectReport(res);
+  return res.type('html').send(req.query.raw === '1'
+    ? art.content : rewriteHtmlAssetUrls(art.content, req.params.name, art.path));
+}
 
 /** GET /api/omp/runs/:name/html — raw HTML for iframe embedding */
 router.get('/runs/:name/html', (req, res) => handle(res, () => {
   const art = getOmpArtifact(req.params.name, 'html', req.user);
   if (!art) return fail(res, 404, `HTML report not found in ${req.params.name}`);
-  return res.type('html').send(art.content);
+  return sendHtml(req, res, art);
 }, 'OMP_HTML_FAILED'));
 
 /** GET /api/omp/runs/:name/enhancement/html — enhanced HTML for iframe */
 router.get('/runs/:name/enhancement/html', (req, res) => handle(res, () => {
   const art = getOmpEnhancement(req.params.name, 'html', req.user);
   if (!art) return fail(res, 404, `Enhanced HTML not found in ${req.params.name}`);
-  return res.type('html').send(art.content);
+  return sendHtml(req, res, art);
 }, 'OMP_ENHANCED_HTML_FAILED'));
+
+/** Register after the specific HTML route so :kind does not swallow it. */
+router.get('/runs/:name/enhancement/:kind', (req, res) => handle(res, () => {
+  const art = getOmpEnhancement(req.params.name, req.params.kind, req.user);
+  if (!art) return fail(res, 404, `Enhancement artifact '${req.params.kind}' not found in ${req.params.name}`);
+  return ok(res, art);
+}, 'OMP_ENHANCEMENT_FAILED'));
 
 export default router;

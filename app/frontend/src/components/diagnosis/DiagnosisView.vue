@@ -1,10 +1,10 @@
 <template>
-  <div :class="['diagnosis-view', { 'diagnosis-view-run': viewingRun }]">
+  <div ref="workbench" :class="['diagnosis-view', { 'diagnosis-view-run': viewingRun }]">
     <WatchOverviewStrip v-if="!viewingRun" @go-lines="emit('go-lines')" />
     <!-- Back button (when viewing a specific run) -->
     <div class="dv-nav" v-if="viewingRun">
       <button class="btn btn-sm" @click="goBack">{{ $t('diagnosis.backToTaskList') }}</button>
-      <span class="dv-nav-title" v-if="runName">{{ runName }}</span>
+      <span class="dv-nav-title" v-if="runName" :title="runName">{{ runName }}</span>
       <span class="dv-nav-id" v-if="runId">#{{ runId }}</span>
     </div>
 
@@ -36,31 +36,33 @@
       <div class="ctrl-bar" v-if="!started">
         <div class="ctrl-form">
           <div class="wb-block">
-            <div class="wb-label">{{ $t('workbench.intentLabel') }}</div>
-            <div class="wb-intent-grid" role="radiogroup">
+            <div class="wb-label" id="wb-intent-label">{{ $t('workbench.intentLabel') }}</div>
+            <div class="wb-intent-grid" role="radiogroup" aria-labelledby="wb-intent-label" @keydown="onIntentKey">
               <button
                 v-for="it in INTENTS" :key="it.id"
                 type="button" role="radio" :aria-checked="analysisIntent === it.id"
+                :tabindex="analysisIntent === it.id ? 0 : -1"
                 :class="['wb-intent-card', { active: analysisIntent === it.id }]"
                 @click="analysisIntent = it.id"
               >
-                <span class="wb-intent-icon">{{ it.icon }}</span>
+                <span class="wb-intent-icon" aria-hidden="true">{{ it.icon }}</span>
                 <span class="wb-intent-name">{{ $t(`workbench.intents.${it.id}.name`) }}</span>
                 <span class="wb-intent-desc">{{ $t(`workbench.intents.${it.id}.desc`) }}</span>
               </button>
             </div>
+            <p class="wb-note wb-selection" aria-live="polite">{{ $t(`workbench.intents.${analysisIntent}.desc`) }}</p>
             <p class="wb-note">{{ $t('workbench.agentNote') }}</p>
           </div>
 
-          <input v-model="sceneName" :placeholder="$t('diagnosis.sceneNamePlaceholder')" class="ctrl-input" />
-          <textarea v-model="userQuestion" :placeholder="$t('diagnosis.questionPlaceholder')" rows="3" class="ctrl-textarea"></textarea>
+          <input v-model="sceneName" :aria-label="$t('diagnosis.sceneNamePlaceholder')" :placeholder="$t('diagnosis.sceneNamePlaceholder')" class="ctrl-input" />
+          <textarea v-model="userQuestion" :aria-label="$t('diagnosis.questionPlaceholder')" :placeholder="$t('diagnosis.questionPlaceholder')" rows="3" class="ctrl-textarea"></textarea>
 
           <details class="wb-advanced">
             <summary>{{ $t('workbench.advanced') }}</summary>
             <div class="ctrl-row wb-advanced-row">
               <div class="turns-control">
-                <label class="turns-label">{{ $t('diagnosis.maxTurns') }}</label>
-                <select v-model.number="maxTurns" class="ctrl-input ctrl-select">
+                <label class="turns-label" for="wb-maxTurns">{{ $t('diagnosis.maxTurns') }}</label>
+                <select id="wb-maxTurns" v-model.number="maxTurns" class="ctrl-input ctrl-select">
                   <option :value="0">{{ $t('diagnosis.unlimited') }}</option>
                   <option :value="10">10</option>
                   <option :value="50">50</option>
@@ -71,29 +73,29 @@
                 </select>
               </div>
               <div class="turns-control" v-if="engineOptions.models.length">
-                <label class="turns-label">{{ $t('diagnosis.model') }}</label>
-                <select v-model="modelSel" class="ctrl-input ctrl-select">
+                <label class="turns-label" for="wb-modelSel">{{ $t('diagnosis.model') }}</label>
+                <select id="wb-modelSel" v-model="modelSel" class="ctrl-input ctrl-select">
                   <option value="">{{ $t('diagnosis.model_default') }}</option>
-                  <option v-for="m in engineOptions.models" :key="m.id" :value="m.id">{{ m.label }}</option>
+                  <option v-for="m in engineOptions.models" :key="m.id" :value="m.id">{{ optionLabel(m) }}</option>
                 </select>
               </div>
               <div class="turns-control" v-if="engineOptions.permissionModes.length > 1">
-                <label class="turns-label">{{ $t('diagnosis.permissionMode') }}</label>
-                <select v-model="permSel" class="ctrl-input ctrl-select">
+                <label class="turns-label" for="wb-permSel">{{ $t('diagnosis.permissionMode') }}</label>
+                <select id="wb-permSel" v-model="permSel" class="ctrl-input ctrl-select">
                   <option value="">{{ $t('diagnosis.permission_default') }}</option>
-                  <option v-for="pm in engineOptions.permissionModes" :key="pm.id" :value="pm.id">{{ pm.label }}</option>
+                  <option v-for="pm in engineOptions.permissionModes" :key="pm.id" :value="pm.id">{{ optionLabel(pm) }}</option>
                 </select>
               </div>
               <div class="turns-control">
-                <label class="turns-label">{{ $t('diagnosis.reportLanguage') }}</label>
-                <select v-model="reportLanguage" class="ctrl-input ctrl-select">
+                <label class="turns-label" for="wb-reportLanguage">{{ $t('diagnosis.reportLanguage') }}</label>
+                <select id="wb-reportLanguage" v-model="reportLanguage" class="ctrl-input ctrl-select">
                   <option value="zh">{{ $t('diagnosis.chinese') }}</option>
                   <option value="en">{{ $t('diagnosis.english') }}</option>
                 </select>
               </div>
               <div class="turns-control" v-if="ONTOLOGY_INTENTS.includes(analysisIntent)">
-                <label class="turns-label">{{ $t('diagnosis.ontologyPolicy') }}</label>
-                <select v-model="ontologyMode" class="ctrl-input ctrl-select">
+                <label class="turns-label" for="wb-ontologyMode">{{ $t('diagnosis.ontologyPolicy') }}</label>
+                <select id="wb-ontologyMode" v-model="ontologyMode" class="ctrl-input ctrl-select">
                   <option value="auto">{{ $t('diagnosis.ontologyAuto') }}</option>
                   <option value="full">{{ $t('diagnosis.ontologyFull') }}</option>
                   <option v-if="ontologyScenes.length" value="reuse">{{ $t('diagnosis.ontologyReuse') }}</option>
@@ -101,8 +103,8 @@
                 </select>
               </div>
               <div class="turns-control" v-if="analysisIntent === 'deep-diagnosis'">
-                <label class="turns-label">{{ $t('diagnosis.enhancementPolicy') }}</label>
-                <select v-model="enhancement" class="ctrl-input ctrl-select">
+                <label class="turns-label" for="wb-enhancement">{{ $t('diagnosis.enhancementPolicy') }}</label>
+                <select id="wb-enhancement" v-model="enhancement" class="ctrl-input ctrl-select">
                   <option value="auto">{{ $t('diagnosis.enhancementAuto') }}</option>
                   <option value="on">{{ $t('diagnosis.enhancementOn') }}</option>
                   <option value="off">{{ $t('diagnosis.enhancementOff') }}</option>
@@ -164,28 +166,31 @@
                 <button
                   v-if="lineDefaultSources.length && onlineSelectionTouched"
                   type="button" class="btn btn-sm" data-testid="wb-online-defaults"
-                  :disabled="creatingRun" @click="restoreLineDefaults"
+                  :disabled="creatingRun || loadingSources" @click="restoreLineDefaults"
                 >
                   {{ $t('workbench.onlineSource.restoreDefaults') }}
                 </button>
-                <button type="button" class="btn btn-sm" :disabled="loadingSources" @click="loadDataSources">{{ $t('common.refresh') }}</button>
+                <button type="button" class="btn btn-sm" :disabled="creatingRun || loadingSources" @click="loadDataSources">{{ $t('common.refresh') }}</button>
               </div>
             </div>
             <label class="scope-check">
               <input
                 v-model="useOnlineSource" type="checkbox"
-                :disabled="creatingRun || !onlineSources.length"
+                :disabled="creatingRun || loadingSources || !onlineSources.length"
                 data-testid="wb-online-source-toggle" @change="onOnlineToggle"
               />
               {{ $t('workbench.onlineSource.use') }}
             </label>
-            <p v-if="lineId && lineDefaultSources.length" class="hint" data-testid="wb-line-default-hint">
+            <p v-if="lineId && lineDefaultSources.length && !onlineSelectionTouched" class="hint" data-testid="wb-line-default-hint">
               {{ $t('workbench.onlineSource.lineDefaultHint', { count: lineDefaultSources.length }) }}
             </p>
             <p v-if="loadingSources" role="status">{{ $t('common.loading') }}</p>
             <p v-else-if="sourcesLoadError" role="alert">{{ $t('workbench.onlineSource.loadError') }}</p>
+            <p v-else-if="pendingSourceId" role="alert" class="scope-warning" data-testid="wb-source-unavailable">
+              {{ $t('workbench.onlineSource.unavailable', { id: pendingSourceId }) }}
+            </p>
             <p v-else-if="!onlineSources.length" class="hint">{{ $t('workbench.onlineSource.none') }}</p>
-            <template v-if="useOnlineSource">
+            <template v-if="useOnlineSource && !sourcesLoadError">
               <div class="scope-field">
                 <span>{{ $t('workbench.onlineSource.pick') }}</span>
                 <div class="online-source-list" data-testid="wb-online-source">
@@ -194,7 +199,7 @@
                       v-model="onlineSourceIds"
                       type="checkbox"
                       :value="source.source_id"
-                      :disabled="creatingRun"
+                      :disabled="creatingRun || loadingSources"
                       :data-testid="`wb-online-source-${source.source_id}`"
                       @change="onOnlineToolChange"
                     />
@@ -210,16 +215,38 @@
                 </p>
               </div>
               <p class="hint">{{ selectedOnlineSource?.description }}</p>
-              <label v-if="selectedOnlineSource?.time_range" class="scope-field">
-                {{ $t('workbench.onlineSource.hours') }}
-                <input v-model.number="onlineHours" type="number" min="0.1" max="720" step="0.1" class="ctrl-input"
-                  :placeholder="String(selectedOnlineSource.time_range.default_hours)" data-testid="wb-online-hours" />
-              </label>
+              <div v-if="onlineWindow" class="online-window">
+                <label class="scope-field">
+                  {{ $t('workbench.onlineSource.rangeMode') }}
+                  <select v-model="rangeMode" class="ctrl-input ctrl-select" data-testid="wb-online-range-mode" :disabled="creatingRun">
+                    <option value="hours">{{ $t('workbench.onlineSource.recent') }}</option>
+                    <option value="custom">{{ $t('workbench.onlineSource.custom') }}</option>
+                  </select>
+                </label>
+                <label v-if="rangeMode === 'hours'" class="scope-field">
+                  {{ $t('workbench.onlineSource.hours') }}
+                  <input v-model.number="onlineHours" type="number" min="0.1" max="720" step="0.1" class="ctrl-input"
+                    :placeholder="String(onlineWindow.default_hours ?? '')" :disabled="creatingRun" data-testid="wb-online-hours" />
+                </label>
+                <template v-else>
+                  <label class="scope-field">
+                    {{ $t('workbench.onlineSource.startTime') }}
+                    <input v-model="windowStart" type="datetime-local" step="1" class="ctrl-input"
+                      :disabled="creatingRun" required data-testid="wb-online-start" />
+                  </label>
+                  <label class="scope-field">
+                    {{ $t('workbench.onlineSource.endTime') }}
+                    <input v-model="windowEnd" type="datetime-local" step="1" class="ctrl-input"
+                      :disabled="creatingRun" required data-testid="wb-online-end" />
+                  </label>
+                </template>
+              </div>
+              <p v-if="rangeError" class="scope-warning" role="alert" data-testid="wb-range-error">{{ $t(rangeError) }}</p>
             </template>
             <p v-else-if="analysisTarget && lineDefaultSources.length" class="hint" data-testid="wb-local-overrides-hint">
               {{ $t('workbench.onlineSource.localOverridesHint') }}
             </p>
-            <p v-if="useOnlineSource && onlineSourceIds.length === 0" class="hint warn" data-testid="wb-online-source-empty-hint">
+            <p v-if="useOnlineSource && !loadingSources && !sourcesLoadError && !pendingSourceId && onlineSourceIds.length === 0" class="hint warn" data-testid="wb-online-source-empty-hint">
               {{ $t('workbench.onlineSource.noSourceSelected') }}
             </p>
             <p v-else-if="!analysisTarget && !useOnlineSource">{{ $t('workbench.onlineSource.noData') }}</p>
@@ -276,7 +303,7 @@
           </div>
 
           <!-- Phase Indicator -->
-          <div class="phase-bar" v-if="currentPhase && !pending">
+          <div class="phase-bar" v-if="currentPhase && (isRunning || isAwaitingInput)">
             <div class="phase-icon">{{ phaseIcon }}</div>
             <span class="phase-text">{{ currentPhase }}</span>
             <div class="phase-progress-track">
@@ -304,7 +331,7 @@
             </details>
           </div>
           <div v-else-if="runActionError" class="rb-error" role="alert">{{ runActionError }}</div>
-          <div v-if="!pending" class="run-message-region">
+          <div v-if="!pending && (events.length || !(completed || failed))" class="run-message-region">
             <MessageStream
               :key="runId || 'diagnosis-run'"
               :events="events"
@@ -322,7 +349,7 @@
                 <div class="rb-title">{{ resultBannerTitle }}</div>
                 <div class="rb-meta">
                   <span v-if="score != null" class="rb-score">{{ $t('diagnosis.score') }}: {{ score }}/100</span>
-                  <span v-if="verdict" class="rb-verdict">{{ verdict }}</span>
+                  <span v-if="verdict" class="rb-verdict" :title="verdict">{{ getVerdictLabel(verdict) }}</span>
                   <span v-if="errorMsg" class="rb-error">{{ errorMsg }}</span>
                 </div>
                 <div class="rb-actions">
@@ -342,30 +369,35 @@
                 <span>{{ $t('diagnosis.chartTitle') }}</span>
                 <div style="display:flex;gap:6px;">
                   <button v-if="chartData === null" class="btn btn-sm" @click="loadCharts" :disabled="chartLoading">{{ $t('diagnosis.loadCharts') }}</button>
-                  <button v-if="chartData" class="btn btn-sm" @click="toggleCharts">
+                  <button v-if="hasCharts" class="btn btn-sm" :aria-expanded="showCharts" @click="toggleCharts">
                     {{ showCharts ? $t('common.collapse') : $t('common.expand') }}
                   </button>
                 </div>
               </div>
               <div v-if="chartLoading" style="padding:12px;text-align:center;color:var(--text2)">{{ $t('diagnosis.loadingCharts') }}</div>
-              <div v-if="chartData && !chartData.heatmap && !chartData.confidence && !chartData.runSummary" style="padding:12px;text-align:center;color:var(--text2)">
+              <div v-else-if="chartFailed" role="alert" class="rb-error">{{ $t('diagnosis.chartLoadError') }}</div>
+              <div v-else-if="chartData && !hasCharts" style="padding:12px;text-align:center;color:var(--text2)">
                 {{ $t('diagnosis.noChartData') }}
               </div>
-              <div v-if="showCharts && chartData" class="chart-grid">
-                <div v-if="chartData.heatmap" class="chart-cell chart-cell-full">
-                  <div class="card-title" style="font-size:13px">{{ $t('diagnosis.correlationMatrix') }}</div>
+              <div v-if="showCharts && hasCharts" class="chart-grid">
+                <div v-if="chartData.heatmap?.data?.length" class="chart-cell chart-cell-full">
+                  <div class="card-title">{{ $t('diagnosis.correlationMatrix') }}
+                    <span v-if="heatmapScope"> · {{ heatmapScope }}</span>
+                  </div>
                   <HeatmapChart
+                    :title="$t('diagnosis.correlationMatrix')"
                     :data="chartData.heatmap.data"
                     :x-labels="chartData.heatmap.xLabels"
                     :y-labels="chartData.heatmap.yLabels"
-                    :title="$t('charts.correlationMatrix')"
+                    :min="-1"
+                    :max="1"
                   />
                 </div>
-                <div v-if="chartData.confidence" class="chart-cell chart-cell-half">
+                <div v-if="Number.isFinite(chartData.confidence?.overall)" class="chart-cell chart-cell-full">
                   <GaugeChart
                     :value="chartData.confidence.overall"
                     :title="$t('diagnosis.diagnosisConfidence')"
-                    unit="%"
+                    unit="/100"
                   />
                 </div>
               </div>
@@ -401,7 +433,7 @@
             :terminalStatus="completed ? 'completed' : (failed ? liveStatus : '')"
             :runId="runId"
             @send-message="onSendMessage"
-            @resume-with-message="onResumeWithMessage"
+            @resume-with-message="onSendMessage($event, true)"
           />
         </div>
       </div>
@@ -431,10 +463,12 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { parseTimestamp } from '../../utils/time.js';
+import { onlineTimeRange, reportDirectoryName } from '../../utils/diagnosisInput.js';
 import WatchOverviewStrip from '../watch/WatchOverviewStrip.vue';
 import { api } from '../../api/index.js';
 import { useDiagnosisRealtimeStore } from '../../stores/diagnosisRealtimeStore.js';
-import { getEffectiveRunStatus, getRunStatusLabel } from '../../utils/diagnosisRun.js';
+import { getEffectiveRunStatus, getRunStatusLabel, getVerdictLabel, getVerdictTone } from '../../utils/diagnosisRun.js';
 import TaskList from './TaskList.vue';
 import MessageStream from './MessageStream.vue';
 import AnswerBar from './AnswerBar.vue';
@@ -444,7 +478,13 @@ import KnowledgeReferencePicker from '../lines/KnowledgeReferencePicker.vue';
 import RunKnowledgePanel from '../lines/RunKnowledgePanel.vue';
 import { HeatmapChart, GaugeChart } from '../charts/index.js';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+
+function optionLabel(option) {
+  const label = option.label || option.id;
+  // Some engine catalogs append localized annotations to the model/CLI id.
+  return locale.value === 'en' ? label.replace(/（[^）]*）$/, '') : label;
+}
 
 const props = defineProps({
   analysisTarget: { type: Object, default: null },
@@ -455,6 +495,7 @@ const props = defineProps({
   // Handed over by the API-tool test bench: pre-select this online tool (and
   // switch online data on) once the sources are loaded. Applied once.
   initialSourceId: { type: String, default: '' },
+  initialSourceRange: { type: Object, default: null },
 });
 
 // The run started from this view runs on the harness selected in the sidebar;
@@ -470,16 +511,17 @@ const modelSel = ref('');
 const permSel = ref('');
 
 async function loadEngineOptions() {
+  const harness = props.harness || 'claude';
   modelSel.value = '';
   permSel.value = '';
+  engineOptions.value = { models: [], permissionModes: [] };
   try {
     const list = await api.listHarnesses();
-    const h = (list || []).find(x => x.id === (props.harness || 'claude'));
+    if (harness !== (props.harness || 'claude')) return;
+    const h = (list || []).find(x => x.id === harness);
     memoryHarnesses.value = new Set((list || []).filter((engine) => engine.memory_tools).map((engine) => engine.id));
     engineOptions.value = h?.options || { models: [], permissionModes: [] };
-  } catch {
-    engineOptions.value = { models: [], permissionModes: [] };
-  }
+  } catch { /* Leave optional settings at the engine defaults. */ }
 }
 
 watch(() => props.harness, loadEngineOptions, { immediate: true });
@@ -512,6 +554,7 @@ const {
 } = useDiagnosisRealtimeStore();
 
 const viewingRun = ref(false);
+const workbench = ref(null);
 const sceneName = ref('');
 const userQuestion = ref('');
 const maxTurns = ref(0);
@@ -536,9 +579,13 @@ const runActionError = ref('');
 const selectedLine = computed(() => productionLines.value.find((line) => line.line_id === lineId.value));
 // Online data: enabled line-bound API tools are the default input for a line;
 // the user can toggle the whole switch or individual tools for a single task.
-const useOnlineSource = ref(false);
+const pendingSourceId = ref(props.initialSourceId);
+const useOnlineSource = ref(Boolean(pendingSourceId.value));
 const onlineSourceIds = ref([]);
 const onlineHours = ref('');
+const rangeMode = ref('hours');
+const windowStart = ref('');
+const windowEnd = ref('');
 const dataSources = ref([]);
 const loadingSources = ref(false);
 const sourcesLoadError = ref(false);
@@ -558,8 +605,23 @@ const selectedOnlineSources = computed(() => onlineSourceIds.value
   .map((id) => onlineSources.value.find((source) => source.source_id === id))
   .filter(Boolean));
 const selectedOnlineSource = computed(() => selectedOnlineSources.value[0] || null);
+const onlineWindow = computed(() => selectedOnlineSources.value.find((source) => source.time_range)?.time_range);
+const onlineRange = computed(() => useOnlineSource.value && onlineWindow.value ? onlineTimeRange({
+  mode: rangeMode.value, hours: onlineHours.value, start: windowStart.value, end: windowEnd.value,
+}) : {});
+const rangeError = computed(() => onlineRange.value.error);
+
+function resetOnlineRange() {
+  rangeMode.value = 'hours';
+  onlineHours.value = '';
+  windowStart.value = '';
+  windowEnd.value = '';
+}
+
 const hasInput = computed(() => Boolean(props.analysisTarget) || (useOnlineSource.value && selectedOnlineSources.value.length > 0));
-const canCreate = computed(() => hasInput.value && !creatingRun.value
+const canCreate = computed(() => hasInput.value && !creatingRun.value && !pendingSourceId.value
+  && (!useOnlineSource.value || (!loadingSources.value && !sourcesLoadError.value
+    && selectedOnlineSources.value.length > 0 && !rangeError.value))
   && (!lineId.value || (!loadingLines.value && !lineLoadError.value && !!selectedLine.value && selectedLine.value.member_role !== 'read')));
 const effectiveReferences = computed(() => knowledgeMode.value === 'on_demand' ? references.value : []);
 const formShared = computed(() => effectiveReferences.value.length > 0 || datasets.value.length > 0);
@@ -588,37 +650,52 @@ function onOnlineToggle() {
 }
 
 function onOnlineToolChange() {
+  pendingSourceId.value = '';
   onlineSelectionTouched.value = true;
 }
 
 function restoreLineDefaults() {
+  pendingSourceId.value = '';
   onlineSelectionTouched.value = false;
-  onlineHours.value = '';
+  resetOnlineRange();
   applyDefaultOnlineSelection({ forceOn: lineDefaultSources.value.length > 0 ? true : null });
 }
 
 watch(lineId, () => {
+  pendingSourceId.value = '';
   knowledgeMode.value = 'disabled';
   ownLine.value = true;
   references.value = [];
   datasets.value = [];
   createError.value = '';
   onlineSelectionTouched.value = false;
-  onlineHours.value = '';
+  resetOnlineRange();
   // Re-apply the newly selected line's bound default API tools.
   applyDefaultOnlineSelection();
 });
 
-let initialSourceApplied = false;
-/** Once: select the handed-over tool and switch online data on (a no-op for an unknown or foreign-line id). */
+/** Keep an unresolved hand-off blocked until refresh succeeds or the operator
+ * explicitly chooses a replacement. Never substitute a line default. */
 function applyInitialSource() {
-  if (initialSourceApplied || !props.initialSourceId) return;
-  const source = onlineSources.value.find((entry) => entry.source_id === props.initialSourceId);
-  if (!source) return;
-  initialSourceApplied = true;
+  const source = onlineSources.value.find((entry) => entry.source_id === pendingSourceId.value);
   onlineSelectionTouched.value = true;
-  if (!onlineSourceIds.value.includes(source.source_id)) onlineSourceIds.value = [...onlineSourceIds.value, source.source_id];
+  onlineSourceIds.value = [];
   useOnlineSource.value = true;
+  if (!source) return;
+  pendingSourceId.value = '';
+  // Prefill the tested tool alone. Other line defaults may require different
+  // windows. The operator can add them before explicitly creating the run.
+  onlineSourceIds.value = [source.source_id];
+  const range = props.initialSourceRange;
+  if (!source.time_range || !range) return;
+  if (range.start != null || range.end != null) {
+    rangeMode.value = 'custom';
+    windowStart.value = String(range.start || '').replace(' ', 'T');
+    windowEnd.value = String(range.end || '').replace(' ', 'T');
+  } else if (range.hours != null) {
+    rangeMode.value = 'hours';
+    onlineHours.value = range.hours;
+  }
 }
 
 async function loadDataSources() {
@@ -627,15 +704,23 @@ async function loadDataSources() {
   sourcesLoadError.value = false;
   try {
     const result = await api.listDataSources();
-    dataSources.value = result?.sources ?? [];
-    if (onlineSelectionTouched.value) {
+    if (!Array.isArray(result?.sources)) throw new Error('Invalid source catalog');
+    dataSources.value = result.sources;
+    if (pendingSourceId.value) {
+      applyInitialSource();
+    } else if (onlineSelectionTouched.value) {
       const validIds = new Set(onlineSources.value.map((source) => source.source_id));
-      onlineSourceIds.value = onlineSourceIds.value.filter((id) => validIds.has(id));
+      if (onlineSourceIds.value.some(id => !validIds.has(id))) {
+        onlineSourceIds.value = [];
+        resetOnlineRange();
+      }
     } else {
       applyDefaultOnlineSelection();
     }
-    applyInitialSource();
   } catch {
+    dataSources.value = [];
+    onlineSourceIds.value = [];
+    resetOnlineRange();
     sourcesLoadError.value = true;
   } finally {
     loadingSources.value = false;
@@ -675,11 +760,29 @@ const INTENTS = [
 const ONTOLOGY_INTENTS = ['deep-diagnosis', 'doe-analysis', 'stability-report', 'quick-screen',
   'improvement-advisory'];
 const analysisIntent = ref('auto');
+function onIntentKey(event) {
+  const offset = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+  if (!offset && !['Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const i = INTENTS.findIndex(intent => intent.id === analysisIntent.value);
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? INTENTS.length - 1
+    : (i + offset + INTENTS.length) % INTENTS.length;
+  analysisIntent.value = INTENTS[next].id;
+  event.currentTarget.querySelectorAll('[role="radio"]')[next]?.focus();
+}
 const elapsed = ref('0:00');
 const currentPhase = ref('');
 const progressPct = ref(0);
 const chartData = ref(null);
 const chartLoading = ref(false);
+const chartFailed = ref(false);
+const hasCharts = computed(() => Boolean(chartData.value?.heatmap?.data?.length ||
+  Number.isFinite(chartData.value?.confidence?.overall)));
+const heatmapScope = computed(() => {
+  const { method, population, sampleSize } = chartData.value?.heatmap || {};
+  const scope = population === 'steady' ? t('report.steady') : population === 'all' ? t('report.allSamples') : '';
+  return [method, scope, Number.isFinite(sampleSize) ? 'n=' + sampleSize : ''].filter(Boolean).join(' · ');
+});
 const showCharts = ref(true);
 const chatInputRef = ref(null);
 const dismissedQuestionId = ref(null);
@@ -689,7 +792,7 @@ let elapsedTimer = null;
 const snapshot = computed(() => activeSnapshot.value);
 const run = computed(() => snapshot.value?.run || null);
 const runId = computed(() => run.value?.run_id || props.autoRunId || null);
-const runName = computed(() => run.value?.name || '');
+const runName = computed(() => run.value?.name || run.value?.scene_name || '');
 const liveStatus = computed(() => getEffectiveRunStatus({
   ...run.value,
   engineStatus: snapshot.value?.liveStatus || run.value?.engineStatus || run.value?.status || 'pending',
@@ -770,7 +873,7 @@ const statusDotClass = computed(() => {
 });
 
 const statusLabel = computed(() => {
-  if (isHydrating.value) return t('diagnosis.syncing');
+  if (isHydrating.value && !completed.value && !failed.value) return t('diagnosis.syncing');
   if (isRunning.value) return connected.value ? t('diagnosis.diagnosing') : t('diagnosis.reconnecting');
   if (isAwaitingInput.value) return t('diagnosis.waitingAnswer');
   if (liveStatus.value === 'pending') return t('diagnosis.pending');
@@ -793,9 +896,8 @@ const phaseIcon = computed(() => {
 
 const verdictClass = computed(() => {
   if (failed.value) return 'banner-fail';
-  if (verdict.value === 'PASS' || verdict.value === 'ENDORSED') return 'banner-pass';
-  if (verdict.value === 'CONDITIONAL' || verdict.value === 'NEEDS_REPAIR') return 'banner-warn';
-  return 'banner-pass';
+  const tone = getVerdictTone(verdict.value);
+  return { green: 'banner-pass', yellow: 'banner-warn', red: 'banner-fail' }[tone] || '';
 });
 
 const resultBannerTitle = computed(() => {
@@ -830,7 +932,7 @@ function detectPhase(toolName) {
 function startElapsed() {
   stopElapsed();
   elapsedTimer = setInterval(() => {
-    const start = run.value?.created_at ? new Date(run.value.created_at).getTime() : Date.now();
+    const start = run.value?.created_at ? parseTimestamp(run.value.created_at).getTime() : Date.now();
     const diff = Math.max(0, Math.floor((Date.now() - start) / 1000));
     elapsed.value = formatDuration(diff);
   }, 1000);
@@ -842,6 +944,7 @@ function stopElapsed() {
 }
 
 function formatDuration(totalSeconds) {
+  if (!Number.isFinite(totalSeconds)) return '—';
   const diff = Math.max(0, Math.floor(totalSeconds));
   return `${Math.floor(diff / 60)}:${String(diff % 60).padStart(2, '0')}`;
 }
@@ -851,9 +954,9 @@ function formatDuration(totalSeconds) {
 function setElapsedFromRun() {
   const r = run.value;
   if (!r?.created_at) { elapsed.value = '0:00'; return; }
-  const start = new Date(r.created_at).getTime();
-  const end = r.completed_at ? new Date(r.completed_at).getTime()
-    : (r.updated_at ? new Date(r.updated_at).getTime() : Date.now());
+  const start = parseTimestamp(r.created_at).getTime();
+  const end = r.completed_at ? parseTimestamp(r.completed_at).getTime()
+    : (r.updated_at ? parseTimestamp(r.updated_at).getTime() : Date.now());
   elapsed.value = formatDuration((end - start) / 1000);
 }
 
@@ -868,36 +971,39 @@ function toggleCharts() {
   showCharts.value = !showCharts.value;
 }
 
-async function fetchChartData(runDir) {
-  // runDir may be a bare directory name or any path ending with it.
-  const parts = String(runDir || '').split(/[/\\]/);
-  const dirName = parts.lastIndexOf('diagnostic-runs') >= 0
-    ? parts[parts.lastIndexOf('diagnostic-runs') + 1]
-    : parts.filter(Boolean).pop() || '';
-  if (!dirName) return;
+// Normalize once for both chart requests and Markdown downloads. The API takes
+// the run directory name, never the host's full path.
+const reportDirectory = computed(() => reportDirectoryName(
+  reportPath.value, run.value?.workspace_path || run.value?.run_dir,
+));
+let chartRequest = 0;
+async function loadCharts() {
+  const dirName = reportDirectory.value;
+  if (!dirName) { chartData.value = {}; return; }
+  const request = ++chartRequest;
+  chartFailed.value = false;
   chartLoading.value = true;
   try {
-    const json = await api.getChartData(dirName);
-    chartData.value = json?.success && json?.data ? json.data : {};
-  } catch (err) {
-    console.error('Failed to fetch chart data:', err);
-    chartData.value = {};
+    const data = await api.getChartData(dirName);
+    if (request === chartRequest) chartData.value = data || {};
+  } catch {
+    if (request === chartRequest) chartFailed.value = true;
   } finally {
-    chartLoading.value = false;
+    if (request === chartRequest) chartLoading.value = false;
   }
 }
 
-function loadCharts() {
-  if (chartLoading.value) return;
-  // Prefer the report path; fall back to the run's own directory record.
-  // With neither, show the empty state instead of doing nothing silently.
-  const source = reportPath.value || run.value?.run_dir || run.value?.data_dir || '';
-  const parts = String(source).split(/[/\\]/);
-  const idx = parts.lastIndexOf('diagnostic-runs');
-  const dirName = idx >= 0 ? parts[idx + 1] : (reportPath.value ? parts[parts.length - 2] : '');
-  if (!dirName) { chartData.value = {}; return; }
-  fetchChartData(dirName);
-}
+// Completed snapshots may arrive without an event history. Fetch once per
+// completed run, ignore any late responses from a previous selection.
+watch([viewingRun, runId, completed, reportDirectory], () => {
+  chartRequest++;
+  chartData.value = null;
+  chartFailed.value = chartLoading.value = false;
+  showCharts.value = true;
+  if (viewingRun.value && completed.value && reportDirectory.value) loadCharts();
+});
+
+watch(viewingRun, () => workbench.value?.closest('main')?.scrollTo(0, 0), { flush: 'post' });
 
 async function start() {
   if (!canCreate.value) return;
@@ -925,16 +1031,23 @@ async function start() {
   if (permSel.value) payload.permissionMode = permSel.value;
   if (useOnlineSource.value && selectedOnlineSources.value.length > 0) {
     // The backend pulls the named source(s) first; no data path is sent.
+    const { range } = onlineRange.value;
     if (selectedOnlineSources.value.length > 1) {
-      payload.sourceIds = selectedOnlineSources.value.map((source) => source.source_id);
+      if (range && selectedOnlineSources.value.some((source) => !source.time_range)) {
+        // Table tools reject a time range. Only send it to windowed sources.
+        payload.sources = selectedOnlineSources.value.map((source) => ({
+          sourceId: source.source_id, range: source.time_range ? range : undefined,
+        }));
+      } else {
+        payload.sourceIds = selectedOnlineSources.value.map((source) => source.source_id);
+      }
       // Multiple sources on a stability report must be time-axis merged, not
       // silently reduced to one primary table.
       if (analysisIntent.value === 'stability-report') payload.preprocessingMode = 'integrate_merge';
     } else {
       payload.sourceId = selectedOnlineSources.value[0].source_id;
     }
-    const hours = Number(onlineHours.value);
-    if (onlineHours.value !== '' && Number.isFinite(hours) && hours > 0) payload.sourceRange = { hours };
+    if (range && !payload.sources) payload.sourceRange = range;
   } else if (target?.mode === 'multi') {
     payload.dataPaths = target.files.map(f => (typeof f === 'string' ? f : f.path));
   } else if (target?.mode === 'folder') {
@@ -958,11 +1071,8 @@ async function start() {
 
   try {
     const data = await api.startDiagnosis(payload);
-    window.scrollTo({ top: 0, behavior: 'auto' });
     viewingRun.value = true;
     started.value = true;
-    chartData.value = null;
-    showCharts.value = true;
     currentPhase.value = '';
     progressPct.value = 0;
     setRunStatusLocally(data.runId, {
@@ -1025,19 +1135,26 @@ async function executePending() {
 }
 
 async function stop() {
-  if (!runId.value) return;
-  await api.stopDiagnosis(runId.value);
-  setRunStatusLocally(runId.value, { status: 'stopped', engineStatus: 'stopped' });
+  const id = runId.value;
+  if (!id) return;
+  runActionError.value = '';
+  try {
+    await api.stopDiagnosis(id);
+    setRunStatusLocally(id, { status: 'stopped', engineStatus: 'stopped' });
+  } catch (err) {
+    if (runId.value === id) runActionError.value = runErrorText(err);
+  }
 }
 
 async function retryDiagnosis() {
-  if (!runId.value || sharedRun.value) return;
+  const id = runId.value;
+  if (!id || sharedRun.value) return;
   runActionError.value = '';
   try {
-    await api.continueDiagnosis(runId.value);
-    markRunContinuing();
+    await api.continueDiagnosis(id);
+    if (runId.value === id) markRunContinuing();
   } catch (err) {
-    runActionError.value = runErrorText(err);
+    if (runId.value === id) runActionError.value = runErrorText(err);
   }
 }
 
@@ -1051,12 +1168,12 @@ function openReport() {
 
 async function downloadReportMD() {
   if (!reportPath.value) return;
-  const parts = reportPath.value.split('/');
-  const currentRunName = parts[parts.length - 2] || '';
+  const currentRunName = reportDirectory.value;
   if (!currentRunName) return;
+  runActionError.value = '';
   try {
-    const data = await api.getReport(currentRunName);
-    if (!data?.content) return;
+    const data = await api.getReport(encodeURIComponent(currentRunName));
+    if (!data?.content) throw new Error('Missing report');
     const blob = new Blob([data.content], { type: 'text/markdown' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1064,15 +1181,23 @@ async function downloadReportMD() {
     a.download = `diagnostic-report-${currentRunName}.md`;
     a.click();
     URL.revokeObjectURL(url);
-  } catch (err) {
-    console.error('Failed to download report:', err);
+  } catch {
+    if (reportDirectory.value === currentRunName) runActionError.value = t('diagnosis.reportDownloadError');
   }
 }
 
 async function onAnswer({ questionId, toolUseId, answers }) {
-  if (!runId.value) return;
+  const id = runId.value;
+  if (!id) return;
   dismissedQuestionId.value = questionId || currentQuestion.value?.questionId || null;
-  await api.submitAnswer(runId.value, questionId, toolUseId, answers);
+  runActionError.value = '';
+  try {
+    await api.submitAnswer(id, questionId, toolUseId, answers);
+  } catch (err) {
+    if (runId.value !== id) return;
+    dismissedQuestionId.value = null;
+    runActionError.value = runErrorText(err);
+  }
 }
 
 function onSkipQuestion() {
@@ -1081,13 +1206,15 @@ function onSkipQuestion() {
 
 async function submitHilResponse(response) {
   const hil = pendingHil.value;
-  if (!runId.value || !hil) return;
+  const id = runId.value;
+  if (!id || !hil) return;
   hilSubmitting.value = true;
   runActionError.value = '';
   try {
-    await api.submitRunHil(runId.value, hil.hilId, response);
+    await api.submitRunHil(id, hil.hilId, response);
   } catch (err) {
-    if (err?.status === 404 || err?.code === 'HIL_NOT_FOUND') clearPendingHil(runId.value);
+    if (runId.value !== id || pendingHil.value?.hilId !== hil.hilId) return;
+    if (err?.status === 404 || err?.code === 'HIL_NOT_FOUND') clearPendingHil(id);
     runActionError.value = t('hil.submitFailed', { error: err?.message || String(err) });
   } finally {
     hilSubmitting.value = false;
@@ -1102,15 +1229,16 @@ function onHilCancel() {
   return submitHilResponse({ cancelled: true });
 }
 
-async function onSendMessage(message) {
-  if (!runId.value) return;
-  await api.sendChat(runId.value, message);
-}
-
-async function onResumeWithMessage(message) {
-  if (!runId.value) return;
-  await api.sendChat(runId.value, message);
-  subscribeRun(runId.value);
+async function onSendMessage(message, resume = false) {
+  const id = runId.value;
+  if (!id) return;
+  runActionError.value = '';
+  try {
+    await api.sendChat(id, message);
+    if (resume && runId.value === id) subscribeRun(id);
+  } catch (err) {
+    if (runId.value === id) runActionError.value = runErrorText(err);
+  }
 }
 
 function markRunContinuing() {
@@ -1126,16 +1254,16 @@ function markRunContinuing() {
   subscribeRun(runId.value);
 }
 
+let runRequest = 0;
 async function openRun(rid) {
+  const request = ++runRequest;
   runActionError.value = '';
-  window.scrollTo({ top: 0, behavior: 'auto' });
   viewingRun.value = true;
   started.value = true;
-  chartData.value = null;
-  showCharts.value = true;
   try {
     await hydrateRun(rid);
   } catch (err) {
+    if (request !== runRequest) return;
     // The run was deleted (or never existed) — go back to the task list
     // instead of leaving a zombie "Pending" detail page open.
     console.warn('Run not hydratable, returning to task list:', rid, err?.message || err);
@@ -1143,11 +1271,13 @@ async function openRun(rid) {
     goBack();
     return;
   }
+  if (request !== runRequest) return;
   missingRunId.value = null;
   subscribeRun(rid);
 }
 
 function goBack() {
+  runRequest++;
   emit('close-run');
   clearActiveRun();
   runActionError.value = '';
@@ -1155,7 +1285,6 @@ function goBack() {
   started.value = false;
   currentPhase.value = '';
   progressPct.value = 0;
-  chartData.value = null;
   stopElapsed();
 }
 
@@ -1168,9 +1297,9 @@ function goToData() {
 }
 
 watch(() => props.analysisTarget, (target) => {
+  runRequest++;
   viewingRun.value = false;
   started.value = false;
-  chartData.value = null;
   currentPhase.value = '';
   progressPct.value = 0;
   createError.value = '';
@@ -1206,10 +1335,6 @@ watch(events, (nextEvents) => {
   if (latestComplete || latestError) {
     currentPhase.value = '';
     progressPct.value = 100;
-    if (reportPath.value && chartData.value === null) {
-      const runDir = reportPath.value.split('/').slice(0, -1).join('/');
-      fetchChartData(runDir);
-    }
   } else if (phaseFromStep) {
     currentPhase.value = phaseFromStep;
     progressPct.value = Math.min(92, Math.max(progressPct.value, 65));
@@ -1267,6 +1392,8 @@ async function refreshOntologyScenes() {
 }
 
 onUnmounted(() => {
+  runRequest++;
+  chartRequest++;
   stopElapsed();
 });
 </script>
@@ -1281,8 +1408,16 @@ onUnmounted(() => {
 .scope-field select { width: 100%; min-width: 0; }
 .scope-check { display: flex; align-items: center; gap: .4rem; font-size: .85rem; }
 .online-source-list { display: grid; gap: .3rem; padding: .45rem .55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface2); }
+.line-scope, .scope-field, .online-source-list { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.online-window {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
+  align-items: end; gap: 10px;
+}
+.online-window input { min-width: 0; color-scheme: dark; }
+.scope-check input { flex: none; }
 .online-source-item { cursor: pointer; flex-wrap: wrap; align-items: center; }
-.online-source-bound { font-size: .68rem; padding: .05rem .35rem; border-radius: 999px; border: 1px solid var(--accent); color: var(--accent); white-space: nowrap; }
+.online-source-item > span:first-of-type { flex: 1 1 140px; min-width: 0; }
+.online-source-bound { font-size: .72rem; padding: .05rem .35rem; border-radius: var(--radius-xs); border: 1px solid var(--accent); color: var(--accent); }
 .line-scope .hint.warn { color: var(--accent); }
 .line-scope .scope-warning { color: var(--accent); }
 .run-knowledge-region { flex-shrink: 0; min-height: 0; max-height: 48%; overflow: auto; }
@@ -1335,12 +1470,15 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   gap: 8px;
-  overflow: hidden;
+  /* A completed run can include the stream, report actions and multiple
+     charts. Let them scroll together while the live controls stay in view. */
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .run-message-region {
   flex: 1;
-  min-height: 0;
+  min-height: 200px;
   display: flex;
   overflow: hidden;
 }
@@ -1362,6 +1500,8 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 8px;
   flex-shrink: 0;
+  max-height: 45%;
+  overflow-y: auto;
   padding-bottom: 12px;
 }
 
@@ -1375,7 +1515,8 @@ onUnmounted(() => {
   display: flex; align-items: center; gap: 12px;
   margin-bottom: 2px;
 }
-.dv-nav-title { font-size: 14px; font-weight: 600; color: var(--text); }
+.dv-nav button { flex: none; }
+.dv-nav-title { font-size: 14px; font-weight: 600; color: var(--text); min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .dv-nav-id { font-size: 11px; color: var(--text2); font-family: monospace; background: var(--surface2); padding: 2px 8px; border-radius: 4px; }
 
 /* ========== Data Source ========== */
@@ -1385,6 +1526,7 @@ onUnmounted(() => {
   box-shadow: var(--shadow-sm);
 }
 .ds-card-header { display: flex; align-items: center; gap: 12px; }
+.ds-info { min-width: 0; overflow-wrap: anywhere; }
 .ds-icon { font-size: 22px; }
 .ds-title { font-size: 14px; font-weight: 600; }
 .ds-sub { font-size: 12px; color: var(--text2); margin-top: 2px; font-family: monospace; }
@@ -1392,6 +1534,7 @@ onUnmounted(() => {
 /* ========== Control Bar ========== */
 .ctrl-bar { margin-bottom: 2px; }
 .ctrl-form {
+  container-type: inline-size;
   display: flex; flex-direction: column; gap: 10px;
   background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius); padding: 18px;
@@ -1402,13 +1545,14 @@ onUnmounted(() => {
 .wb-block { display: flex; flex-direction: column; gap: 8px; }
 .wb-label { font-size: 12px; font-weight: 600; color: var(--text2); letter-spacing: .3px; }
 .wb-intent-grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
 }
 .wb-intent-card {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  display: grid; grid-template-columns: 18px minmax(0, 1fr); align-items: center; align-content: start; gap: 5px;
+  min-width: 0; overflow-wrap: anywhere;
   text-align: left; cursor: pointer;
   background: var(--surface-soft); border: 1px solid var(--border);
-  border-radius: 12px; padding: 12px 14px;
+  border-radius: var(--radius); padding: 12px 14px;
   transition: border-color .15s, background .15s, transform .15s;
   font-family: inherit; color: var(--text);
 }
@@ -1416,33 +1560,47 @@ onUnmounted(() => {
 .wb-intent-card.active {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
-  box-shadow: 0 0 0 1px var(--accent) inset;
+  box-shadow: inset 3px 0 0 var(--accent);
 }
-.wb-intent-icon { font-size: 16px; color: var(--accent); }
+.wb-intent-icon { font-size: 16px; color: var(--accent); line-height: 1; text-align: center; }
 .wb-intent-name { font-size: 13px; font-weight: 600; }
 .wb-intent-card.active .wb-intent-name { color: var(--accent); }
-.wb-intent-desc { font-size: 11px; line-height: 1.5; color: var(--text2); }
-.wb-note { margin: 0; font-size: 11px; line-height: 1.6; color: var(--text2); }
-.wb-advanced { border: 1px dashed var(--border); border-radius: 10px; padding: 0; }
+.wb-intent-desc { grid-column: 1 / -1; font-size: 12px; line-height: 1.5; color: var(--text2); }
+.wb-note { margin: 0; font-size: 12px; line-height: 1.6; color: var(--text2); }
+.wb-selection { display: none; color: var(--text); }
+@container (max-width: 810px) {
+  .wb-intent-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 500px) {
+  .wb-intent-grid { gap: 6px; }
+  .wb-intent-card { min-height: 46px; align-content: center; padding: 8px; }
+  .wb-intent-desc { display: none; }
+  .wb-selection { display: block; }
+  .ctrl-btn-go { width: 100%; justify-content: center; }
+}
+.wb-advanced { border: 1px dashed var(--border); border-radius: var(--radius); padding: 0; }
 .wb-advanced summary {
   cursor: pointer; padding: 8px 12px; font-size: 12px; color: var(--text2);
   user-select: none; list-style-position: inside;
 }
 .wb-advanced summary:hover { color: var(--text); }
 .wb-advanced[open] summary { border-bottom: 1px dashed var(--border); }
-.wb-advanced-row { padding: 10px 12px; flex-wrap: wrap; }
+.ctrl-row.wb-advanced-row {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+  padding: 10px 12px;
+}
 .ctrl-input, .ctrl-textarea {
   background: var(--surface-soft); border: 1px solid var(--border);
-  border-radius: 14px; padding: 10px 13px; color: var(--text);
+  border-radius: var(--radius); padding: 10px 13px; color: var(--text);
   font-size: 13px; font-family: inherit; width: 100%;
 }
 .ctrl-input:focus, .ctrl-textarea:focus { outline: none; border-color: var(--accent); }
 .ctrl-textarea { resize: vertical; min-height: 60px; }
 .ctrl-row { display: flex; gap: 10px; align-items: flex-end; }
-.turns-control { display: flex; flex-direction: column; gap: 4px; }
+.turns-control { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .turns-label { font-size: 11px; color: var(--text2); text-transform: uppercase; letter-spacing: .5px; }
 .ctrl-select {
-  min-width: 130px; appearance: none;
+  min-width: 0; appearance: none; text-overflow: ellipsis;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%238b949e' viewBox='0 0 16 16'%3E%3Cpath d='M8 11L3 6h10z'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 10px center; padding-right: 28px;
 }
@@ -1451,7 +1609,7 @@ onUnmounted(() => {
   padding: 10px 20px; border: none; border-radius: var(--radius);
   font-size: 14px; font-weight: 600; cursor: pointer; transition: all .15s;
 }
-.ctrl-btn-go { background: linear-gradient(135deg, var(--accent2), var(--accent)); color: #fff; }
+.ctrl-btn-go { background: var(--accent); color: var(--bg); }
 .ctrl-btn-go:hover { opacity: .9; transform: translateY(-1px); }
 .ctrl-btn-go:disabled { opacity: .4; cursor: not-allowed; transform: none; }
 
@@ -1471,7 +1629,7 @@ onUnmounted(() => {
 .status-dot.dot-gray { background: var(--text2); }
 .status-label { font-size: 14px; font-weight: 600; }
 .status-run-id { font-size: 11px; color: var(--text2); font-family: monospace; background: var(--surface2); padding: 2px 8px; border-radius: 4px; }
-.status-metrics { display: flex; gap: 16px; flex: 1; justify-content: center; }
+.status-metrics { display: flex; flex-wrap: wrap; gap: 4px 16px; flex: 1; justify-content: center; }
 .smetric { display: flex; align-items: center; gap: 4px; }
 .sm-val { font-weight: 600; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text); }
 .sm-lbl { font-size: 10px; color: var(--text2); text-transform: uppercase; }
@@ -1494,7 +1652,7 @@ onUnmounted(() => {
   box-shadow: var(--shadow-sm);
 }
 .phase-icon { font-size: 16px; }
-.phase-text { font-size: 12px; color: var(--text2); white-space: nowrap; }
+.phase-text { font-size: 12px; color: var(--text2); overflow-wrap: anywhere; }
 .phase-progress-track {
   flex: 1; height: 3px; background: var(--surface2); border-radius: 2px; overflow: hidden;
 }
@@ -1518,6 +1676,7 @@ onUnmounted(() => {
 .banner-warn { background: color-mix(in srgb, var(--yellow) 8%, var(--surface)); border: 1px solid color-mix(in srgb, var(--yellow) 22%, var(--border)); }
 .banner-fail { background: color-mix(in srgb, var(--red) 8%, var(--surface)); border: 1px solid color-mix(in srgb, var(--red) 22%, var(--border)); }
 .rb-icon {
+  flex: none;
   width: 40px; height: 40px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
   font-size: 20px; font-weight: 700;
@@ -1526,17 +1685,18 @@ onUnmounted(() => {
 .banner-warn .rb-icon { background: color-mix(in srgb, var(--yellow) 16%, transparent); color: var(--yellow); }
 .banner-fail .rb-icon { background: color-mix(in srgb, var(--red) 16%, transparent); color: var(--red); }
 .rb-title { font-size: 16px; font-weight: 700; }
-.rb-meta { display: flex; gap: 16px; font-size: 13px; color: var(--text2); margin-top: 4px; }
+.rb-info, .rb-error { min-width: 0; overflow-wrap: anywhere; }
+.rb-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--text2); margin-top: 4px; }
 .rb-score { color: var(--green); font-weight: 600; }
 .rb-verdict { font-weight: 600; }
 .rb-error { color: var(--red); font-family: monospace; font-size: 12px; }
-.rb-actions { display: flex; gap: 8px; margin-top: 8px; }
+.rb-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .rb-btn {
   padding: 8px 20px; border-radius: 6px; font-size: 13px;
   font-weight: 600; cursor: pointer; border: none; transition: all .15s;
 }
-.rb-btn-primary { background: var(--accent2); color: #fff; }
-.rb-btn-primary:hover { background: var(--accent); }
+.rb-btn-primary { background: var(--accent); color: var(--bg); }
+.rb-btn-primary:hover { background: var(--accent-bright); }
 .rb-btn-md { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent); }
 .rb-btn-md:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .rb-btn-retry { background: color-mix(in srgb, var(--red) 10%, transparent); color: var(--red); border: 1px solid color-mix(in srgb, var(--red) 26%, transparent); }
@@ -1552,7 +1712,7 @@ onUnmounted(() => {
 .hitl-dialog {
   background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius); padding: 24px;
-  max-width: 560px; width: 90%; box-shadow: var(--shadow-lg);
+  max-width: 560px; width: 90%; max-height: 90dvh; overflow: auto; overflow-wrap: anywhere; box-shadow: var(--shadow-lg);
 }
 .hitl-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .hitl-icon { font-size: 28px; }
@@ -1569,24 +1729,25 @@ onUnmounted(() => {
   font-size: 12px; font-family: 'SF Mono', monospace; white-space: pre-wrap;
   word-break: break-all; margin-bottom: 20px; border: 1px solid color-mix(in srgb, var(--red) 24%, var(--border));
 }
-.hitl-actions { display: flex; gap: 12px; justify-content: flex-end; }
+.hitl-actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: flex-end; }
 .hitl-btn {
   padding: 10px 24px; border: none; border-radius: var(--radius);
   font-size: 14px; font-weight: 600; cursor: pointer; transition: all .15s;
 }
 .hitl-deny { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red); border: 1px solid color-mix(in srgb, var(--red) 50%, var(--border)); }
 .hitl-deny:hover { background: color-mix(in srgb, var(--red) 20%, transparent); }
-.hitl-approve { background: linear-gradient(135deg, var(--accent2), var(--accent)); color: #fff; }
+.hitl-approve { background: var(--accent); color: var(--bg); }
 .hitl-approve:hover { opacity: .9; transform: translateY(-1px); }
 
-.chart-dashboard { margin-top: 16px; }
+.chart-dashboard { margin: 0; }
+.chart-dashboard .card-title { flex-wrap: wrap; font-size: 12px; letter-spacing: .04em; color: var(--text2); }
 .chart-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
   margin-top: 12px;
 }
-.chart-cell { min-height: 300px; }
+.chart-cell { min-height: 300px; min-width: 0; }
 .chart-cell-full { grid-column: 1 / -1; }
 .chart-cell-half { grid-column: span 1; }
 
@@ -1602,18 +1763,14 @@ onUnmounted(() => {
 
   .status-metrics {
     order: 3;
-    width: 100%;
+    flex-basis: 100%;
     justify-content: flex-start;
     flex-wrap: wrap;
-    gap: 12px;
+    gap: 4px 12px;
   }
 
   .phase-bar {
     flex-wrap: wrap;
-  }
-
-  .phase-text {
-    white-space: normal;
   }
 
   .chart-grid {
@@ -1623,5 +1780,14 @@ onUnmounted(() => {
   .chart-cell-half {
     grid-column: 1 / -1;
   }
+}
+@media (max-width: 560px) {
+  .ctrl-form, .result-banner, .status-bar, .chart-dashboard { padding: 10px; }
+  .status-bar, .dv-nav, .run-layout, .diagnosis-view { gap: 8px; }
+  .dv-nav-id { display: none; }
+  .result-banner { align-items: flex-start; gap: 8px; }
+  .rb-icon { width: 24px; height: 24px; font-size: 15px; }
+  .rb-btn { padding: 9px 12px; }
+  .chart-grid { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

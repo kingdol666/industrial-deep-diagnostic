@@ -10,8 +10,8 @@
   color-scheme: dark;
 
   /* ── Typography ─────────────────────────────────────── */
-  --font-display: "Fraunces", "Iowan Old Style", "Apple Garamond", Georgia, serif;
-  --font-ui: "IBM Plex Sans", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Fraunces", "Iowan Old Style", "Apple Garamond", Georgia, "PingFang SC", "Microsoft YaHei", serif;
+  --font-ui: "IBM Plex Sans", "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", "SF Mono", "JetBrains Mono", "Fira Code", Consolas, monospace;
 
   /* ── Iron graphite palette (warm dark, not zinc) ──── */
@@ -181,7 +181,7 @@ a { color: inherit; }
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   height: 100vh;
-  min-height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: transparent;
 }
@@ -2022,75 +2022,81 @@ select {
   .app-sidebar-note { display: none; }
 }
 
-/* ── Narrow tablets / small laptops: the rail becomes a top band ──
-   Below 900px the rail costs more than it is worth horizontally. It reflows
-   to a band whose *nav* is a wrapping grid and whose bands are capped, so the
-   whole sidebar scrolls as one unit rather than clipping. */
-@media (max-width: 900px) {
-  .app-shell,
-  .app-shell.app-shell-collapsed { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+/* Keep the compact desktop rail usable. The menu may extend over the
+   workspace, but navigation has its own scroll container. */
+.app-userbox-logout svg { display: none; }
+.app-shell.app-shell-collapsed .app-sidebar {
+  overflow: visible;
+  z-index: 20;
+}
+.app-shell-collapsed .app-userbox {
+  grid-template-columns: 1fr;
+  padding: 0;
+}
+.app-shell-collapsed .app-userbox-info,
+.app-shell-collapsed .app-userbox-logout span,
+.app-shell-collapsed .app-engine-copy,
+.app-shell-collapsed .app-engine-state,
+.app-shell-collapsed .app-engine-caret,
+.app-shell-collapsed .app-footer-row .app-presence { display: none; }
+.app-shell-collapsed .app-userbox-logout,
+.app-shell-collapsed .app-engine-current {
+  display: grid;
+  grid-template-columns: 1fr;
+  place-items: center;
+  padding: 0;
+  min-height: 38px;
+  border: 0;
+}
+.app-shell-collapsed .app-userbox-logout svg { display: block; }
+.app-shell-collapsed .app-engine-icon { font-size: 18px; }
+.app-shell-collapsed .app-footer-row { grid-template-columns: 1fr; }
+.app-shell-collapsed .app-footer-row .app-lang-toggle { padding-inline: 0; }
+.app-shell-collapsed .app-engine-menu {
+  width: calc(var(--sidebar-width) - 24px);
+  bottom: 0;
+  left: calc(100% + 6px);
+}
+.app-nav-item { flex-shrink: 0; }
+.app-nav-item:focus-visible, .app-engine-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.app-nav-copy, .app-userbox-role { overflow-wrap: anywhere; }
+.app-nav-scrim { position: fixed; inset: 0; background: rgb(0 0 0 / .48); z-index: 30; }
 
-  .app-sidebar {
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-    max-height: 52vh;
-    overflow-y: auto;
-    padding: 12px 14px 10px;
-  }
-  .app-sidebar::after { display: none; }
-
-  .app-brand { margin-bottom: 12px; padding-bottom: 10px; }
-
-  /* In the band the nav no longer needs its own scroll host — the sidebar
-     scrolls, so the nav grows to its natural height and wraps into columns. */
-  .app-nav {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    flex: 0 0 auto;
-    overflow: visible;
-  }
-
-  .app-nav-item.active::before { display: none; }
-  .app-nav-item.active { border-left: 2px solid var(--accent); }
-
-  .app-sidebar-footer {
-    flex-direction: row;
-    flex-wrap: wrap;
-    margin-top: 10px;
-    padding-top: 10px;
-  }
-  .app-sidebar-footer > * { flex: 1 1 auto; min-width: 0; }
-  .app-sidebar-note { flex-basis: 100%; }
-  .app-engine { margin-bottom: 0; }
-  .app-presence { justify-content: center; }
+@media (max-width: 1200px) {
+  .app-topbar-copy { display: block; }
+  .app-topbar-kicker { display: none; }
 }
 
-/* ── Phones: the rail becomes a command bar, the nav becomes a drawer ──
-   A 7-item single-column nav in the band measured 506px on a 390×844 phone —
-   60% of the viewport consumed before any content appeared, which is why the
-   band was capped at 60vh in the first place. Capping it did not fix the
-   shape of the problem, only truncated it.
-
-   On a phone the rail now collapses to one 48px command bar (mark, title,
-   engine state) and the nav + footer live behind a toggle. The page gets the
-   full remaining viewport instead of competing with navigation for it. */
-@media (max-width: 700px) {
-  .app-sidebar {
-    max-height: none;
-    padding: 8px 12px;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
+/* Compact screens use one command bar. The drawer overlays the work area
+   rather than changing the height of a live chart or message stream. */
+@media (max-width: 900px), (max-height: 480px) {
+  .app-shell, .app-shell.app-shell-collapsed {
+    --command-bar-height: 56px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--command-bar-height) minmax(0, 1fr);
   }
-
+  .app-body { grid-row: 2; }
+  .app-sidebar {
+    min-width: 0;
+    padding: 0 12px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .app-sidebar::after { display: none; }
   .app-brand {
-    flex: 1 1 auto;
     grid-template-columns: 34px minmax(0, 1fr) auto;
     gap: 10px;
-    margin-bottom: 0;
-    padding-bottom: 0;
-    border-bottom: none;
+    margin: 0;
+    min-height: calc(var(--command-bar-height) - 1px);
+    padding: 0;
+    border: none;
+    background: var(--bg-sidebar);
+    position: sticky;
+    top: 0;
+    z-index: 1;
   }
   .app-brand-mark { width: 34px; height: 34px; font-size: 12px; }
   .app-brand-kicker,
@@ -2101,79 +2107,58 @@ select {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-
-  /* Swap the collapse control for the drawer toggle. */
-  .app-sidebar-toggle { display: none; }
-  .app-nav-toggle { display: grid; }
-
-  /* Nav and footer are the drawer: out of flow until the toggle opens them. */
-  .app-nav,
-  .app-sidebar-footer {
-    display: none;
-    flex-basis: 100%;
-  }
-
-  .app-shell.app-shell-nav-open .app-nav {
-    display: grid;
-    grid-template-columns: 1fr;
-    max-height: 52vh;
-    overflow-y: auto;
+  .app-sidebar-toggle, .app-nav, .app-sidebar-footer { display: none; }
+  .app-nav-toggle { display: grid; width: 40px; height: 40px; }
+  .app-shell-nav-open .app-sidebar {
+    position: fixed;
+    inset: 0 auto auto 0;
+    width: min(100%, 540px);
+    max-height: 100vh;
+    max-height: 100dvh;
+    overflow: auto;
     overscroll-behavior: contain;
-    padding-top: 4px;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+    box-shadow: var(--shadow-lg);
+    z-index: 31;
+  }
+  .app-shell-nav-open .app-nav {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 138px), 1fr));
+    flex: 0 0 auto;
+    overflow: visible;
+    gap: 4px;
+    padding-block: 8px;
     border-top: 1px solid var(--border);
-    margin-top: 2px;
   }
-
-  .app-shell.app-shell-nav-open .app-sidebar-footer {
-    display: flex;
-    flex-direction: row;
-    flex-wrap: wrap;
-    margin-top: 0;
-    padding-top: 10px;
-  }
-
-  .app-nav-item { padding: 8px 10px; }
-
-  /* A collapsed-rail preference saved on desktop must not leak into the
-     drawer: on a phone there is no rail to collapse, and honouring the flag
-     here would render the nav as a column of unlabelled icons. */
-  .app-shell.app-shell-collapsed .app-brand {
-    grid-template-columns: 34px minmax(0, 1fr) auto;
-    justify-items: stretch;
-    padding-bottom: 0;
-  }
-  .app-shell.app-shell-collapsed .app-brand-copy,
-  .app-shell.app-shell-collapsed .app-nav-copy { display: block; }
-  .app-shell.app-shell-collapsed .app-nav-item {
-    justify-content: flex-start;
-    padding: 8px 10px;
-  }
-  .app-shell.app-shell-collapsed .app-nav-icon {
-    width: 24px;
-    height: 24px;
-    font-size: 14px;
-  }
-  .app-shell.app-shell-collapsed .app-sidebar {
-    padding-left: 12px;
-    padding-right: 12px;
-  }
-
-  .app-topbar {
-    padding: 10px 14px;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-  }
-  .app-topbar-copy { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; }
-  .app-topbar-kicker { grid-row: auto; border-right: none; padding-right: 0; }
-  .app-topbar-title,
-  .app-topbar-subtitle { grid-column: 1; }
-  .app-topbar-meta { justify-content: flex-start; }
-  .app-topbar-subtitle { max-width: none; white-space: normal; }
-
+  .app-nav-item { padding: 8px; min-height: 44px; scroll-margin-top: var(--command-bar-height); }
+  .app-nav-caption { display: none; }
+  .app-shell-nav-open .app-sidebar-footer { display: flex; }
+  .app-sidebar-footer button { scroll-margin-top: var(--command-bar-height); }
+  .app-sidebar-footer .app-engine-menu { position: static; max-height: min(48dvh, 360px); }
+  .app-sidebar-footer .app-engine-row { min-height: 38px; flex-shrink: 0; }
+  .app-sidebar-footer .app-lang-toggle,
+  .app-sidebar-footer .app-userbox-logout { min-height: 36px; }
+  .app-topbar { padding: 8px 12px; gap: 10px; min-height: 0; }
+  .app-topbar-title { font-size: 20px; line-height: 1.25; white-space: normal; overflow-wrap: anywhere; }
+  .app-topbar-meta { gap: 4px; }
   .app-content { padding: 12px 12px 14px; }
-  .app-content-chat,
-  .app-content-diagnose { padding: 8px 8px 8px; }
+  .app-content-chat, .app-content-diagnose { padding: 8px; }
+}
+@media (max-width: 600px), (max-height: 480px) {
+  .app-shell { --command-bar-height: 48px; }
+  .app-topbar-subtitle { display: none; }
+  .app-topbar-title { font-size: 18px; }
+  .app-topbar-meta { flex-direction: column; align-items: flex-end; }
+  .app-topbar-meta .app-pill {
+    font-size: 10px;
+    line-height: 1.25;
+    background: none;
+    min-height: 0;
+    max-width: 38vw;
+    overflow-wrap: anywhere;
+    border: none;
+    padding: 0;
+  }
 }
 
 /* ═══════════════════════════════════════════════════════════════════════

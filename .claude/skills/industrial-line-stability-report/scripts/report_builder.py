@@ -102,8 +102,24 @@ LEGACY_CSS = """
 .rpt-scope .foot{margin-top:40px;color:var(--muted);font-size:12px;
   border-top:1px solid var(--hair);padding-top:14px}
 .rpt-scope .foot b{color:var(--ink-soft)}
-.rpt-scope .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));
+.rpt-scope .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));
   gap:14px}
+.rpt-scope .rpt-main,.rpt-scope .panel,.rpt-scope .finding{min-width:0;overflow-wrap:anywhere}
+.rpt-scope .panel,.rpt-scope .finding,.rpt-scope .hcase{overflow-x:auto}
+.rpt-scope #trend-charts .chart{display:flex;flex-direction:column}
+.rpt-scope #trend-charts .chart>div:last-child{flex:1;min-height:0}
+.rpt-scope #heat-chart{height:450px}
+.rpt-scope .plot-reset{background:var(--panel);color:var(--ink);border:1px solid var(--hair);
+  padding:6px 12px;cursor:pointer;font:inherit;font-size:13px;margin:0 0 8px}
+.rpt-scope .plot-reset:hover,.rpt-scope .plot-reset:focus-visible{border-color:var(--ink)}
+@media screen and (max-width:760px) {
+ .rpt-scope .rpt-page{grid-template-columns:minmax(0,1fr)}
+ .rpt-scope .rpt-sec-head{display:flex;flex-wrap:wrap;gap:8px}
+ .rpt-scope .panel,.rpt-scope .finding{padding:10px}
+ .rpt-scope .rpt-main table{display:block;max-width:100%;overflow-x:auto}
+ .rpt-scope .chart-title{font-size:12px;padding-inline:8px}
+ .rpt-scope .rpt-sec-sub{margin:0;width:100%}
+}
 """
 
 
@@ -263,7 +279,7 @@ def build(report: dict, charts: dict, advisory: dict | None = None,
 
     payload = json.dumps({"report_id": report["report_id"], "charts": charts,
                           "notAssessable": not_assessable},
-                         ensure_ascii=False, separators=(",", ":"))
+                         ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
 
     condition_html = _condition_html(report)
     corr = report.get("correlations") or {}
@@ -356,7 +372,8 @@ def build(report: dict, charts: dict, advisory: dict | None = None,
 
   <section class="rpt-sec" id="s5">
     <div class="rpt-sec-head"><span class="rpt-sec-no">05</span><h2>趋势与控制限</h2>
-      <div class="rpt-sec-sub">ECharts 交互图；CDN 不可用时自动降级为静态摘要表。</div></div>
+      <div class="rpt-sec-sub">红点标出判异记录。拖动下方滑块放大时段，轻触曲线查看读数。横轴使用浏览器本地时间。</div></div>
+    <button id="reset-trends" class="plot-reset" hidden>还原全部趋势图</button>
     <div id="trend-charts"></div>
     <noscript><div class="panel empty">已禁用 JavaScript：请查看上方参数总览表与证据附录，
       或使用导出的 charts.json。</div></noscript>
@@ -424,8 +441,10 @@ def build(report: dict, charts: dict, advisory: dict | None = None,
       var vs = s.v.filter(function (x) {{ return x !== null; }});
       var mn = Math.min.apply(null, vs), mx = Math.max.apply(null, vs);
       var nBad = s.violation_indices_in_plot.length;
-      rows.push('<tr><td>' + s.name + '</td><td>' + vs.length + '</td><td>' +
-        mn.toFixed(4) + '</td><td>' + mx.toFixed(4) + '</td><td>' + nBad + '</td></tr>');
+      var label = document.createElement('span');
+      label.textContent = s.name;
+      rows.push('<tr><td>' + label.innerHTML + '</td><td>' + vs.length + '</td><td>' +
+        (vs.length ? mn.toFixed(4) : '—') + '</td><td>' + (vs.length ? mx.toFixed(4) : '—') + '</td><td>' + nBad + '</td></tr>');
     }});
     host.innerHTML = '<div class="panel"><div class="chart-title">静态模式（ECharts CDN 不可用）' +
       '——各参数趋势摘要</div><div class="static-table"><table><thead><tr>' +
@@ -443,9 +462,12 @@ def build(report: dict, charts: dict, advisory: dict | None = None,
     (charts.trend || []).forEach(function (s) {{
       var box = document.createElement('div');
       box.className = 'chart';
-      box.innerHTML = '<div class="chart-title">' + s.name +
-        '（中心=中位数，虚线=±3σ_within' + (s.spec && s.spec.lsl != null ? '，红线=规格限' : '') + '）</div>' +
-        '<div style="height:calc(100% - 30px)"></div>';
+      var label = document.createElement('div');
+      label.className = 'chart-title';
+      label.textContent = s.name + ' · ' + s.n_plotted + ' / ' + s.n + ' 点 · 中位数 ±3σ'
+        + (s.spec && (s.spec.lsl != null || s.spec.usl != null) ? ' · 红线为规格限' : '');
+      box.appendChild(label);
+      box.appendChild(document.createElement('div'));
       host.appendChild(box);
       var el = box.lastChild;
       var ch = echarts.init(el); allCharts.push(ch);
@@ -466,13 +488,20 @@ def build(report: dict, charts: dict, advisory: dict | None = None,
           data: bad.map(function (i) {{ return [s.t[i], s.v[i]]; }}),
           itemStyle: {{ color: '#c4433b' }}, symbolSize: 7 }});
       ch.setOption({{
-        grid: {{ left: 60, right: 60, top: 18, bottom: 44 }},
-        tooltip: {{ trigger: 'axis' }},
-        xAxis: {{ type: 'time' }},
+        grid: {{ left: 54, right: 46, top: 18, bottom: 65 }},
+        tooltip: {{ trigger: 'axis', confine: true, renderMode: 'richText' }},
+        dataZoom: [{{type:'slider', filterMode:'none', bottom:8, height:22, showDetail:false}}],
+        xAxis: {{ type: 'time', axisLabel: {{hideOverlap:true}} }},
         yAxis: {{ type: 'value', scale: true }},
         series: series
       }});
     }});
+    var reset = document.getElementById('reset-trends');
+    reset.hidden = !allCharts.length;
+    var trends = allCharts.slice();
+    reset.onclick = function () {{
+      trends.forEach(function(c) {{ c.dispatchAction({{type:'dataZoom',start:0,end:100}}); }});
+    }};
     if ((charts.trend || []).length === 0) {{
       host.innerHTML = '<div class="panel empty">无可绘制的趋势数据。</div>';
     }}
@@ -482,13 +511,13 @@ def build(report: dict, charts: dict, advisory: dict | None = None,
       var items = charts.contribution_bar.slice(0, 10);
       cb.setOption({{
         grid: {{ left: 90, right: 30, top: 18, bottom: 40 }},
-        tooltip: {{}},
+        tooltip: {{confine:true, renderMode:'richText', valueFormatter:function(v) {{return (v*100).toFixed(1)+'%';}}}},
         xAxis: {{ type: 'value', max: 1, axisLabel: {{ formatter: function (v) {{
           return (v * 100).toFixed(0) + '%'; }} }} }},
-        yAxis: {{ type: 'category', data: items.map(function (d) {{
+        yAxis: {{ type: 'category', axisLabel:{{width:76,overflow:'truncate'}}, data: items.map(function (d) {{
           return d.driver + ' → ' + d.target; }}).reverse() }},
         series: [{{ type: 'bar', data: items.map(function (d) {{
-          return Math.round(d.share * 1000) / 10; }}).reverse(),
+          return d.share; }}).reverse(),
           itemStyle: {{ color: '#e8a33d' }}, barMaxWidth: 18 }}]
       }});
     }} else if (contrib) {{ contrib.parentNode.style.display = 'none'; }}
@@ -503,11 +532,15 @@ def build(report: dict, charts: dict, advisory: dict | None = None,
         }});
       }});
       hm.setOption({{
-        grid: {{ left: 110, right: 60, top: 18, bottom: 60 }},
-        tooltip: {{ position: 'top' }},
+        grid: {{ left: 89, right: 12, top: 18, bottom: 112 }},
+        tooltip: {{ confine:true, renderMode:'richText', formatter:function(p) {{
+          var labels = charts.corr_heatmap.labels;
+          return labels[p.value[0]] + '\\n' + labels[labels.length - 1 - p.value[1]] +
+            '\\n|Spearman| = ' + p.value[2].toFixed(3);
+        }} }},
         xAxis: {{ type: 'category', data: charts.corr_heatmap.labels,
-          axisLabel: {{ rotate: 30 }} }},
-        yAxis: {{ type: 'category', data: charts.corr_heatmap.labels.slice().reverse() }},
+          axisLabel: {{ rotate: 55, width:75, overflow:'truncate', hideOverlap:true }} }},
+        yAxis: {{ type: 'category', axisLabel:{{width:76,overflow:'truncate'}}, data: charts.corr_heatmap.labels.slice().reverse() }},
         visualMap: {{ min: 0, max: 1, calculable: true, orient: 'horizontal',
           left: 'center', bottom: 0, inRange: {{ color: ['#1d2a36', '#e8a33d', '#c4433b'] }} }},
         series: [{{ type: 'heatmap', data: pts,

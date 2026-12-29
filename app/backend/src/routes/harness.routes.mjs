@@ -20,7 +20,7 @@ import { Router } from 'express';
 import { listHarnesses, getHarness } from '../harness/registry.mjs';
 import { resolveBestAvailableHarness } from '../harness/engines.mjs';
 import { HarnessNotFoundError, HarnessNotSupportedError } from '../harness/base.mjs';
-import { rewriteHtmlAssetUrls, callerToken } from '../utils/html-assets.mjs';
+import { rewriteHtmlAssetUrls, protectReport } from '../utils/html-assets.mjs';
 import { getProviderError } from '../services/provider-error.service.mjs';
 import { supportsMemoryTools } from '../services/knowledge-runtime.service.mjs';
 
@@ -190,11 +190,13 @@ router.get('/:id/runs/:run/html', async (req, res) => {
   const h = resolve(res, req.params.id);
   if (!h) return;
   try {
-    const html = await h.getHtml(req.params.run, req.query.mode || 'baseline', req.user ?? null);
+    const args = [req.params.run, req.query.mode || 'baseline', req.user ?? null];
+    const artifact = h.getHtmlArtifact ? await h.getHtmlArtifact(...args) : { content: await h.getHtml(...args) };
+    const html = artifact?.content;
     if (!html) return fail(res, 404, 'HTML report not found');
-    // Rewrite run-relative asset URLs and forward the caller's token — see
-    // utils/html-assets.mjs for why the token has to ride in the query string.
-    res.type('html').send(rewriteHtmlAssetUrls(html, req.params.run, callerToken(req)));
+    protectReport(res);
+    const file = artifact.path || (req.query.mode === 'enhanced' ? 'enhancement/enhanced-analysis.html' : 'diagnostic-report.html');
+    res.type('html').send(req.query.raw === '1' ? html : rewriteHtmlAssetUrls(html, req.params.run, file));
   } catch (e) {
     if (e instanceof HarnessNotSupportedError) return fail(res, 400, e.message);
     fail(res, 500, e.message);

@@ -2,25 +2,25 @@
   <div class="report-viewer">
     <div class="toolbar">
       <div class="toolbar-left">
-        <a class="breadcrumb-root" @click="goToList">{{ $t('report.breadcrumbRoot') }}</a>
+        <button class="breadcrumb-root" @click="goToList">{{ $t('report.breadcrumbRoot') }}</button>
         <template v-if="selectedRun">
           <span class="breadcrumb-sep">/</span>
-          <a class="breadcrumb-path breadcrumb-active" v-if="reportContent || optimizerContent" @click="goToFiles">
+          <button class="breadcrumb-path" v-if="activeTab" @click="goToFiles">
             {{ formatRunName(selectedRun) }}
-          </a>
+          </button>
           <span class="breadcrumb-current" v-else>{{ formatRunName(selectedRun) }}</span>
-          <template v-if="reportContent || optimizerContent">
+          <template v-if="activeTab">
             <span class="breadcrumb-sep">/</span>
-            <span class="breadcrumb-current">{{ activeTab === 'optimizer' ? $t('report.audit') : $t('report.report') }}</span>
+            <span class="breadcrumb-current">{{ activeTitle }}</span>
           </template>
         </template>
       </div>
       <div class="toolbar-right">
-        <button class="btn" @click="loadRuns" :disabled="loadingRuns">
+        <button class="btn" @click="refresh" :disabled="loadingRuns || loadingReport">
           {{ loadingRuns ? $t('common.loadingEllipsis') : $t('report.refresh') }}
         </button>
         <button
-          v-if="selectedRun && reportContent"
+          v-if="markdown"
           class="btn btn-primary"
           @click="downloadReport"
         >{{ $t('report.downloadReport') }}</button>
@@ -29,17 +29,22 @@
 
     <!-- Run selector -->
     <div class="card" v-if="!selectedRun">
-      <div class="card-title">{{ $t('report.title') }}</div>
+      <div class="card-title">
+        <span>{{ $t('report.title') }}</span>
+        <input v-model.trim="query" class="search" type="search" :aria-label="$t('report.search')" :placeholder="$t('report.search')">
+      </div>
       <div v-if="loadingRuns" class="empty-state">
         <div class="spinner" style="width:24px;height:24px;border-width:2px;"></div>
         <p>{{ $t('report.loadingRuns') }}</p>
       </div>
+      <p v-else-if="runsFailed" role="alert">{{ $t('report.loadError') }}</p>
       <div v-else-if="runs.length === 0" class="empty-state">
         <p>{{ $t('report.empty') }}</p>
       </div>
+      <div v-else-if="!filteredRuns.length" class="empty-state">{{ $t('report.noMatches') }}</div>
       <div v-else class="run-list">
         <div
-          v-for="run in runs"
+          v-for="run in filteredRuns"
           :key="run.name"
           class="run-item"
           @click="openRun(run)"
@@ -56,11 +61,11 @@
               <span v-if="run.hasReport" class="badge badge-green">{{ $t('report.hasReport') }}</span>
               <span v-if="run.hasOptimizer" class="badge badge-purple">{{ $t('report.hasOptimizer') }}</span>
               <span v-if="run.hasHtml" class="badge badge-blue">{{ $t('report.htmlReport') }}</span>
-              <span v-if="!run.hasReport && !run.hasOptimizer" class="badge badge-yellow">{{ $t('report.noArtifact') }}</span>
+              <span v-if="!run.hasReport && !run.hasOptimizer && !run.hasHtml" class="badge badge-yellow">{{ $t('report.noArtifact') }}</span>
             </div>
           </div>
           <div class="run-actions">
-            <button class="btn btn-sm" @click.stop="openRun(run)">{{ $t('common.view') }}</button>
+            <button class="btn btn-sm" @click.stop="openRun(run, 'files')">{{ $t('common.view') }}</button>
             <button
               v-if="run.hasReport"
               class="btn btn-sm btn-primary"
@@ -71,113 +76,108 @@
       </div>
     </div>
 
-    <!-- Run workspace files -->
-    <div class="card" v-if="selectedRun && !reportContent">
+    <div v-if="loadingReport" class="empty-state" role="status">{{ $t('common.loadingEllipsis') }}</div>
+    <p v-if="loadFailed" role="alert">{{ $t('report.loadError') }}</p>
+    <div class="card" v-if="selectedRun && !activeTab && !loadingReport">
       <div class="card-title">
         <span>{{ $t('report.workspaceFiles') }}</span>
-        <button class="btn btn-sm btn-primary" @click="loadReport(selectedRun)" :disabled="loadingReport" style="margin-left:auto">
-          {{ loadingReport ? $t('common.loadingEllipsis') : $t('report.loadReport') }}
+        <button v-if="primaryTab" class="btn btn-sm btn-primary" @click="selectTab(primaryTab)">
+          {{ $t('report.loadReport') }}
         </button>
       </div>
-      <div v-if="loadingFiles" class="empty-state">
-        <div class="spinner"></div>
-        <p>{{ $t('report.loadingFiles') }}</p>
-      </div>
-      <div v-else-if="runFiles.length === 0" class="empty-state">
-        <p>{{ $t('report.noFiles') }}</p>
-      </div>
+      <p v-if="!runFiles.length" class="empty-state">{{ $t('report.noFiles') }}</p>
       <div v-else class="file-tree">
         <div v-for="file in runFiles" :key="file.path" class="file-tree-item">
           <span class="file-tree-icon">{{ fileIcon(file.ext) }}</span>
-          <span class="file-tree-name">{{ file.path }}</span>
+          <button v-if="file.ext === '.md' || file.ext === '.html'" class="file-tree-name" @click="selectTab(file.path)">
+            {{ file.path }}
+          </button>
+          <span v-else class="file-tree-name">{{ file.path }}</span>
           <span class="file-tree-size">{{ formatSize(file.size) }}</span>
         </div>
       </div>
     </div>
 
-    <!-- Report content -->
-    <div class="card report-card" v-if="reportContent || optimizerContent">
+    <div class="card report-card" v-if="activeTab">
       <div class="card-title">
-        <span>{{ activeTab === 'optimizer' ? $t('report.auditTitle') : $t('report.reportTitle') }}</span>
-        <div style="margin-left:auto;display:flex;gap:6px;">
-          <button class="btn btn-sm" :class="{ 'btn-active': viewRaw }" @click="viewRaw = !viewRaw">{{ viewRaw ? $t('report.viewRendered') : $t('report.viewRaw') }}</button>
-          <button class="btn btn-sm" @click="copyReport">{{ $t('common.copy') }}</button>
-          <button
-            class="btn btn-sm"
-            @click="showChartPanel = !showChartPanel"
-          >{{ showChartPanel ? $t('report.chartCollapse') : $t('report.chartToggle') }}</button>
+        <span>{{ activeTitle }}</span>
+        <div class="report-tools">
+          <template v-if="markdown">
+            <button class="btn btn-sm" :aria-pressed="viewRaw" :class="{ 'btn-active': viewRaw }" @click="viewRaw = !viewRaw">
+              {{ viewRaw ? $t('report.viewRendered') : $t('report.viewRaw') }}
+            </button>
+            <button class="btn btn-sm" @click="copyReport">{{ copied ? $t('report.copied') : $t('common.copy') }}</button>
+          </template>
+          <button class="btn btn-sm" :aria-expanded="showChartPanel" data-testid="report-toggle-charts" @click="showChartPanel = !showChartPanel">
+            {{ showChartPanel ? $t('report.chartCollapse') : $t('report.chartToggle') }}
+          </button>
         </div>
       </div>
-      <div class="report-tabs" v-if="hasOptimizer || htmlReports.length > 0">
+      <div class="report-tabs">
+        <button v-if="reportContent" :class="['tab-btn', { active: activeTab === 'report.md' }]" @click="selectTab('report.md')">
+          {{ $t('report.report') }}
+        </button>
+        <button v-if="optimizerContent" :class="['tab-btn', { active: activeTab === 'optimizer.md' }]" @click="selectTab('optimizer.md')">
+          {{ $t('report.audit') }}
+        </button>
         <button
-          :class="['tab-btn', { active: activeTab === 'report' }]"
-          @click="activeTab = 'report'"
-        >{{ $t('report.report') }}</button>
-        <button
-          v-if="hasOptimizer"
-          :class="['tab-btn', { active: activeTab === 'optimizer' }]"
-          @click="activeTab = 'optimizer'"
-        >{{ $t('report.audit') }}</button>
-        <button
-          v-for="(h, idx) in htmlReports"
-          :key="h.path"
-          :class="['tab-btn', { active: activeTab === 'html:' + h.path }]"
-          :data-testid="`report-tab-html-${idx}`"
-          @click="activeTab = 'html:' + h.path"
-          :title="h.path"
-        >{{ h.label }}</button>
+          v-for="(path, idx) in topHtml"
+          :key="path"
+          :class="['tab-btn', { active: activeTab === path }]"
+          :data-testid="'report-tab-html-' + idx"
+          @click="selectTab(path)"
+          :title="path"
+        >{{ htmlTabLabel(path) }}</button>
+        <select v-if="moreHtml.length" :aria-label="$t('report.moreHtml')" :value="moreHtml.includes(activeTab) ? activeTab : ''" @change="selectTab($event.target.value)">
+          <option value="" disabled>{{ $t('report.moreHtml') }} ({{ moreHtml.length }})</option>
+          <option v-for="path in moreHtml" :key="path" :value="path">{{ path }}</option>
+        </select>
+        <button class="tab-btn" @click="goToFiles">{{ $t('report.otherFiles') }}</button>
       </div>
-      <div class="report-body" data-testid="report-body" v-if="activeTab === 'report' && !viewRaw" v-html="renderedReport"></div>
-      <pre class="report-raw" v-if="activeTab === 'report' && viewRaw">{{ reportContent }}</pre>
-      <div class="report-body" v-if="activeTab === 'optimizer' && !viewRaw" v-html="renderedOptimizer"></div>
-      <pre class="report-raw" v-if="activeTab === 'optimizer' && viewRaw">{{ optimizerContent }}</pre>
-      <div class="report-html-wrap" v-if="activeTab.startsWith('html:') && htmlReportSrc">
-        <iframe
-          :src="htmlReportSrc"
-          data-testid="report-html-frame"
-          class="report-html-frame"
-          sandbox="allow-scripts allow-same-origin"
-          :title="activeTab.slice(5)"
-        ></iframe>
-      </div>
-    </div>
 
+      <p v-if="chartData?.watchBaselineConflict" class="baseline-warning" role="alert">
+        {{ $t('report.watchBaselineConflict') }}
+      </p>
+      <section v-if="showChartPanel" class="chart-panel">
+        <div class="card-title">{{ $t('report.interactiveChart') }}</div>
+        <p v-if="loadingCharts" role="status">{{ $t('common.loadingEllipsis') }}</p>
+        <p v-else-if="chartsFailed" role="alert">{{ $t('report.loadError') }}</p>
+        <p v-else-if="!heatmap && !confidence">{{ $t('report.noCharts') }}</p>
+        <template v-if="heatmap">
+          <h3>{{ $t('report.correlationMatrix') }}</h3>
+          <p>{{ heatmapMeta }}</p>
+          <HeatmapChart :data="heatmap.data" :x-labels="heatmap.xLabels" :y-labels="heatmap.yLabels" :title="$t('report.correlationMatrix')" />
+        </template>
+        <div v-if="confidence" class="chart-grid">
+          <GaugeChart :value="confidence.overall" :title="$t('report.diagnosisConfidence')" unit="/100" />
+          <div v-if="confidence.dimensions?.length">
+            <p>{{ $t('report.confidenceNote') }}</p>
+            <div v-for="(entry, index) in confidence.dimensions" :key="index" class="score">
+              <span>{{ entry.name }}</span>
+              <strong>{{ entry.value }}/100</strong>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <ReportFrame v-if="isHtml" :run="selectedRun" :path="activeTab" :url="runAssetUrl(selectedRun, activeTab) + '?raw=1'" :title="activeTitle" />
+      <p v-else-if="loadingMarkdown" role="status">{{ $t('common.loadingEllipsis') }}</p>
+      <p v-else-if="!markdown" role="alert">{{ $t('report.loadError') }}</p>
+      <pre class="report-raw" v-else-if="viewRaw">{{ markdown }}</pre>
+      <ReportMarkdown v-else :content="markdown" :run="selectedRun" :path="activeTab" />
+    </div>
     <HumanReviewPanel v-if="reviewRunId" :key="reviewRunId" :run-id="reviewRunId" />
-
-    <!-- Chart panel -->
-    <div v-if="showChartPanel && chartData" class="card" style="margin-top:12px">
-      <div class="card-title" style="display:flex;align-items:center;justify-content:space-between">
-        <span>{{ $t('report.interactiveChart') }}</span>
-        <button class="btn btn-sm" @click="showChartPanel = false">{{ $t('common.close') }}</button>
-      </div>
-      <div class="chart-grid">
-        <div v-if="chartData.heatmap" class="chart-cell chart-cell-full">
-          <div class="card-title" style="font-size:13px">{{ $t('report.correlationMatrix') }}</div>
-          <HeatmapChart
-            :data="chartData.heatmap.data"
-            :x-labels="chartData.heatmap.xLabels"
-            :y-labels="chartData.heatmap.yLabels"
-            :title="$t('charts.correlationMatrix')"
-          />
-        </div>
-        <div v-if="chartData.confidence" class="chart-cell chart-cell-half">
-          <GaugeChart
-            :value="chartData.confidence.overall"
-            :title="$t('report.diagnosisConfidence')"
-            unit="%"
-          />
-        </div>
-      </div>
-    </div>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '../../api/index.js';
-import { marked } from 'marked';
-import DOMPurify from 'dompurify';
+import { runAssetUrl, reportPriority } from '../../utils/reportAssets.js';
+import { parseTimestamp } from '../../utils/time.js';
+import ReportFrame from './ReportFrame.vue';
+import ReportMarkdown from './ReportMarkdown.vue';
 import { HeatmapChart, GaugeChart } from '../charts/index.js';
 import HumanReviewPanel from '../results/HumanReviewPanel.vue';
 import {
@@ -187,104 +187,107 @@ import {
   normalizeRunSummary,
 } from '../../utils/diagnosisRun.js';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const props = defineProps({
   autoRunId: { type: String, default: null },
   targetRunName: { type: String, default: null },
+  targetHtmlPath: { type: String, default: '' },
 });
 
+const query = ref('');
 const runs = ref([]);
+const filteredRuns = computed(() => {
+  const term = query.value.toLowerCase();
+  return runs.value.filter(run => [run.name, run.run_id, run.review_run_id].some(v => v?.toLowerCase().includes(term)));
+});
 const loadingRuns = ref(false);
-const selectedRun = ref(null);
-const selectedRunSummary = ref(null);
-const reviewRunId = computed(() => runs.value.find((r) => r.name === selectedRun.value)?.review_run_id || null);
-const reportContent = ref(null);
-const optimizerContent = ref(null);
-const hasOptimizer = ref(false);
-const hasHtml = ref(false);
-// Every HTML artifact the run dir contains (run-relative paths), one viewer
-// tab each — covers whatever filename convention the executing skill used.
-const htmlReports = ref([]);
-const activeTab = ref('report');
-const htmlReportSrc = computed(() =>
-  selectedRun.value && activeTab.value.startsWith('html:')
-    ? assetUrl(selectedRun.value, activeTab.value.slice(5))
-    : '',
-);
-const viewRaw = ref(false);
+const runsFailed = ref(false);
+const selectedRun = ref('');
+const reviewRunId = computed(() => runs.value.find(r => r.name === selectedRun.value)?.review_run_id);
 const loadingReport = ref(false);
+const loadFailed = ref(false);
+const reportContent = ref('');
+const optimizerContent = ref('');
 const runFiles = ref([]);
-const loadingFiles = ref(false);
+const activeTab = ref('');
+const viewRaw = ref(false);
+const copied = ref(false);
+const loadingMarkdown = ref(false);
+const extraMarkdown = ref('');
+const isHtml = computed(() => /\.html$/i.test(activeTab.value));
+const markdown = computed(() => {
+  if (activeTab.value === 'report.md') return reportContent.value;
+  if (activeTab.value === 'optimizer.md') return optimizerContent.value;
+  return extraMarkdown.value;
+});
+const activeTitle = computed(() => {
+  if (isHtml.value) return htmlTabLabel(activeTab.value);
+  if (activeTab.value === 'optimizer.md') return t('report.auditTitle');
+  return activeTab.value === 'report.md' ? t('report.reportTitle') : activeTab.value;
+});
 
+// A single workspace listing covers file navigation and HTML tabs. Avoid a
+// second recursive scan of the same run directory for the HTML-only subset.
+const htmlReports = computed(() => runFiles.value
+  .filter(file => file.ext === '.html')
+  .map(file => file.path)
+  .sort((a, b) => reportPriority(a) - reportPriority(b) || a.split('/').length - b.split('/').length));
+const topHtml = computed(() => htmlReports.value.filter((path, index) => !index || reportPriority(path) < 3).slice(0, 3));
+const moreHtml = computed(() => htmlReports.value.slice(topHtml.value.length));
+const primaryTab = computed(() => {
+  if (reportContent.value) return 'report.md';
+  if (optimizerContent.value) return 'optimizer.md';
+  return htmlReports.value[0] || '';
+});
 const showChartPanel = ref(false);
 const chartData = ref(null);
-
-onMounted(() => {
-  loadRuns();
+const chartsFailed = ref(false);
+const loadingCharts = ref(false);
+const confidence = computed(() => Number.isFinite(chartData.value?.confidence?.overall) && chartData.value.confidence);
+const heatmap = computed(() => chartData.value?.heatmap?.data?.length && chartData.value.heatmap);
+const heatmapMeta = computed(() => {
+  const { method, population, sampleSize } = heatmap.value;
+  return [
+    method === 'pearson' ? 'Pearson' : method,
+    population === 'steady' ? t('report.steady') : population === 'all' ? t('report.allSamples') : '',
+    Number.isFinite(sampleSize) ? 'n = ' + sampleSize.toLocaleString(locale.value) : '',
+  ].filter(Boolean).join(' · ');
 });
 
-watch(() => props.autoRunId, (newId) => {
-  if (newId) {
-    loadRuns().then(() => {
-      const match = runs.value.find(r => r.name.endsWith(newId) || r.run_id === newId);
-      if (match) openRun(match);
-    });
-  }
-});
+let listRequest = 0;
+let runRequest = 0;
+let tabRequest = 0;
 
-watch(() => props.targetRunName, (name) => {
-  if (name) {
-    const requestedName = name;
-    selectedRun.value = name;
-    const matchRun = runs.value.find(run => run.name === requestedName);
-    selectedRunSummary.value = matchRun || null;
-    reportContent.value = null;
-    optimizerContent.value = null;
-    hasOptimizer.value = false;
-    loadHtmlReports(requestedName);
-    activeTab.value = 'report';
-    loadingFiles.value = true;
-    api.listWorkspaceFiles(name).then(files => {
-      if (selectedRun.value === requestedName) runFiles.value = files;
-    }).catch(() => {
-      if (selectedRun.value === requestedName) runFiles.value = [];
-    }).finally(() => {
-      if (selectedRun.value === requestedName) loadingFiles.value = false;
-    });
-    loadingReport.value = true;
-    api.getReport(name).then(data => {
-      if (selectedRun.value === requestedName) reportContent.value = data.content;
-      if (selectedRun.value === requestedName) {
-        fetchChartData(`workspace/diagnostic-runs/${requestedName}`);
-      }
-    }).catch(() => {
-      if (selectedRun.value === requestedName) reportContent.value = t('report.notFoundReport');
-    }).finally(() => {
-      if (selectedRun.value === requestedName) loadingReport.value = false;
-    });
-    api.getOptimizer(name).then(data => {
-      if (selectedRun.value === requestedName) {
-        // 200 + null when the run has no optimizer.md (proactive probe).
-        optimizerContent.value = data?.content ?? null;
-        hasOptimizer.value = !!data?.content;
-      }
-    }).catch(() => {
-      if (selectedRun.value === requestedName) hasOptimizer.value = false;
-    });
-  }
+watch(() => [props.targetRunName, props.targetHtmlPath, props.autoRunId], async ([name, path, id]) => {
+  goToList();
+  const request = runRequest;
+  await loadRuns();
+  if (request !== runRequest || (!name && !id)) return;
+  const run = name
+    ? runs.value.find(r => r.name === name) || { name }
+    : runs.value.find(r => r.run_id === id || r.review_run_id === id) || runs.value.find(r => r.name.endsWith(id));
+  if (run) openRun(run, path);
+  else loadFailed.value = true;
 }, { immediate: true });
 
 async function loadRuns() {
+  const id = ++listRequest;
   loadingRuns.value = true;
+  runsFailed.value = false;
   try {
     const [workspaceRuns, historyRuns] = await Promise.all([
       api.listWorkspace(),
       api.getRuns().catch(() => []),
     ]);
 
+    if (id !== listRequest) return;
     const normalizedHistoryRuns = historyRuns
-      .map(normalizeRunSummary)
+      .map(run => normalizeRunSummary({
+        ...run,
+        report_path: run.report_path?.replaceAll('\\', '/'),
+        workspace_path: run.workspace_path?.replaceAll('\\', '/'),
+      }))
       .filter(Boolean);
 
     const historyByWorkspace = new Map(
@@ -304,50 +307,10 @@ async function loadRuns() {
         created: workspaceRun.created,
       });
     });
-  } catch (err) {
-    console.error('Failed to load runs:', err);
-  } finally {
-    loadingRuns.value = false;
-  }
-}
-
-function goToList() {
-  selectedRun.value = null;
-  selectedRunSummary.value = null;
-  reportContent.value = null;
-  optimizerContent.value = null;
-  hasOptimizer.value = false;
-  hasHtml.value = false;
-  htmlReports.value = [];
-  activeTab.value = 'report';
-  runFiles.value = [];
-}
-
-// Fetch every HTML artifact in the run dir via the backend lister. Falls back
-// to the legacy single-convention probe when the lister is unavailable.
-async function loadHtmlReports(runName) {
-  htmlReports.value = [];
-  hasHtml.value = false;
-  try {
-    const list = await api.listRunHtml(runName);
-    if (selectedRun.value !== runName) return;
-    const paths = Array.isArray(list) ? list : [];
-    htmlReports.value = paths.map(p => ({ path: p, label: htmlTabLabel(p) }));
-    hasHtml.value = htmlReports.value.length > 0;
   } catch {
-    try {
-      // Same-origin HEAD probe: the session cookie is attached automatically.
-      const res = await fetch(assetUrl(runName, 'diagnostic-report.html'), {
-        method: 'HEAD',
-      });
-      if (selectedRun.value !== runName) return;
-      if (res.ok) {
-        htmlReports.value = [{ path: 'diagnostic-report.html', label: htmlTabLabel('diagnostic-report.html') }];
-        hasHtml.value = true;
-      }
-    } catch {
-      if (selectedRun.value === runName) hasHtml.value = false;
-    }
+    if (id === listRequest) runsFailed.value = true;
+  } finally {
+    if (id === listRequest) loadingRuns.value = false;
   }
 }
 
@@ -358,156 +321,129 @@ function htmlTabLabel(path) {
     'diagnostic-report': t('report.htmlNames.diagnostic'),
     'line_stability_report': t('report.htmlNames.stability'),
     'quick_screen_report': t('report.htmlNames.quickScreen'),
+    'enhanced-analysis': t('report.htmlNames.enhanced'),
+    'improvement_advisory': t('report.htmlNames.advisory'),
+    'chapter': dir === 'case_recall' ? t('report.htmlNames.history') : base,
     'report': t('report.htmlNames.analysis'),
   };
-  const name = known[base] || base;
+  const name = Object.hasOwn(known, base) ? known[base] : base;
   return dir ? `${name} · ${dir}` : name;
 }
 
+function goToList() {
+  ++runRequest;
+  goToFiles();
+  selectedRun.value = '';
+  reportContent.value = '';
+  optimizerContent.value = '';
+  runFiles.value = [];
+  chartData.value = null;
+  chartsFailed.value = false;
+  loadingReport.value = false;
+  loadFailed.value = false;
+}
+
 function goToFiles() {
-  reportContent.value = null;
-  optimizerContent.value = null;
-  hasOptimizer.value = false;
-  activeTab.value = 'report';
+  ++tabRequest;
+  activeTab.value = '';
+  extraMarkdown.value = '';
+  showChartPanel.value = false;
 }
 
-async function openRun(run) {
-  const requestedName = run.name;
-  selectedRun.value = run.name;
-  selectedRunSummary.value = run;
-  reportContent.value = null;
-  optimizerContent.value = null;
-  hasOptimizer.value = false;
-  loadHtmlReports(requestedName);
-  activeTab.value = 'report';
-
-  loadingFiles.value = true;
-  try {
-    const files = await api.listWorkspaceFiles(run.name);
-    if (selectedRun.value === requestedName) runFiles.value = files;
-  } catch {
-    if (selectedRun.value === requestedName) runFiles.value = [];
-  } finally {
-    if (selectedRun.value === requestedName) loadingFiles.value = false;
-  }
-
-  if (run.hasReport) {
-    await loadReport(run.name);
-  }
-  if (run.hasOptimizer) {
-    await loadOptimizer(run.name);
-  }
+async function refresh() {
+  const name = selectedRun.value;
+  const request = runRequest;
+  await loadRuns();
+  if (name && request === runRequest) openRun(runs.value.find(r => r.name === name) || { name }, activeTab.value || 'files');
 }
 
-async function loadReport(runName) {
-  const requestedName = runName;
+async function openRun(run, requestedPath = '') {
+  goToList();
+  const { name } = run;
+  if (!runAssetUrl(name, 'report.md')) {
+    loadFailed.value = true;
+    return;
+  }
+  const request = runRequest;
+  selectedRun.value = name;
   loadingReport.value = true;
-  try {
-    const data = await api.getReport(runName);
-    if (selectedRun.value === requestedName) reportContent.value = data.content;
-  } catch (err) {
-    console.error('Failed to load report:', err);
-    if (selectedRun.value === requestedName) reportContent.value = t('report.notFoundReport');
-  } finally {
-    if (selectedRun.value === requestedName) loadingReport.value = false;
-  }
+  loadingCharts.value = true;
+  const hasChartRoute = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name);
+  (hasChartRoute ? api.getChartData(name) : Promise.resolve(null)).then(data => {
+    if (request === runRequest) chartData.value = data;
+  }).catch(() => {
+    if (request === runRequest) chartsFailed.value = true;
+  }).finally(() => {
+    if (request === runRequest) loadingCharts.value = false;
+  });
+
+  const encoded = encodeURIComponent(name);
+  const [files, report, audit] = await Promise.allSettled([
+    api.listWorkspaceFiles(encoded),
+    run.hasReport === false ? null : api.getReport(encoded),
+    run.hasOptimizer === false ? null : api.getOptimizer(encoded),
+  ]);
+  if (request !== runRequest) return;
+  loadingReport.value = false;
+  loadFailed.value = [files, report, audit].some(result => result.status === 'rejected');
+  runFiles.value = files.value || [];
+  reportContent.value = report.value?.content || '';
+  optimizerContent.value = audit.value?.content || '';
+  if (requestedPath === 'files') return;
+  const requested = requestedPath && runFiles.value.some(file => file.path === requestedPath && ['.md', '.html'].includes(file.ext));
+  if (requestedPath && !requested) loadFailed.value = true;
+  selectTab(requested ? requestedPath : primaryTab.value);
 }
 
-async function loadOptimizer(runName) {
-  const requestedName = runName;
+async function selectTab(path) {
+  const request = ++tabRequest;
+  activeTab.value = path;
+  copied.value = false;
+  viewRaw.value = false;
+  extraMarkdown.value = '';
+  loadingMarkdown.value = false;
+  if (!path || isHtml.value || markdown.value) return;
+  const url = runAssetUrl(selectedRun.value, path);
+  if (!url) return;
+  loadingMarkdown.value = true;
   try {
-    const data = await api.getOptimizer(runName);
-    if (selectedRun.value === requestedName) {
-      optimizerContent.value = data.content;
-      hasOptimizer.value = true;
-    }
+    const response = await fetch(url, { cache: 'no-cache', redirect: 'error' });
+    const content = response.ok ? await response.text() : '';
+    if (request === tabRequest) extraMarkdown.value = content;
   } catch {
-    if (selectedRun.value === requestedName) {
-      optimizerContent.value = null;
-      hasOptimizer.value = false;
-    }
+    // Empty content displays an inline load error, preserving tab navigation.
+  } finally {
+    if (request === tabRequest) loadingMarkdown.value = false;
   }
 }
 
 function downloadReport() {
-  const content = activeTab.value === 'optimizer' ? optimizerContent.value : reportContent.value;
-  if (!content || !selectedRun.value) return;
-  const ext = activeTab.value === 'optimizer' ? 'optimizer.md' : 'report.md';
-  const blob = new Blob([content], { type: 'text/markdown' });
-  const url = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(new Blob([markdown.value], { type: 'text/markdown;charset=utf-8' }));
   const a = document.createElement('a');
   a.href = url;
-  a.download = `diagnostic-${ext}-${selectedRun.value}.md`;
+  a.download = selectedRun.value + '-' + activeTab.value.split('/').pop();
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function copyReport() {
-  if (!reportContent.value) return;
+  const content = markdown.value;
+  const request = tabRequest;
+  let success = false;
   try {
-    await navigator.clipboard.writeText(reportContent.value);
+    await navigator.clipboard.writeText(content);
+    success = true;
   } catch {
     const ta = document.createElement('textarea');
-    ta.value = reportContent.value;
+    ta.value = content;
     document.body.appendChild(ta);
     ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
+    success = document.execCommand('copy');
+    ta.remove();
   }
+  if (request === tabRequest) copied.value = success;
+  setTimeout(() => { if (request === tabRequest) copied.value = false; }, 1800);
 }
-
-async function fetchChartData(runDir) {
-  if (!runDir) return;
-  try {
-    const parts = String(runDir).split(/[/\\]/);
-    const idx = parts.lastIndexOf('diagnostic-runs');
-    const dirName = idx >= 0 ? parts[idx + 1] : parts.filter(Boolean).pop();
-    const json = await api.getChartData(dirName);
-    if (json?.success && json?.data) chartData.value = json.data;
-  } catch (err) {
-    console.error('Chart fetch failed:', err);
-  }
-}
-
-/**
- * Build a URL for a workspace asset (figure PNG, generated HTML report).
- *
- * These URLs end up in `<img src>` and `<iframe src>`, which cannot carry an
- * `Authorization` header — but they don't need to: the session is a same-origin
- * HttpOnly cookie, and the browser attaches it to image/iframe/fetch requests
- * on this origin automatically. The URL is therefore exactly the API path;
- * there is no token query param anymore (it used to leak into access logs).
- */
-function assetUrl(runName, path) {
-  return `/api/files/workspace/asset/${encodeURIComponent(runName)}/${path}`;
-}
-
-function rewriteImageUrls(html, runName) {
-  if (!runName) return html;
-  return html.replace(
-    /(<img\s[^>]*src=")([^"]+)(")/g,
-    (match, prefix, src, suffix) => {
-      if (src.startsWith('http') || src.startsWith('data:') || src.startsWith('/')) return match;
-      return `${prefix}${assetUrl(runName, src)}${suffix}`;
-    }
-  );
-}
-
-function renderMarkdown(content, runName) {
-  if (!content) return '';
-  const raw = marked(content, { breaks: true, gfm: true });
-  const withImages = rewriteImageUrls(raw, runName);
-  return DOMPurify.sanitize(withImages, {
-    ALLOWED_TAGS: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'br', 'hr',
-      'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'em', 'strong',
-      'a', 'img', 'table', 'thead', 'tbody', 'tr', 'th', 'td',
-      'span', 'div', 'details', 'summary', 'figure', 'figcaption'],
-    ALLOWED_ATTR: ['href', 'src', 'alt', 'class', 'id', 'target', 'rel', 'loading'],
-  });
-}
-
-const renderedReport = computed(() => renderMarkdown(reportContent.value, selectedRun.value));
-const renderedOptimizer = computed(() => renderMarkdown(optimizerContent.value, selectedRun.value));
 
 function formatRunName(name) {
   // Epoch-ms directory prefix (e.g. 1789839637950_smoke) — format as a real date.
@@ -586,14 +522,14 @@ function normalizeSceneKey(value) {
 }
 
 function parseDateMs(value) {
-  const ms = Date.parse(value || '');
+  const ms = parseTimestamp(value || '').getTime();
   return Number.isNaN(ms) ? null : ms;
 }
 
 function formatDate(dateStr) {
   if (!dateStr) return '--';
   try {
-    return new Date(dateStr).toLocaleString();
+    return parseTimestamp(dateStr).toLocaleString(locale.value);
   } catch {
     return dateStr;
   }
@@ -617,20 +553,6 @@ function formatSize(bytes) {
 </script>
 
 <style scoped>
-.report-html-wrap {
-  width: 100%;
-  height: 620px;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #fff;
-}
-.report-html-frame {
-  width: 100%;
-  height: 620px;
-  border: none;
-}
-
 .report-viewer {
   display: flex;
   flex-direction: column;
@@ -642,8 +564,9 @@ function formatSize(bytes) {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 16px;
-  padding: 18px 20px;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: linear-gradient(180deg, color-mix(in srgb, var(--surface-strong) 82%, transparent), color-mix(in srgb, var(--surface) 90%, transparent));
@@ -652,7 +575,16 @@ function formatSize(bytes) {
   -webkit-backdrop-filter: blur(var(--acrylic-blur)) saturate(var(--acrylic-sat));
 }
 
-.toolbar-left { display: flex; align-items: center; gap: 6px; }
+.toolbar-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.breadcrumb-root, .breadcrumb-path, button.file-tree-name {
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: left;
+  color: var(--accent);
+  cursor: pointer;
+}
+button.file-tree-name:hover { text-decoration: underline; }
 
 .breadcrumb-root {
   font-size: 16px;
@@ -677,10 +609,6 @@ function formatSize(bytes) {
   transition: color 0.15s;
 }
 .breadcrumb-path:hover { color: var(--accent); }
-
-.breadcrumb-active {
-  color: var(--text2);
-}
 
 .breadcrumb-current {
   font-size: 13px;
@@ -720,6 +648,7 @@ function formatSize(bytes) {
 }
 
 .run-meta {
+  flex-wrap: wrap;
   font-size: 11px;
   color: var(--text2);
   display: flex;
@@ -757,17 +686,50 @@ function formatSize(bytes) {
   flex-shrink: 0;
 }
 
-.report-card { max-width: 100%; }
+.report-viewer, .card, .card-title, .toolbar-left, .report-tabs, .file-tree-name {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.card-title, .report-tools, .toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.card-title { justify-content: space-between; }
+.search, .report-tabs select {
+  max-width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.search { width: 270px; }
+.report-tabs select { margin: 3px 6px; width: min(215px, 90%); }
 
 .report-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 0;
   border-bottom: 1px solid var(--border);
   margin-bottom: 16px;
 }
 
+.baseline-warning {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-inline-start: 3px solid var(--accent);
+  background: rgba(232, 163, 61, .1);
+  line-height: 1.65;
+}
 .tab-btn {
-  padding: 8px 16px;
+  max-width: 100%;
+  padding: 9px 12px;
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
@@ -785,234 +747,6 @@ function formatSize(bytes) {
 
 .tab-btn:hover {
   color: var(--text);
-}
-
-.report-body {
-  padding: 20px 0;
-  line-height: 1.8;
-  font-size: 14px;
-  color: var(--text);
-}
-/* Headings */
-.report-body :deep(h1) {
-  font-size: 24px;
-  font-weight: 800;
-  margin: 32px 0 16px;
-  padding-bottom: 10px;
-  border-bottom: 2px solid var(--border);
-  color: var(--text);
-  letter-spacing: -0.3px;
-}
-
-.report-body :deep(h2) {
-  font-size: 19px;
-  font-weight: 700;
-  margin: 28px 0 12px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--border);
-  color: var(--text);
-  letter-spacing: -0.2px;
-}
-
-.report-body :deep(h3) {
-  font-size: 16px;
-  font-weight: 600;
-  margin: 20px 0 8px;
-  color: var(--text);
-}
-
-.report-body :deep(h4) {
-  font-size: 14px;
-  font-weight: 600;
-  margin: 16px 0 6px;
-  color: var(--text2);
-}
-
-/* Paragraphs */
-.report-body :deep(p) {
-  margin: 10px 0;
-  color: var(--text);
-  line-height: 1.8;
-}
-
-/* Lists */
-.report-body :deep(ul), .report-body :deep(ol) {
-  margin: 10px 0;
-  padding-left: 24px;
-  color: var(--text);
-}
-
-.report-body :deep(li) {
-  margin: 6px 0;
-  line-height: 1.7;
-}
-
-.report-body :deep(li)::marker {
-  color: var(--accent);
-}
-
-/* Inline code */
-.report-body :deep(code) {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
-  font-size: 13px;
-  color: var(--accent);
-  border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
-}
-
-/* Code blocks */
-.report-body :deep(pre) {
-  background: var(--surface2);
-  padding: 16px 20px;
-  border-radius: var(--radius);
-  overflow-x: auto;
-  margin: 14px 0;
-  border: 1px solid var(--border);
-}
-
-.report-body :deep(pre code) {
-  background: none;
-  padding: 0;
-  color: var(--text);
-  border: none;
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-/* Blockquotes */
-.report-body :deep(blockquote) {
-  border-left: 3px solid var(--accent);
-  margin: 14px 0;
-  padding: 10px 20px;
-  color: var(--text2);
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
-  border-radius: 0 var(--radius) var(--radius) 0;
-  font-style: italic;
-}
-
-/* Tables */
-.report-body :deep(table) {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 16px 0;
-  font-size: 13px;
-  border-radius: var(--radius);
-  overflow: hidden;
-  border: 1px solid var(--border);
-}
-
-.report-body :deep(th) {
-  background: var(--surface2);
-  padding: 10px 14px;
-  text-align: left;
-  font-weight: 600;
-  border-bottom: 2px solid var(--border);
-  color: var(--text);
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-}
-
-.report-body :deep(td) {
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border);
-  color: var(--text);
-}
-
-.report-body :deep(tr:hover td) {
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
-}
-
-.report-body :deep(tr:last-child td) {
-  border-bottom: none;
-}
-
-/* Strong */
-.report-body :deep(strong) {
-  font-weight: 700;
-  color: var(--text);
-}
-
-/* Em */
-.report-body :deep(em) {
-  color: var(--text2);
-  font-style: italic;
-}
-
-/* Links */
-.report-body :deep(a) {
-  color: var(--accent);
-  text-decoration: none;
-  border-bottom: 1px solid transparent;
-  transition: border-color 0.15s;
-}
-
-.report-body :deep(a:hover) {
-  border-bottom-color: var(--accent);
-}
-
-/* HR */
-.report-body :deep(hr) {
-  border: none;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--border), transparent);
-  margin: 28px 0;
-}
-
-/* Images — the key upgrade */
-.report-body :deep(img) {
-  max-width: 100%;
-  border-radius: var(--radius);
-  margin: 16px 0;
-  border: 1px solid var(--border);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
-  display: block;
-}
-
-/* Figure wrapper for images with alt text as caption */
-.report-body :deep(p:has(img)) {
-  background: var(--surface2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 16px;
-  margin: 20px 0;
-  text-align: center;
-}
-
-.report-body :deep(p:has(img)) img {
-  margin: 0 auto 10px;
-}
-
-/* Caption text below image (the alt text shows as a separate element) */
-.report-body :deep(p:has(img)) img::after {
-  content: attr(alt);
-}
-
-/* Details/summary */
-.report-body :deep(details) {
-  margin: 12px 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
-}
-
-.report-body :deep(summary) {
-  padding: 10px 14px;
-  cursor: pointer;
-  font-weight: 600;
-  background: var(--surface2);
-  color: var(--text);
-  font-size: 13px;
-}
-
-.report-body :deep(summary:hover) {
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-}
-
-.report-body :deep(details > *:not(summary)) {
-  padding: 0 14px;
 }
 
 /* Raw markdown view */
@@ -1038,13 +772,35 @@ function formatSize(bytes) {
   border-color: var(--accent);
 }
 
+.chart-panel {
+  padding: clamp(12px, 2vw, 24px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-strong);
+  margin-bottom: 16px;
+}
+.chart-panel h3 { margin: 8px 0; font-size: 14px; }
+.chart-panel p { margin: 8px 0; font-size: 13px; color: var(--text2); }
 .chart-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 12px;
-  margin-top: 12px;
+  align-items: center;
 }
-.chart-cell { min-height: 300px; }
-.chart-cell-full { grid-column: 1 / -1; }
-.chart-cell-half { grid-column: span 1; }
+.score {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+.score strong { flex-shrink: 0; font-variant-numeric: tabular-nums; color: var(--accent); }
+@media (max-width: 640px) {
+  .run-item { flex-wrap: wrap; padding: 10px; gap: 8px; }
+  .run-actions { width: 100%; justify-content: flex-end; }
+  .run-name { white-space: normal; }
+  .report-card, .toolbar { padding: 10px; }
+  .tab-btn { padding: 8px; }
+}
 </style>

@@ -32,6 +32,7 @@ import { hasHarness } from '../harness/registry.mjs';
 import * as harnessOptionsModule from '../harness/engine-options.mjs';
 import { assertHarnessUsable } from '../harness/availability.mjs';
 import { buildArtifactManifest, resolveRunDir } from './artifact-manifest.service.mjs';
+import { watchEvidenceIssue } from '../../../../.claude/shared/scripts/watch_evidence.mjs';
 import { assertOntologyIntentSupported } from './ontology-intent-guard.mjs';
 import { assertIntentSupportedOnHarness } from './intent-capability.service.mjs';
 import { defaultHarnessChain } from '../harness/engines.mjs';
@@ -2278,6 +2279,11 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
             // concrete products; a run without them is not a success even when
             // the agent wrote a generic report.md.
             const missingRequired = missingRequiredArtifacts(runDir, run.analysis_intent, run.harness);
+            if (run.harness !== 'mock' && runDir && !missingRequired.length &&
+                ['quick-screen', 'online-diagnosis'].includes(effectiveIntent(runDir, run.analysis_intent))) {
+              const issue = watchEvidenceIssue(runDir);
+              if (issue) missingRequired.push('sentinel/alert.json: ' + issue);
+            }
             // A retry after failure is still a first delivery. An ordinary
             // follow-up on a previously delivered report has no new pipeline.
             const newDeepDelivery = run.harness !== 'mock' && runDir && reportPath

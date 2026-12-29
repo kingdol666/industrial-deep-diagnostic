@@ -90,7 +90,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue';
+import { ref, computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '../../api/index.js';
 import { toggleLocale } from '../../i18n/index.js';
@@ -109,12 +109,26 @@ const mode = ref('login');
 const username = ref('');
 const email = ref('');
 const password = ref('');
-const error = ref('');
+const failure = ref(null);
+const error = computed(() => {
+  const err = failure.value;
+  if (!err) return '';
+  if (err.code === 'MISSING_FIELDS') return t('auth.errUsernamePasswordRequired');
+  if (err.code === 'AUTH_INVALID_CREDENTIALS') return t('auth.invalidCredentials');
+  if (err.code === 'USER_EXISTS') return t('auth.userExists');
+  if (err.code === 'NETWORK_ERROR') return t('common.networkError');
+  if (err.code === 'VALIDATION_ERROR') {
+    if (err.message.startsWith('username')) return t('auth.usernameInvalid');
+    if (err.message.startsWith('password')) return t('auth.passwordInvalid');
+    if (err.message.startsWith('email')) return t('auth.emailInvalid');
+  }
+  return err.message || t('auth.errOperationFailed');
+});
 const loading = ref(false);
 
 function switchMode(m) {
   mode.value = m;
-  error.value = '';
+  failure.value = null;
 }
 
 function onToggleLocale() {
@@ -122,9 +136,9 @@ function onToggleLocale() {
 }
 
 async function submit() {
-  error.value = '';
+  failure.value = null;
   if (!username.value || !password.value) {
-    error.value = t('auth.errUsernamePasswordRequired');
+    failure.value = { code: 'MISSING_FIELDS' };
     return;
   }
   loading.value = true;
@@ -144,7 +158,7 @@ async function submit() {
     const me = await api.authMe();
     emit('authed', me?.user || me || null);
   } catch (err) {
-    error.value = err.message || t('auth.errOperationFailed');
+    failure.value = err;
   } finally {
     loading.value = false;
   }

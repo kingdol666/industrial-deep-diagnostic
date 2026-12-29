@@ -235,6 +235,7 @@
 
 <script setup>
 import { ref, computed, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, watch, nextTick } from 'vue';
+import { getRunStatusLabel, getVerdictLabel } from '../../utils/diagnosisRun.js';
 import { useI18n } from 'vue-i18n';
 import { renderMarkdown } from '../../utils/markdown.js';
 import { resolveToolMeta, structureToolResult } from '../../utils/toolBlocks.js';
@@ -356,7 +357,7 @@ function applyEvent(ctx, ev) {
           kind: 'tool',
           key: `tool-result:${ev._seq}`,
           toolId: ev.data?.toolUseId || null,
-          name: 'Tool Result',
+          name: t('messageStream.toolResult'),
           meta: null,
           dot: 'dot-blue',
           title: t('messageStream.toolResult'),
@@ -436,7 +437,7 @@ function applyEvent(ctx, ev) {
           ? `${t('messageStream.diagnosisFailedText')}：${ev.data?.error || ''}`
           : ev.data?.status === 'stopped'
             ? t('messageStream.diagnosisStoppedText')
-            : `${t('messageStream.diagnosisCompleteText')}${ev.data?.verdict ? ` · ${t('messageStream.conclusionText')}：${ev.data.verdict}` : ''}${ev.data?.score != null ? ` · ${t('messageStream.scoreText')}：${ev.data.score}` : ''}`,
+            : `${t('messageStream.diagnosisCompleteText')}${ev.data?.verdict ? ` · ${t('messageStream.conclusionText')}：${getVerdictLabel(ev.data.verdict)}` : ''}${ev.data?.score != null ? ` · ${t('messageStream.scoreText')}：${ev.data.score}` : ''}`,
       });
       return;
     }
@@ -445,7 +446,7 @@ function applyEvent(ctx, ev) {
       items.push({
         kind: 'error',
         key: `error:${ev._seq}`,
-        text: ev.data?.error || 'Unknown runtime error',
+        text: ev.data?.error || t('messageStream.unknownError'),
       });
       return;
     }
@@ -455,7 +456,7 @@ function applyEvent(ctx, ev) {
         kind: 'hitl',
         key: `hitl:${ev.data?.hitlId || ev._seq}`,
         command: ev.data?.command || '',
-        riskDesc: ev.data?.riskDesc || 'Dangerous command',
+        riskDesc: ev.data?.riskDesc || t('messageStream.dangerousCommand'),
       });
     }
 }
@@ -596,7 +597,7 @@ function normalizeSubagentEvent(ev) {
     id: data.taskId || data.task?.id || data.id || baseTitle,
     title: baseTitle,
     status,
-    statusLabel: humanizeStatus(status),
+    statusLabel: getRunStatusLabel(status),
     step: data.currentStep || data.message || data.current_step || inferStepFromStream(data),
     progress: data.progress || null,
     highlights,
@@ -613,7 +614,12 @@ function normalizeSystemEvent(ev) {
       key: `system:${ev._seq}`,
       aggregateKey: 'system:init',
       title: t('messageStream.sys_engineInit'),
-      text: `Model ${ev.data?.model || 'unknown'} · ${ev.data?.tools?.length || 0} tools · ${ev.data?.permissionMode || 'default'}`,
+      text: t('messageStream.engineDetails', {
+        model: ev.data?.model || t('common.unknown'),
+        tools: ev.data?.tools?.length || 0,
+        mode: ev.data?.permissionMode && ev.data.permissionMode !== 'default'
+          ? ev.data.permissionMode : t('messageStream.defaultMode'),
+      }),
       level: 'important',
       details: [],
     };
@@ -751,7 +757,7 @@ function normalizeSystemEvent(ev) {
 }
 
 function normalizeHookSystemEvent(ev, subtype) {
-  const hookName = ev.data?.hook_name || 'system hook';
+  const hookName = ev.data?.hook_name || t('messageStream.sys_hook');
   const hookEvent = ev.data?.hook_event || '';
   const aggregateKey = `hook:${hookName}`;
   if (subtype === 'hook_started') {
@@ -978,11 +984,6 @@ function summarizeAny(value) {
     }
   }
   return String(value).slice(0, 180);
-}
-
-function humanizeStatus(status) {
-  const key = { running: 'running', in_progress: 'in_progress', awaiting_input: 'awaiting_input', completed: 'completed', failed: 'failed', pending: 'pending', stopped: 'stopped' }[status];
-  return key ? t(`status.${key}`) : t('status.running');
 }
 
 function humanizeLabel(text) {

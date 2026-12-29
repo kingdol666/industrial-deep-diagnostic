@@ -89,11 +89,11 @@ class CDP {
     });
   }
 
-  send(method, params = {}) {
+  send(method, params = {}, sessionId) {
     const id = ++this.nextId;
     return new Promise((res, rej) => {
       this.pending.set(id, { resolve: res, reject: rej });
-      this.ws.send(JSON.stringify({ id, method, params }));
+      this.ws.send(JSON.stringify({ id, method, params, sessionId }));
       setTimeout(() => {
         if (this.pending.has(id)) { this.pending.delete(id); rej(new Error(`CDP timeout: ${method}`)); }
       }, 30000).unref?.();
@@ -114,6 +114,43 @@ async function evaluate(cdp, expression) {
   });
   if (exceptionDetails) throw new Error(exceptionDetails.text || 'evaluate failed');
   return result?.value;
+}
+
+// Opaque sandboxed frames are deliberately inaccessible to application JS.
+// Inspect the report through its own CDP context, including Chrome's separate
+// iframe process, without adding a same-origin permission or a page bridge.
+async function inspectReport(cdp) {
+  const { result } = await cdp.send('Runtime.evaluate', {
+    expression: 'document.querySelector(\'[data-testid="report-html-frame"]\')',
+  });
+  if (!result.objectId) return null;
+  const { node } = await cdp.send('DOM.describeNode', { objectId: result.objectId, depth: 0 });
+  await cdp.send('Runtime.releaseObject', { objectId: result.objectId });
+  if (!node.frameId) return null;
+  const { targetInfos } = await cdp.send('Target.getTargets');
+  const separate = targetInfos.some(target => target.type === 'iframe' && target.targetId === node.frameId);
+  const { sessionId } = separate
+    ? await cdp.send('Target.attachToTarget', { targetId: node.frameId, flatten: true })
+    : {};
+  try {
+    const { executionContextId } = await cdp.send('Page.createIsolatedWorld', {
+      frameId: node.frameId, worldName: 'report-audit',
+    }, sessionId);
+    const snapshot = await cdp.send('Runtime.evaluate', {
+      contextId: executionContextId, returnByValue: true,
+      expression: `({
+        len: document.body?.innerText?.length || 0,
+        readyState: document.readyState,
+        origin: window.origin,
+        charts: document.querySelectorAll('.chart-canvas').length,
+        rendered: document.querySelectorAll('.chart-canvas canvas,.chart-canvas svg').length,
+        broken: [...document.images].filter(el => el.getAttribute('src') && el.complete && !el.naturalWidth).length,
+      })`,
+    }, sessionId);
+    return snapshot.result?.value;
+  } finally {
+    if (sessionId) await cdp.send('Target.detachFromTarget', { sessionId });
+  }
 }
 
 async function waitFor(cdp, expression, { timeout = 30000, label = expression } = {}) {
@@ -345,30 +382,26 @@ async function main() {
     if (hasHtmlTab) {
       await click(cdp, '[data-testid="report-tab-html-0"]');
       await waitFor(cdp, 'document.querySelector("[data-testid=\\"report-html-frame\\"]") !== null', { label: 'html iframe', timeout: 30000 });
-      // The report HTML pulls ECharts from CDNs (with fallbacks); a blocked
-      // network can delay the document. Poll instead of a fixed sleep.
+      // Local libraries and report figures may still be decoding.
       let frame = null;
       for (let i = 0; i < 60; i += 1) {
         frame = await evaluate(cdp, `(() => {
           const f = document.querySelector('[data-testid="report-html-frame"]');
           if (!f) return null;
           const r = f.getBoundingClientRect();
-          let len = -1;
-          let readyState = null;
-          try {
-            readyState = f.contentDocument?.readyState ?? null;
-            len = f.contentDocument?.body?.innerText?.length ?? -1;
-          } catch { len = -2; }
           return {
-            w: Math.round(r.width), h: Math.round(r.height), len, readyState,
+            w: Math.round(r.width), h: Math.round(r.height),
             sandbox: f.getAttribute('sandbox'),
-            src: String(f.getAttribute('src') || '').slice(0, 160),
+            isolated: f.contentDocument === null,
           };
         })()`);
-        if (frame && frame.len > 100) break;
+        if (frame) Object.assign(frame, await inspectReport(cdp).catch(err => ({ error: err.message })));
+        if (frame?.len > 100 && frame.readyState === 'complete' && frame.rendered >= frame.charts) break;
         await sleep(250);
       }
       check('D4/E4 HTML report iframe has content', !!frame && frame.w > 300 && frame.h > 300 && frame.len > 100, JSON.stringify(frame));
+      check('D4 sandbox origin isolated', frame?.isolated && frame.origin === 'null', JSON.stringify(frame));
+      check('D4 HTML report charts and figures rendered', frame?.broken === 0 && frame.rendered >= frame.charts, JSON.stringify(frame));
       await shot(cdp, '05-report-html.png');
     } else {
       check('D4/E4 HTML report tab present', false, 'no html tab for this run');

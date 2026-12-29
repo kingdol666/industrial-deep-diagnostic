@@ -67,6 +67,7 @@ const RUNTIME_BATTERY_ALLOWLIST = [
   '.claude/skills/industrial-doe-analyzer/tests/test_ontology_phase1.py',
   '.claude/skills/industrial-doe-analyzer/tests/test_phase2_stats.py',
   '.claude/skills/industrial-sentinel/tests/test_ontology_scope.py',
+  '.claude/skills/industrial-sentinel/tests/test_screen_report.py',
 ];
 
 // ── python runtime (shared uv project — same resolution as the skill docs) ──
@@ -91,6 +92,11 @@ steps.push({
   title: 'Backend test suite (app/backend)',
   cmd: npmCmd, args: ['test'], cwd: path.join(ROOT, 'app', 'backend'),
   skip: NO_BACKEND, why: BATTERIES_ONLY ? '--batteries-only' : (NO_BACKEND ? '--fast/--no-backend' : ''),
+});
+steps.push({
+  name: 'frontend-contracts', title: 'Workbench source selection, timestamps and bilingual UI',
+  cmd: NODE, args: ['--test', 'test/diagnosis-input.test.mjs', 'test/i18n.test.mjs'],
+  cwd: path.join(ROOT, 'app', 'frontend'), skip: BATTERIES_ONLY, why: '--batteries-only',
 });
 for (const [name, script, title] of [
   ['shared-scripts', 'scripts/test-shared-scripts.mjs', 'Shared-script safety tests (store / manifest / validate)'],

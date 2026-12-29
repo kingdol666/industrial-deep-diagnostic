@@ -21,8 +21,8 @@
         <div class="omp-card">
           <div class="omp-card-title">{{ $t('harness.baselineStatus') }}</div>
           <div class="omp-kv">
-            <div class="omp-kv-row"><span>{{ $t('harness.execStatus') }}</span><b>{{ run.baseline.status }}</b></div>
-            <div class="omp-kv-row"><span>{{ $t('harness.auditVerdict') }}</span><b>{{ run.baseline.verdict || '—' }}</b></div>
+            <div class="omp-kv-row"><span>{{ $t('harness.execStatus') }}</span><b>{{ getHarnessStatusLabel(run.baseline.status) }}</b></div>
+            <div class="omp-kv-row"><span>{{ $t('harness.auditVerdict') }}</span><b :title="run.baseline.verdict">{{ getVerdictLabel(run.baseline.verdict) || '—' }}</b></div>
             <div class="omp-kv-row"><span>{{ $t('harness.report') }}</span><b>{{ run.baseline.hasReport ? '✓' : '—' }}</b></div>
             <div class="omp-kv-row"><span>{{ $t('harness.html') }}</span><b>{{ run.baseline.hasHtml ? '✓' : '—' }}</b></div>
             <div class="omp-kv-row"><span>{{ $t('harness.diagnosis') }}</span><b>{{ run.baseline.hasDiagnosis ? '✓' : '—' }}</b></div>
@@ -33,7 +33,7 @@
           <div class="omp-card-title">{{ $t('harness.enhancementStatus') }}</div>
           <template v-if="run.enhancement">
             <div class="omp-kv">
-              <div class="omp-kv-row"><span>{{ $t('harness.enhStatus') }}</span><b>{{ run.enhancement.status || '—' }}</b></div>
+              <div class="omp-kv-row"><span>{{ $t('harness.enhStatus') }}</span><b>{{ getHarnessStatusLabel(run.enhancement.status) }}</b></div>
               <div class="omp-kv-row"><span>{{ $t('harness.dataFingerprint') }}</span><b class="mono">{{ shortHash(run.enhancement.data_sha256) }}</b></div>
               <div class="omp-kv-row"><span>{{ $t('harness.dataScale') }}</span><b>{{ run.enhancement.rows }} {{ $t('harness.rowsSuffix') }} × {{ run.enhancement.cols }} {{ $t('harness.colsSuffix') }}</b></div>
               <div class="omp-kv-row"><span>{{ $t('harness.artifactCoverage') }}</span><b>{{ enhancementDone }}/9</b></div>
@@ -81,13 +81,14 @@
             :key="r"
             class="btn btn-sm"
             :class="{ active: activeReport === r }"
+            :disabled="!hasReport(r)"
             @click="openReport(r)"
           >
             {{ { report: 'report.md', optimizer: 'optimizer.md', preflight: 'optimizer_preflight.md' }[r] }}
           </button>
         </div>
-        <div v-if="reportText" class="omp-markdown" v-html="renderedReport" />
-        <div v-else class="omp-muted">{{ $t('harness.selectDoc') }}</div>
+        <ReportMarkdown v-if="reportText" :content="reportText" :run="name" :path="activeReport === 'preflight' ? '05_review/optimizer_preflight.md' : activeReport + '.md'" />
+        <div v-else class="omp-muted">{{ reportKinds.some(hasReport) ? $t('harness.selectDoc') : $t('report.noArtifact') }}</div>
       </div>
       <div v-else class="omp-muted">{{ $t('harness.noReportCap') }}</div>
     </div>
@@ -96,14 +97,14 @@
     <div v-if="activeTab === 'html'" class="omp-panel">
       <div v-if="supports('html')">
         <div class="omp-report-tools">
-          <button class="btn btn-sm" :class="{ active: htmlMode === 'baseline' }" @click="htmlMode = 'baseline'">{{ $t('harness.baselineHtml') }}</button>
-          <button class="btn btn-sm" :class="{ active: htmlMode === 'enhanced' }" @click="htmlMode = 'enhanced'">{{ $t('harness.enhancedHtml') }}</button>
+          <button class="btn btn-sm" :class="{ active: htmlMode === 'baseline' }" :disabled="!run.baseline?.hasHtml" @click="htmlMode = 'baseline'">{{ $t('harness.baselineHtml') }}</button>
+          <button class="btn btn-sm" :class="{ active: htmlMode === 'enhanced' }" :disabled="!run.enhancement?.artifacts?.['enhanced-analysis.html']" @click="htmlMode = 'enhanced'">{{ $t('harness.enhancedHtml') }}</button>
         </div>
-        <iframe
+        <ReportFrame
           v-if="htmlSrc"
-          :src="htmlSrc"
-          class="omp-iframe"
-          sandbox="allow-scripts allow-same-origin"
+          :url="htmlSrc"
+          :run="name"
+          :path="htmlMode === 'enhanced' ? 'enhancement/enhanced-analysis.html' : run.baseline.htmlPath || 'diagnostic-report.html'"
           :title="`${harnessName} ${$t('harness.htmlReportTitle')}`"
         />
         <div v-else class="omp-muted">{{ $t('harness.noHtml') }}</div>
@@ -114,12 +115,14 @@
     <!-- ══ Enhancement (requires 'enhancement' capability) ══ -->
     <div v-if="activeTab === 'enhancement'" class="omp-panel">
       <div v-if="supports('enhancement')">
-        <div class="omp-enh-grid">
+        <div v-if="!run.enhancement" class="omp-muted">{{ $t('harness.noEnhancement') }}</div>
+        <div v-else class="omp-enh-grid">
           <button
             v-for="a in enhArtifacts"
             :key="a.kind"
             class="omp-enh-card"
             :class="{ active: activeEnh === a.kind }"
+            :disabled="run.enhancement.artifacts?.[a.file] === false"
             @click="openEnh(a.kind)"
           >
             <span class="omp-enh-name">{{ a.label }}</span>
@@ -128,22 +131,26 @@
         </div>
         <div v-if="enhContent" class="omp-enh-content">
           <pre v-if="isJsonView">{{ JSON.stringify(enhContent, null, 2).slice(0, 8000) }}</pre>
-          <div v-else class="omp-markdown" v-html="renderedEnh" />
+          <ReportMarkdown v-else :content="enhContent" :run="name" path="enhancement/enhanced_analysis.md" />
         </div>
       </div>
       <div v-else class="omp-muted">{{ $t('harness.noEnhCap') }}</div>
     </div>
   </div>
+  <div v-else-if="detailError" class="omp-error" role="alert">{{ detailError }}</div>
   <div v-else class="empty-state"><div class="spinner" /> {{ $t('harness.loadingDetail') }}</div>
 </template>
 
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue';
+import { getHarnessStatusLabel, getVerdictLabel } from '../../utils/diagnosisRun.js';
 import { useI18n } from 'vue-i18n';
+import { parseTimestamp } from '../../utils/time.js';
 import { api } from '../../api/index.js';
-import { renderMarkdown } from '../../utils/markdown.js';
+import ReportFrame from '../reports/ReportFrame.vue';
+import ReportMarkdown from '../reports/ReportMarkdown.vue';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const props = defineProps({
   name: { type: String, required: true },
@@ -192,6 +199,12 @@ function supports(cap) {
   return props.capabilities.includes(cap);
 }
 
+function hasReport(kind) {
+  if (!Array.isArray(run.value?.artifacts)) return true;
+  const key = kind === 'preflight' ? 'optimizer_preflight' : kind;
+  return run.value.artifacts.some(artifact => artifact.key === key);
+}
+
 const isJsonView = computed(() => activeEnh.value !== 'markdown');
 
 const enhancementDone = computed(() => {
@@ -199,43 +212,45 @@ const enhancementDone = computed(() => {
   return Object.values(run.value.enhancement.artifacts).filter(Boolean).length;
 });
 
-const renderedReport = computed(() => (reportText.value ? renderMarkdown(reportText.value) : ''));
-const renderedEnh = computed(() =>
-  enhContent.value && !isJsonView.value ? renderMarkdown(enhContent.value) : ''
-);
-
 function shortHash(h) {
   return h ? h.slice(0, 12) : '—';
 }
 
 function formatTime(iso) {
   try {
-    const locale = t('common.appName') === 'Industrial Deep Diagnostic' ? 'zh-CN' : 'en-US';
-    return new Date(iso).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+    return parseTimestamp(iso).toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' });
   } catch {
     return iso || '';
   }
 }
 
 async function openReport(kind) {
+  const name = props.name;
   activeReport.value = kind;
+  reportText.value = '';
   detailError.value = '';
   try {
-    const art = await api.harnessArtifact(props.harnessId, props.name, kind);
+    const art = await api.harnessArtifact(props.harnessId, name, kind);
+    if (name !== props.name || kind !== activeReport.value) return;
     reportText.value = art?.content || '';
   } catch (e) {
+    if (name !== props.name || kind !== activeReport.value) return;
     reportText.value = '';
     detailError.value = `${t('harness.readReportFailed')}${e.message}`;
   }
 }
 
 async function openEnh(kind) {
+  const name = props.name;
   activeEnh.value = kind;
+  enhContent.value = null;
   detailError.value = '';
   try {
-    const art = await api.harnessEnhancement(props.harnessId, props.name, kind);
+    const art = await api.harnessEnhancement(props.harnessId, name, kind);
+    if (name !== props.name || kind !== activeEnh.value) return;
     enhContent.value = art?.content ?? null;
   } catch (e) {
+    if (name !== props.name || kind !== activeEnh.value) return;
     enhContent.value = null;
     detailError.value = `${t('harness.readEnhFailed')}${e.message}`;
   }
@@ -255,7 +270,7 @@ async function loadHtml() {
   const available = htmlMode.value === 'enhanced' ? hasEnhanced : hasBaseline;
   if (!available) return;
   try {
-    htmlSrc.value = api.harnessHtmlUrl(props.harnessId, props.name, htmlMode.value);
+    htmlSrc.value = api.harnessHtmlUrl(props.harnessId, props.name, htmlMode.value) + '&raw=1';
   } catch (e) {
     detailError.value = `${t('harness.htmlLoadFailed')}${e.message}`;
   }
@@ -264,23 +279,39 @@ async function loadHtml() {
 watch(htmlMode, loadHtml);
 
 async function load() {
+  const name = props.name;
+  run.value = summary.value = enhContent.value = null;
+  reportText.value = htmlSrc.value = '';
   detailError.value = '';
   try {
-    run.value = await api.harnessRun(props.harnessId, props.name);
+    const detail = await api.harnessRun(props.harnessId, name);
+    if (name !== props.name) return;
+    run.value = detail;
+    activeReport.value = reportKinds.find(hasReport) || '';
+    activeEnh.value = detail.enhancement?.artifacts?.['deep_data_analysis.json'] ? 'deep'
+      : enhArtifacts.value.find(a => detail.enhancement?.artifacts?.[a.file])?.kind || '';
+    htmlMode.value = !detail.baseline?.hasHtml && detail.enhancement?.artifacts?.['enhanced-analysis.html'] ? 'enhanced' : 'baseline';
   } catch (e) {
+    if (name !== props.name) return;
     detailError.value = `${t('harness.loadRunFailed')}${e.message}`;
     return;
   }
   try {
-    summary.value = await api.harnessSummary(props.harnessId, props.name);
+    const result = await api.harnessSummary(props.harnessId, name);
+    if (name !== props.name) return;
+    summary.value = result;
   } catch {
+    if (name !== props.name) return;
     summary.value = null;
   }
-  if (supports('report')) await openReport(activeReport.value);
-  if (supports('enhancement')) await openEnh(activeEnh.value);
-  if (supports('html')) await loadHtml();
 }
 
+watch([run, activeTab], ([detail, tab]) => {
+  if (!detail) return;
+  if (tab === 'reports' && supports('report') && activeReport.value && !reportText.value) openReport(activeReport.value);
+  if (tab === 'enhancement' && supports('enhancement') && activeEnh.value && !enhContent.value) openEnh(activeEnh.value);
+  if (tab === 'html' && supports('html')) loadHtml();
+});
 watch(() => props.name, load);
 onMounted(load);
 </script>

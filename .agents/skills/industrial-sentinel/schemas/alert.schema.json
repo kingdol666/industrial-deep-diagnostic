@@ -30,6 +30,7 @@
       "properties": {
         "path": { "type": ["string", "null"] },
         "baseline_version": { "type": ["string", "null"] },
+        "history_csv_sha256": { "type": ["string", "null"] },
         "mode": { "enum": ["prior", "self"] },
         "generated_from": { "type": ["string", "null"] }
       }

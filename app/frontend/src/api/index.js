@@ -24,6 +24,24 @@ function handleUnauthorized() {
   window.dispatchEvent(new CustomEvent('auth:unauthorized'));
 }
 
+// Keep the diagnostic message and field details verbatim. Translate only the
+// stable correction hints from the line API service's typed error catalog.
+export function lineApiHint({ code, hint, details, param } = {}) {
+  if (typeof code !== 'string' || !code.startsWith('LINEAPI_') || !hint) return hint;
+  const key = 'lines.lineapi.hints.' + code.slice('LINEAPI_'.length);
+  if (!i18n.global.te(key)) return hint;
+  const name = details?.param || param;
+  let value = details?.allowed || details?.expected;
+  if (code === 'LINEAPI_PARAM_UNKNOWN' && !value) return hint;
+  if (code === 'LINEAPI_PARAM_REQUIRED' && !name) return hint;
+  if (code === 'LINEAPI_PARAM_INVALID') {
+    if (!name || !value) return hint;
+    const types = { '字符串': 'string', '数字': 'number', '布尔值 true/false': 'boolean', '枚举值': 'enum' };
+    if (Object.hasOwn(types, value)) value = i18n.global.t('lines.lineapi.editor.type.' + types[value]);
+  }
+  return i18n.global.t(key, { name, value });
+}
+
 /** API 错误：携带服务端 code / status / details / hint，供调用方做分支处理（如 409 版本冲突）。 */
 export class ApiError extends Error {
   constructor(message, { status, code, details, hint, retryable } = {}) {
@@ -33,7 +51,7 @@ export class ApiError extends Error {
     this.code = code;
     this.details = details;
     // Typed service errors (line API): how serious, and how to correct it.
-    this.hint = hint;
+    this.hint = lineApiHint({ code, details, hint });
     this.retryable = retryable;
   }
 }
@@ -56,6 +74,9 @@ async function requestEnvelope(path, options = {}) {
     // that produced it. Revalidate every API GET.
     cache: 'no-cache',
     ...options,
+  }).catch((err) => {
+    if (!(err instanceof TypeError)) throw err;
+    throw new ApiError(i18n.global.t('common.networkError'), { code: 'NETWORK_ERROR' });
   });
   let data;
   try {
@@ -66,11 +87,11 @@ async function requestEnvelope(path, options = {}) {
   }
   if (res.status === 401) {
     handleUnauthorized();
-    throw new ApiError(data.error || msg('ontology.authRequired', 'Authentication failed — please sign in again'),
+    throw new ApiError(data.code === 'AUTH_INVALID_CREDENTIALS' ? i18n.global.t('auth.invalidCredentials') : i18n.global.t('ontology.authRequired'),
       { status: 401, code: data.code });
   }
   if (!data.success) {
-    throw new ApiError(data.error || 'Request failed', {
+    throw new ApiError(data.error || i18n.global.t('common.requestFailed'), {
       status: res.status, code: data.code, details: data.details,
       hint: data.hint, retryable: data.retryable,
     });
@@ -116,19 +137,11 @@ export const api = {
     const formData = new FormData();
     for (const f of files) formData.append('files', f);
     const query = folder ? `?folder=${encodeURIComponent(folder)}` : '';
-    return fetch(`${BASE}/files/data/upload${query}`, {
+    return request(`/files/data/upload${query}`, {
       method: 'POST',
-      // Multipart: let the browser set the boundary; the session cookie rides
-      // along same-origin.
+      // Multipart: let the browser set the boundary.
+      headers: {},
       body: formData,
-    }).then(async (r) => {
-      const d = await r.json();
-      if (r.status === 401) {
-        handleUnauthorized();
-        throw new Error(d.error || msg('ontology.authRequired', 'Authentication failed — please sign in again'));
-      }
-      if (!d.success) throw new Error(d.error);
-      return d.data;
     });
   },
   readFile: (path) => request(`/files/data/file/${encodeURIComponent(path)}`),

@@ -112,4 +112,60 @@ test('OMP cards expose only the reviewed summary after report repair, scoped to 
   });
   write('render_manifest.json', { conclusion: { plain_language: 'unreviewed edit' } });
   assert.deepEqual(getOmpSummary(name, owner), pending);
+
+  await t.test('specialist cards, details and both HTML endpoints use the primary report and actual terminal status', async t => {
+    const { authGuard } = await import('../src/middleware/auth.middleware.mjs');
+    const { default: harness } = await import('../src/routes/harness.routes.mjs');
+    const { default: omp } = await import('../src/routes/omp.routes.mjs');
+    const app = express();
+    app.use('/api', authGuard);
+    app.use('/api/harness', harness);
+    app.use('/api/omp', omp);
+    const server = app.listen(0, '127.0.0.1');
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    await once(server, 'listening');
+    const get = (path, viewer = alice) => fetch(`http://127.0.0.1:${server.address().port}/api/${path}`, {
+      headers: { Authorization: `Bearer ${viewer.session_token}` },
+    });
+    const root = 'harness/omp/runs';
+    const html = '<img src="./chart.png"><img src="../figures/a.png">';
+    const update = db.prepare('UPDATE diagnostic_runs SET analysis_intent = ?, status = ? WHERE run_id = ?');
+    const detail = async () => (await (await get(`${root}/${name}`)).json()).data;
+    write('run_manifest.json', { status: 'completed' });
+    write('advisory/improvement_advisory.html', 'secondary chapter');
+    for (const [intent, path] of [
+      ['stability-report', 'line_report/line_stability_report.html'],
+      ['quick-screen', 'sentinel/quick_screen_report.html'],
+      ['auto', 'line_report/line_stability_report.html'],
+    ]) {
+      if (intent === 'auto') write('auto_route_decision.json', { selected_intent: 'stability-report' });
+      write(path, html);
+      update.run(intent, 'completed', name);
+      const [card] = (await (await get(root)).json()).data;
+      assert.equal(card.baseline_status, 'completed');
+      assert.equal(card.verdict, null);
+      assert.equal(card.has_html, true);
+      assert.equal(card.html_path, path);
+      const runDetail = await detail();
+      assert.equal(runDetail.baseline.htmlPath, path);
+      assert.equal(runDetail.artifacts.find(a => a.key === 'html').path, path);
+      for (const prefix of [root, 'omp/runs']) {
+        const url = `${prefix}/${name}/html`;
+        const res = await get(url);
+        assert.match(res.headers.get('content-security-policy'), /sandbox allow-scripts/);
+        const base = `/api/files/workspace/asset/${name}/`;
+        assert.equal(await res.text(), `<img src="${base}${dirname(path)}/chart.png"><img src="${base}figures/a.png">`);
+        assert.equal(await (await get(url + '?raw=1')).text(), html);
+        assert.equal((await get(url, bob)).status, 404);
+      }
+    }
+    update.run('quick-screen', 'failed', name);
+    assert.equal((await detail()).baseline.status, 'failed');
+    update.run('quick-screen', 'running', name);
+    assert.equal((await detail()).baseline.status, 'in_progress');
+    update.run('deep-diagnosis', 'completed', name);
+    write('optimizer.md', 'CONDITIONAL');
+    assert.equal((await detail()).baseline.status, 'report_ready');
+    assert.equal((await detail()).baseline.htmlPath, 'diagnostic-report.html');
+  });
 });

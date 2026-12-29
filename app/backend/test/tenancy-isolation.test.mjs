@@ -282,6 +282,27 @@ describe('run isolation — user B gets 404 on user A runs', () => {
 });
 
 describe('workspace artifacts follow the run owner', () => {
+  test('nested HTML is sandboxed and token-free, raw mode preserves the original', async () => {
+    const ws = aliceRun.workspace;
+    const folder = join(RUNS_DIR, ws, 'nested');
+    mkdirSync(folder, { recursive: true });
+    const html = '<!doctype html><a href="#data">数据</a><img src=\'../figures/a.png\'><script>let src="x.png"</script>';
+    writeFileSync(join(folder, 'view.html'), html);
+    const path = `/api/files/workspace/asset/${ws}/nested/view.html`;
+    const get = (suffix, token) => fetch(BASE + path + suffix, { headers: { Authorization: `Bearer ${token}` } });
+    const response = await get('', tok.alice);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-security-policy'), /sandbox allow-scripts allow-modals;/);
+    assert.match(response.headers.get('cache-control'), /no-store/);
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(await response.text(), html.replace('../figures/', `/api/files/workspace/asset/${ws}/figures/`));
+    const raw = await get('?raw=1', tok.alice);
+    assert.equal(raw.status, 200);
+    assert.match(raw.headers.get('content-security-policy'), /sandbox/);
+    assert.equal(await raw.text(), html);
+    assert.equal((await get('?raw=1', tok.bob)).status, 404);
+  });
+
   test('bob is denied report/files/html/asset/preview/chart-data of alice\'s workspace', async () => {
     const ws = aliceRun.workspace;
     assert.ok(ws, 'a run dir name is available');

@@ -14,7 +14,7 @@ import {
   listWorkspaceRuns, getWorkspaceReport, getWorkspaceOptimizer,
   listWorkspaceFiles, listWorkspaceHtml, getWorkspaceAsset, readDataFile, isSystemDatabaseFile,
 } from '../services/files.service.mjs';
-import { rewriteHtmlAssetUrls, callerToken, isHtmlContentType } from '../utils/html-assets.mjs';
+import { rewriteHtmlAssetUrls, protectReport, isHtmlContentType } from '../utils/html-assets.mjs';
 import { sanitizeFileName } from '../utils/pathGuard.mjs';
 import { userRateLimit } from '../services/tenancy.mjs';
 import logger from '../utils/logger.mjs';
@@ -260,13 +260,13 @@ router.get('/workspace/asset/:runName/*', async (req, res) => {
     res.setHeader('Content-Type', asset.contentType);
     if (!req.user) res.setHeader('Cache-Control', `public, max-age=${dataConfig.asset_cache_max_age}`);
 
-    // A generated report references its figures with run-relative paths. This
-    // route has no static handler, so those URLs must be rewritten before the
-    // document reaches the browser — and the token forwarded, because the
-    // resulting <img> requests cannot carry an Authorization header.
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (asset.ext === '.svg') protectReport(res);
     if (isHtmlContentType(asset.contentType)) {
+      protectReport(res);
+      if (req.query.raw === '1') return res.send(asset.content);
       const html = asset.content.toString('utf8');
-      return res.send(rewriteHtmlAssetUrls(html, req.params.runName, callerToken(req)));
+      return res.send(rewriteHtmlAssetUrls(html, req.params.runName, req.params[0]));
     }
 
     res.send(asset.content);

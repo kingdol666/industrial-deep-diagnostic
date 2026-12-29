@@ -6,8 +6,8 @@
     <span class="app-boot-label">{{ $t('auth.booting') }}</span>
   </div>
   <AuthView v-else-if="!authed" :boot-notice="authNotice" @authed="onAuthed" />
-  <div v-else :class="['app-shell', { 'app-shell-collapsed': sidebarCollapsed, 'app-shell-nav-open': mobileNavOpen }]">
-    <aside class="app-sidebar">
+  <div v-else :class="['app-shell', { 'app-shell-collapsed': sidebarCollapsed && !compactNav, 'app-shell-nav-open': mobileNavOpen }]">
+    <aside ref="sidebar" class="app-sidebar">
       <div class="app-brand">
         <div class="app-brand-mark">ID</div>
         <div class="app-brand-copy">
@@ -18,17 +18,23 @@
         <!-- Phone only: the rail becomes a command bar and the nav lives
              behind this toggle, so content is not pushed below a 500px band. -->
         <button
+          ref="navToggle"
           class="app-nav-toggle"
           type="button"
+          aria-controls="app-nav app-controls"
           :aria-expanded="mobileNavOpen"
+          :aria-label="mobileNavOpen ? $t('sidebar.collapseSidebar') : $t('sidebar.expandSidebar')"
           :title="mobileNavOpen ? $t('sidebar.collapseSidebar') : $t('sidebar.expandSidebar')"
-          @click="mobileNavOpen = !mobileNavOpen"
+          @click="toggleNav"
         >
           <span class="app-nav-toggle-bars" aria-hidden="true"></span>
         </button>
         <button
           class="app-sidebar-toggle"
           type="button"
+          aria-controls="app-nav"
+          :aria-expanded="!sidebarCollapsed"
+          :aria-label="sidebarCollapsed ? $t('sidebar.expandSidebar') : $t('sidebar.collapseSidebar')"
           :title="sidebarCollapsed ? $t('sidebar.expandSidebar') : $t('sidebar.collapseSidebar')"
           @click="toggleSidebar"
         >
@@ -36,16 +42,18 @@
         </button>
       </div>
 
-      <nav class="app-nav" :aria-label="$t('sidebar.primaryNav')">
+      <nav id="app-nav" class="app-nav" :aria-label="$t('sidebar.primaryNav')">
         <button
           v-for="tab in visibleTabs"
           :key="tab.key"
           :data-testid="`nav-${tab.key}`"
           :class="['app-nav-item', { active: currentTab === tab.key }]"
           :title="tab.label"
+          :aria-label="tab.label"
+          :aria-current="currentTab === tab.key ? 'page' : null"
           @click="selectTab(tab.key)"
         >
-          <span class="app-nav-icon">{{ tab.icon }}</span>
+          <span class="app-nav-icon" aria-hidden="true">{{ tab.icon }}</span>
           <span class="app-nav-copy">
             <span class="app-nav-label">{{ tab.label }}</span>
             <span class="app-nav-caption">{{ tab.caption }}</span>
@@ -53,26 +61,34 @@
         </button>
       </nav>
 
-      <div class="app-sidebar-footer">
+      <div id="app-controls" class="app-sidebar-footer">
         <div v-if="authUser" class="app-userbox">
           <div class="app-userbox-info">
             <button class="app-userbox-name" type="button" data-testid="open-settings" :title="$t('tabs.settings.title')" @click="selectTab('settings')">{{ authUser.username }}</button>
             <span class="app-userbox-role">{{ authUser.role === 'admin' ? $t('auth.roleAdmin') : $t('auth.roleUser') }}</span>
           </div>
-          <button class="app-userbox-logout" data-testid="logout" type="button" :title="$t('auth.logoutTitle')" @click="logout">{{ $t('auth.logout') }}</button>
+          <button class="app-userbox-logout" data-testid="logout" type="button" :title="$t('auth.logoutTitle')" :aria-label="$t('auth.logout')" @click="logout">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M10 4H4v16h6M9 12h12m-5-5 5 5-5 5"/>
+            </svg>
+            <span>{{ $t('auth.logout') }}</span>
+          </button>
         </div>
 
         <!-- 执行引擎选择：真下拉列表。14 个引擎全部列出；启动探测判定的
              不可用引擎置灰禁选（探针错误进 title），可用的原生承载诊断与
              聊天。面板向上弹出（选择器位于侧栏底部），点击外部 / Esc 关闭。 -->
-        <div ref="engineBox" class="app-engine" :class="{ open: engineListOpen }">
+        <div ref="engineBox" class="app-engine" :class="{ open: engineListOpen }" @keydown="onEngineKeydown">
           <button
+            ref="engineToggle"
             type="button"
             class="app-engine-current"
             :aria-expanded="engineListOpen"
+            :aria-controls="engineListOpen ? 'app-engine-menu' : null"
+            :aria-label="[$t('sidebar.engine'), activeHarnessMeta.name, isHarnessOffline(harness) ? $t('sidebar.offline') : $t('sidebar.ready')].join(' · ')"
             aria-haspopup="listbox"
             :title="harnessTitle(activeHarnessMeta)"
-            @click="engineListOpen = !engineListOpen"
+            @click="toggleEngineList"
           >
             <span class="app-engine-icon">{{ harnessIcon(activeHarnessMeta) }}</span>
             <span class="app-engine-copy">
@@ -85,12 +101,13 @@
             <span class="app-engine-caret">{{ engineListOpen ? '▾' : '▴' }}</span>
           </button>
 
-          <div v-if="engineListOpen" class="app-engine-menu ip-scroll" role="listbox" :aria-label="$t('sidebar.engine')">
+          <div v-if="engineListOpen" id="app-engine-menu" class="app-engine-menu ip-scroll" role="listbox" :aria-label="$t('sidebar.engine')">
             <button
               v-for="h in harnessList"
               :key="h.id"
               type="button"
               role="option"
+              tabindex="-1"
               class="app-engine-row"
               :class="{ active: harness === h.id, offline: isHarnessOffline(h.id) }"
               :disabled="isHarnessOffline(h.id)"
@@ -119,6 +136,7 @@
           <button
             class="app-lang-toggle"
             type="button"
+            :aria-label="$t('lang.switchTo')"
             :title="$t('lang.switchTo')"
             @click="onToggleLocale"
           >
@@ -128,12 +146,13 @@
       </div>
     </aside>
 
+    <div v-if="mobileNavOpen" class="app-nav-scrim" aria-hidden="true" @click="closeNav"></div>
     <section class="app-body">
       <header class="app-topbar">
         <div class="app-topbar-copy">
           <div class="app-topbar-kicker">{{ activeTabMeta.kicker }}</div>
-          <h1 class="app-topbar-title">{{ activeTabMeta.title }}</h1>
-          <p class="app-topbar-subtitle">{{ activeTabMeta.description }}</p>
+          <h1 class="app-topbar-title" :title="activeTabMeta.title">{{ activeTabMeta.title }}</h1>
+          <p class="app-topbar-subtitle" :title="activeTabMeta.description">{{ activeTabMeta.description }}</p>
         </div>
 
         <div class="app-topbar-meta">
@@ -141,11 +160,11 @@
             <span class="app-pill-dot" :class="wsStatusClass"></span>
             {{ wsStatusText }}
           </span>
-          <span class="app-pill app-pill-soft" data-testid="app-version">{{ appVersion }}</span>
+          <span v-if="appVersion" class="app-pill app-pill-soft" data-testid="app-version">{{ appVersion }}</span>
         </div>
       </header>
 
-      <main :class="['app-content', contentClass]">
+      <main ref="content" tabindex="-1" :class="['app-content', contentClass]">
         <div v-if="currentTab === 'data'" class="app-view-frame">
           <p v-if="intendedLineId" class="line-data-hint">{{ $t('lines.pickLineFirst') }}</p>
           <DataBrowser
@@ -163,6 +182,7 @@
           :harness-name="activeHarnessMeta.name"
           :initial-line-id="intendedLineId"
           :initial-source-id="intendedSourceId"
+          :initial-source-range="intendedSourceRange"
           @started="onDiagnosisStarted"
           @view-report="onViewReport"
           @go-data="selectTab('data')"
@@ -176,6 +196,7 @@
           <ReportViewer
             :auto-run-id="autoOpenRunId"
             :target-run-name="openReportPath"
+            :target-html-path="openHtmlPath"
           />
         </div>
 
@@ -197,7 +218,7 @@
         </div>
 
         <div v-else-if="currentTab === 'lineapi'" class="app-view-frame">
-          <LineApiToolsPage @use-in-diagnosis="onPrepareLineRun($event.lineId, $event.sourceId)" />
+          <LineApiToolsPage @use-in-diagnosis="onPrepareLineRun($event.lineId, $event.sourceId, $event.sourceRange)" />
         </div>
 
         <div v-else-if="currentTab === 'history'" class="app-view-frame">
@@ -241,12 +262,13 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, onErrorCaptured, defineAsyncComponent } from 'vue';
+import { ref, computed, nextTick, watch, onMounted, onUnmounted, onErrorCaptured, defineAsyncComponent } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useDiagnosisRealtimeStore } from './stores/diagnosisRealtimeStore.js';
 import { api } from './api/index.js';
 import AuthView from './components/auth/AuthView.vue';
 import { toggleLocale } from './i18n/index.js';
+import { reportDirectoryName } from './utils/diagnosisInput.js';
 
 // ─── F2b：视图级代码分割 ───
 // 每个视图独立 chunk：首屏（登录/数据页）不再为九个页面的依赖买单（ECharts
@@ -279,13 +301,14 @@ const authed = ref(false);
 const authReady = ref(false);   // /me 探针是否已出结果（false → 渲染启动态）
 const authUser = ref(null);
 const authNotice = ref('');     // 非 401 启动失败的原因，展示在登录页
-// 顶栏徽标 = 版本登记（/api/versions）里最新的一条；未取到时用构建默认。
-const appVersion = ref('v4.3.0');
+// Only a release confirmed by this deployment belongs in the badge.
+const appVersion = ref('');
 async function refreshVersionBadge() {
+  appVersion.value = '';
   try {
     const data = await api.listVersions();
     if (data?.current?.version) appVersion.value = `v${data.current.version}`;
-  } catch { /* 未登录或接口不可用：保留构建默认 */ }
+  } catch { /* Version registry unavailable. */ }
 }
 
 function onAuthed(user) {
@@ -362,6 +385,7 @@ async function bootAuth() {
     authReady.value = true;
   }
   if (authed.value) {
+    refreshVersionBadge();
     refreshHarnesses(openModeHarnesses);
     init();
   } else if (failure && failure.status !== 401) {
@@ -397,11 +421,20 @@ const intendedLineId = ref('');
 // Handed over together with the line by the API-tool test bench: the workbench
 // pre-selects this online tool instead of the line's default set.
 const intendedSourceId = ref('');
+const intendedSourceRange = ref(null);
 const knowledgeVersionReceipts = ref([]);
 const autoOpenRunId = ref(null);
 const openReportPath = ref(null);
+const openHtmlPath = ref('');
+const sidebar = ref(null);
+const content = ref(null);
+const navToggle = ref(null);
+const engineToggle = ref(null);
 const sidebarCollapsed = ref(false);
-const mobileNavOpen = ref(false);   // phones only: nav drawer
+// Match the CSS compact rail on narrow tablets and short landscape screens.
+const compactMedia = window.matchMedia('(max-width: 900px), (max-height: 480px)');
+const compactNav = ref(compactMedia.matches);
+const mobileNavOpen = ref(false);
 const engineListOpen = ref(false);
 const engineBox = ref(null);
 const harness = ref('claude'); // default engine id; list refreshed from registry
@@ -560,21 +593,62 @@ function selectHarness(next) {
     localStorage.setItem('idd.harness', next);
   } catch {}
   engineListOpen.value = false;
-  if (activeHarnessSupportsRuns.value) {
+  engineToggle.value?.focus();
+  // Switching engines must not discard an unfinished workbench form or chat.
+  if (activeHarnessSupportsRuns.value && !['diagnose', 'chat'].includes(currentTab.value)) {
     currentTab.value = 'omp';
   } else if (currentTab.value === 'omp') {
     currentTab.value = 'diagnose';
   }
+  if (mobileNavOpen.value) closeNav();
 }
 
-// 下拉的关闭语义：点击面板外 / Esc 收起。监听器常驻但先做廉价短路，
-// 面板未打开时直接返回。
-function onGlobalPointerDown(e) {
+async function toggleEngineList() {
+  engineListOpen.value = !engineListOpen.value;
   if (!engineListOpen.value) return;
-  if (engineBox.value && !engineBox.value.contains(e.target)) engineListOpen.value = false;
+  await nextTick();
+  const list = engineBox.value;
+  const option = list?.querySelector('.app-engine-row.active:enabled') || list?.querySelector('.app-engine-row:enabled');
+  option?.focus({ preventScroll: true });
+  (option || list?.querySelector('.app-engine-menu'))?.scrollIntoView({ block: 'nearest' });
+}
+
+function onEngineKeydown(event) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  if (!engineListOpen.value) return toggleEngineList();
+  const options = Array.from(engineBox.value.querySelectorAll('.app-engine-row:enabled'));
+  if (!options.length) return;
+  const index = options.indexOf(event.target);
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+    : (index + (event.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length;
+  options[next].focus();
+}
+
+function onOutsideInteraction(e) {
+  if (engineListOpen.value && !engineBox.value?.contains(e.target)) engineListOpen.value = false;
+  if (e.type === 'focusin' && mobileNavOpen.value && !sidebar.value?.contains(e.target)) {
+    mobileNavOpen.value = false;
+  }
 }
 function onGlobalKeydown(e) {
-  if (engineListOpen.value && e.key === 'Escape') engineListOpen.value = false;
+  if (e.key !== 'Escape') return;
+  if (engineListOpen.value) {
+    engineListOpen.value = false;
+    engineToggle.value?.focus();
+  } else if (mobileNavOpen.value) closeNav();
+}
+
+function closeNav() {
+  engineListOpen.value = false;
+  mobileNavOpen.value = false;
+  navToggle.value?.focus({ preventScroll: true });
+}
+
+function toggleNav() {
+  if (mobileNavOpen.value) return closeNav();
+  mobileNavOpen.value = true;
+  nextTick(() => sidebar.value?.querySelector('.app-nav-item.active')?.focus());
 }
 
 function toggleSidebar() {
@@ -591,15 +665,25 @@ function toggleSidebar() {
  */
 function selectTab(key) {
   currentTab.value = key;
-  mobileNavOpen.value = false;
+  if (mobileNavOpen.value) closeNav();
 }
 
-// The drawer is meaningless once the viewport is wide enough for the rail.
-// Without this, resizing up and back down leaves the nav stuck open.
+watch(currentTab, (next, previous) => {
+  // A test-bench hand-off is for one visit. Never let a stale API override
+  // the local file selected for a later task.
+  if (previous === 'diagnose' && next !== 'diagnose') {
+    intendedSourceId.value = '';
+    intendedSourceRange.value = null;
+  }
+  content.value?.scrollTo(0, 0);
+  if (!compactNav.value) sidebar.value?.querySelector('.app-nav-item.active')?.scrollIntoView({ block: 'nearest' });
+}, { flush: 'post' });
+
 function onViewportResize() {
-  if (window.innerWidth > PHONE_MAX && mobileNavOpen.value) mobileNavOpen.value = false;
+  compactNav.value = compactMedia.matches;
+  mobileNavOpen.value = false;
+  engineListOpen.value = false;
 }
-const PHONE_MAX = 700;
 
 function onToggleLocale() {
   toggleLocale();
@@ -608,9 +692,14 @@ function onToggleLocale() {
 function clearLineWorkspace() {
   intendedLineId.value = '';
   intendedSourceId.value = '';
+  intendedSourceRange.value = null;
   knowledgeVersionReceipts.value = [];
   analysisTarget.value = null;
   autoOpenRunId.value = null;
+  openReportPath.value = null;
+  openHtmlPath.value = '';
+  mobileNavOpen.value = false;
+  engineListOpen.value = false;
 }
 
 /**
@@ -618,9 +707,12 @@ function clearLineWorkspace() {
  * online tool pre-selected (the API-tool test bench's "use in diagnosis").
  * With a tool the workbench can start right away, so it opens on "diagnose".
  */
-function onPrepareLineRun(lineId, sourceId = '') {
+function onPrepareLineRun(lineId, sourceId = '', sourceRange = null) {
+  // An explicit API hand-off must never inherit the previous local dataset.
+  if (sourceId) analysisTarget.value = null;
   intendedLineId.value = lineId;
   intendedSourceId.value = sourceId || '';
+  intendedSourceRange.value = sourceId ? sourceRange : null;
   autoOpenRunId.value = null;
   selectTab(analysisTarget.value || intendedSourceId.value ? 'diagnose' : 'data');
 }
@@ -644,51 +736,50 @@ function onSelectFiles(files) {
 }
 
 function onDiagnosisStarted(runId) {
+  openReportPath.value = null;
+  openHtmlPath.value = '';
   autoOpenRunId.value = runId;
 }
 
 function onContinueRun(runId) {
-  autoOpenRunId.value = runId;
+  onDiagnosisStarted(runId);
   currentTab.value = 'diagnose';
 }
 
-// report_path is persisted with the platform separator (backslashes on
-// Windows). Splitting on '/' alone made the run-dir segment undefined there,
-// so the Report button landed on the run list instead of the opened report.
-function runDirFromReportPath(reportPath) {
-  const parts = String(reportPath || '').split(/[/\\]/);
-  return parts[parts.length - 2] || '';
-}
-
 function onViewReport(reportPath) {
-  if (reportPath) openReportPath.value = runDirFromReportPath(reportPath);
-  currentTab.value = 'reports';
+  onOpenReport(reportPath);
 }
 
-function onOpenReport(reportPath) {
-  if (reportPath) openReportPath.value = runDirFromReportPath(reportPath);
+function onOpenReport(reportPath, htmlPath = '') {
+  autoOpenRunId.value = null;
+  openReportPath.value = reportDirectoryName(reportPath) || null;
+  openHtmlPath.value = htmlPath;
   currentTab.value = 'reports';
 }
 
 // 产线记忆 → 溯源 run:直接用 runId 打开 Reports（ReportViewer 的 auto-run-id）。
 function onOpenRun(runId) {
-  if (runId) autoOpenRunId.value = runId;
+  openReportPath.value = null;
+  openHtmlPath.value = '';
+  autoOpenRunId.value = runId || null;
   currentTab.value = 'reports';
 }
 
 onMounted(() => {
   loadSidebarState();
   window.addEventListener('auth:unauthorized', onUnauthorized);
-  window.addEventListener('resize', onViewportResize);
-  document.addEventListener('pointerdown', onGlobalPointerDown);
+  compactMedia.addEventListener('change', onViewportResize);
+  document.addEventListener('pointerdown', onOutsideInteraction);
+  document.addEventListener('focusin', onOutsideInteraction);
   document.addEventListener('keydown', onGlobalKeydown);
   // 会话判定异步进行：探针返回前保持启动态，返回后才决定登录页 / 控制台。
   bootAuth();
 });
 onUnmounted(() => {
   window.removeEventListener('auth:unauthorized', onUnauthorized);
-  window.removeEventListener('resize', onViewportResize);
-  document.removeEventListener('pointerdown', onGlobalPointerDown);
+  compactMedia.removeEventListener('change', onViewportResize);
+  document.removeEventListener('pointerdown', onOutsideInteraction);
+  document.removeEventListener('focusin', onOutsideInteraction);
   document.removeEventListener('keydown', onGlobalKeydown);
   teardown();
 });

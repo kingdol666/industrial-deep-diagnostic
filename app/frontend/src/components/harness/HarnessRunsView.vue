@@ -61,10 +61,11 @@
       >
         <div class="omp-run-card-head">
           <div class="omp-run-badges">
-            <span class="omp-status" :class="statusClass(run)">{{ statusText(run) }}</span>
-            <span v-if="run.verdict" class="badge" :class="verdictClass(run.verdict)">{{ run.verdict }}</span>
+            <span class="omp-status" :class="statusClass(run)">{{ getHarnessStatusLabel(run.baseline_status) }}</span>
+            <span v-if="run.has_html" class="badge badge-blue" :title="run.html_path">HTML</span>
+            <span v-if="run.verdict" class="badge" :class="verdictClass(run.verdict)" :title="run.verdict">{{ getVerdictLabel(run.verdict) }}</span>
             <span v-if="run.enhancement_status" class="badge" :class="enhClass(run.enhancement_status)">
-              E:{{ run.enhancement_status.replace('READY', 'R').replace('_WITH_WARNINGS', '±') }}
+              {{ getHarnessStatusLabel(run.enhancement_status) }}
             </span>
           </div>
           <div class="omp-run-meta">
@@ -92,11 +93,13 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue';
+import { getHarnessStatusLabel, getVerdictLabel } from '../../utils/diagnosisRun.js';
 import { useI18n } from 'vue-i18n';
+import { parseTimestamp } from '../../utils/time.js';
 import { api } from '../../api/index.js';
 import HarnessRunDetail from './HarnessRunDetail.vue';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const props = defineProps({
   harnessId: { type: String, required: true },
@@ -119,7 +122,7 @@ const runsDirLabel = computed(() => {
 });
 const runCountLabel = computed(() => health.value.meta?.run_count ?? 0);
 
-const completedCount = computed(() => runs.value.filter((r) => r.verdict === 'ENDORSED').length);
+const completedCount = computed(() => runs.value.filter(r => r.baseline_status === 'completed').length);
 const enhancedCount = computed(() => runs.value.filter((r) => r.enhancement_status).length);
 const withHtmlCount = computed(() => runs.value.filter((r) => r.has_html).length);
 
@@ -137,19 +140,6 @@ function statusClass(run) {
   return 'st-init';
 }
 
-function statusText(run) {
-  const keyMap = {
-    completed: 'status_completed',
-    report_ready: 'status_report_ready',
-    diagnosed: 'status_diagnosed',
-    in_progress: 'status_in_progress',
-    initialized: 'status_initialized',
-    unknown: 'status_unknown',
-  };
-  const key = keyMap[run.baseline_status];
-  return key ? t(`harness.${key}`) : run.baseline_status;
-}
-
 function verdictClass(v) {
   return { ENDORSED: 'badge-green', CONDITIONAL: 'badge-yellow', REJECTED: 'badge-red' }[v] || 'badge-blue';
 }
@@ -163,9 +153,8 @@ function enhClass(s) {
 
 function formatTime(iso) {
   if (!iso) return '—';
-  const d = new Date(iso);
-  const locale = t('common.appName') === 'Industrial Deep Diagnostic' ? 'zh-CN' : 'en-US';
-  return d.toLocaleString(locale, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const d = parseTimestamp(iso);
+  return d.toLocaleString(locale.value, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
 async function load() {

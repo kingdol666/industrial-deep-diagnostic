@@ -4,12 +4,13 @@ import logger from '../utils/logger.mjs';
 
 const router = Router();
 
-router.get('/chart-data/:runDirName([a-zA-Z0-9_-]+)', (req, res) => {
+router.get('/chart-data/:runDirName([a-zA-Z0-9_.-]+)', async (req, res) => {
   try {
     const { runDirName } = req.params;
     // Viewer-scoped: a run dir owned by someone else (or an unowned one) reads
     // as null, exactly like a missing directory.
-    const chartData = getRunChartData(runDirName, req.user);
+    const chartData = await getRunChartData(runDirName, req.user);
+    res.setHeader('Cache-Control', 'private, no-store');
     // Return 200 with null data when the run exists but has no chart artifacts.
     // Using 404 here caused browser console noise on every report open;
     // the frontend already handles null/empty gracefully (shows no charts).

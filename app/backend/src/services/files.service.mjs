@@ -47,7 +47,7 @@ function resolveRunDir(runName) {
 // No matching row → NULL semantics: the directory is unowned/legacy and only an
 // admin may read it.
 const runByWorkspaceName = db.prepare(`
-  SELECT run_id, name, workspace_path, owner_user_id
+  SELECT run_id, name, workspace_path, owner_user_id, status, analysis_intent
   FROM diagnostic_runs
   WHERE run_id = @runName OR name = @runName
      OR workspace_path = @rel OR workspace_path = @relBackslash OR workspace_path = @abs

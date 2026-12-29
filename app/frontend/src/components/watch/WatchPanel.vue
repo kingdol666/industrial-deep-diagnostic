@@ -106,6 +106,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { parseTimestamp } from '../../utils/time.js';
 import { api } from '../../api/index.js';
 import IncidentBoard from './IncidentBoard.vue';
 import WatchSessionThread from './WatchSessionThread.vue';
@@ -116,7 +117,7 @@ const props = defineProps({
   lineName: { type: String, default: '' },
   canManage: { type: Boolean, default: false },
 });
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const TEMPLATE_VARS = ['line_name', 'window_from', 'window_to', 'window_rows', 'session_digest', 'date'];
 const templateVars = TEMPLATE_VARS;
@@ -177,8 +178,8 @@ const unknownLabelText = computed(() => unknownVars.value.map((v) => varLabel(v)
 
 function formatTime(iso) {
   if (!iso) return '—';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+  const d = parseTimestamp(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(locale.value);
 }
 
 function applyPolicy(policy) {

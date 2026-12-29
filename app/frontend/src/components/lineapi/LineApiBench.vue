@@ -196,7 +196,7 @@
               <!-- No exchange at all (definition, parameter, credential, policy): say so, an upstream error looks different. -->
               <p v-if="!debug?.http" class="hint warn">{{ $t('lines.lineapi.bench.result.notSent') }}</p>
               <p v-if="result.hint || result.retryable !== undefined" class="hint" data-testid="lineapi-bench-hint">
-                {{ result.hint }}<template v-if="result.retryable !== undefined"> · {{ $t(result.retryable ? 'lines.lineapi.bench.retryable' : 'lines.lineapi.bench.notRetryable') }}</template>
+                {{ lineApiHint(result) }}<template v-if="result.retryable !== undefined"> · {{ $t(result.retryable ? 'lines.lineapi.bench.retryable' : 'lines.lineapi.bench.notRetryable') }}</template>
               </p>
             </template>
             <p v-else-if="result.empty" class="hint warn">{{ $t('lines.lineapi.bench.result.empty') }}</p>
@@ -249,7 +249,7 @@
           <template v-if="result && !result.ok">
             <div class="last-failure" data-testid="lineapi-bench-failure">
               <p><b>{{ result.code }}</b> {{ result.message }}</p>
-              <p v-if="result.hint" class="hint">{{ result.hint }}</p>
+              <p v-if="result.hint" class="hint">{{ lineApiHint(result) }}</p>
               <p class="hint">
                 {{ $t(result.retryable ? 'lines.lineapi.bench.retryable' : 'lines.lineapi.bench.notRetryable') }}
                 <template v-if="debug?.http?.status"> · {{ $t('lines.lineapi.bench.upstreamStatus') }} {{ debug.http.status }}</template>
@@ -273,7 +273,7 @@
           <ul v-else class="issues">
             <li v-for="(issue, i) in pre.issues" :key="i" class="issue" :data-testid="`lineapi-bench-issue-${i}`">
               <p><b>{{ issue.code }}</b> {{ issue.message }}<span v-if="issue.path" class="hint"> — {{ issue.path }}</span></p>
-              <p v-if="issue.hint" class="hint">{{ issue.hint }}</p>
+              <p v-if="issue.hint" class="hint">{{ lineApiHint(issue) }}</p>
               <ul v-if="issue.issues?.length" class="hint">
                 <li v-for="(sub, j) in issue.issues" :key="j">{{ sub.path ? `${sub.path}: ` : '' }}{{ sub.message }}</li>
               </ul>
@@ -300,7 +300,7 @@
           <button v-if="canRun" type="button" class="btn" :disabled="pulling" data-testid="lineapi-pull" @click="pull">
             {{ $t(pulling ? 'lines.lineapi.bench.biz.pulling' : 'lines.lineapi.bench.biz.pull') }}
           </button>
-          <button type="button" class="btn" :title="$t('lines.lineapi.bench.biz.diagnoseHint')" data-testid="lineapi-bench-use-diagnosis" @click="$emit('use-in-diagnosis')">
+          <button type="button" class="btn" :title="$t('lines.lineapi.bench.biz.diagnoseHint')" data-testid="lineapi-bench-use-diagnosis" @click="$emit('use-in-diagnosis', rangePayload)">
             {{ $t('lines.lineapi.bench.biz.diagnose') }}
           </button>
         </template>
@@ -328,7 +328,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { api } from '../../api/index.js';
+import { api, lineApiHint } from '../../api/index.js';
 import LineApiCallResult from './LineApiCallResult.vue';
 import CopyButton from './LineApiCopyButton.vue';
 

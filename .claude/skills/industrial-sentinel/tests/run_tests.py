@@ -1207,8 +1207,10 @@ def case_f14_baseline_fingerprint():
     prior = read(d / "baseline.json")
     record("F14_baseline_has_fingerprint", "fingerprint" in prior, "")
 
-    # 2. Matching fingerprint -> prior baseline reused.
-    r_match = py([str(SENTINEL), "watch", "--data", str(history_path),
+    # 2. Matching fingerprint and separate observations -> prior reused.
+    independent = d / "independent.csv"
+    jitter_df(15, 300).to_csv(independent, index=False)
+    r_match = py([str(SENTINEL), "watch", "--data", str(independent),
                   "--baseline", str(d / "baseline.json"),
                   "--out-dir", str(d / "match")])
     require(r_match.returncode in (0, 1), "F14_abort",
@@ -1216,6 +1218,25 @@ def case_f14_baseline_fingerprint():
     match_alert = read(d / "match" / "alert.json")
     record("F14_match_reused_prior", match_alert["baseline"]["mode"] == "prior",
            str(match_alert["baseline"]))
+
+    # Copying the watch data to a history file does not make it independent.
+    duplicate = d / "copy.csv"
+    duplicate.write_bytes(history_path.read_bytes())
+    cmd = [str(SENTINEL), "watch", "--data", str(duplicate),
+           "--baseline", str(d / "baseline.json"), "--out-dir", str(d / "same")]
+    same = py(cmd)
+    require(same.returncode in (0, 1), "F14_abort", same.stdout[-300:])
+    same_alert = read(d / "same" / "alert.json")
+    record("F14_same_input_self", same_alert["baseline"]["mode"] == "self"
+           and any(a["rule_name"] == "SELF_BASELINE" for a in same_alert["alerts"]),
+           str(same_alert["baseline"]))
+    record("F14_no_self_declined", py(cmd + ["--no-self-baseline"]).returncode == 2, "")
+    match_alert["source"]["sha256"] = same_alert["source"]["sha256"]
+    leak = d / "leak.json"
+    leak.write_text(json.dumps(match_alert), encoding="utf-8")
+    rejection = run_gate(leak, d / "baseline.json")
+    record("F14_same_data_gate", rejection.returncode != 0
+           and "prior baseline was trained" in rejection.stdout, rejection.stdout[-300:])
 
     # 3. Legacy baseline (fingerprint stripped) -> refused as prior, rebuilt self.
     legacy = dict(prior)

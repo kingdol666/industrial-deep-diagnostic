@@ -15,14 +15,13 @@ def build_charts(report: dict, df, roles: dict, top_n: int = MAX_TREND_PARAMS) -
     """Trend series (downsampled, violation points always kept), score bars,
     correlation heatmap and contribution bars."""
     params = report["parameters"][:top_n]
-    byolename = {p["name"]: p for p in report["parameters"]}
     trend = []
     for p in params:
         col = p["name"]
         v = df[col].to_numpy(dtype=float)
         n = len(v)
         stride = max(1, int(np.ceil(n / MAX_TREND_POINTS))) if n else 1
-        keep = sorted(set(range(0, n, stride))
+        keep = sorted(set(range(0, n, stride)) | ({n - 1} if n else set())
                       | {idx for d in p["nelson"].values() for idx in d["indices"]})
         ts = df["_dt"]
         t_out = [ts.iloc[i].value // 10**6 if hasattr(ts.iloc[i], "value")

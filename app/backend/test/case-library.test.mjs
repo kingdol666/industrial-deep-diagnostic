@@ -71,6 +71,28 @@ function makeQuickScreen({ runId, start, end, params = [], dirName = runId, isoW
 
 const record = (runDir, extra = {}, runId = 'run-a') => recordCase({ storeDir: STORE, runDir, runId, lineId: 'case-test-line', observedAt: '2026-12-28T00:00:00.000Z', extra });
 
+test('re-index excludes a same-input prior from recall and retains its evidence for review', () => {
+  const runId = 'watch-index';
+  const lineId = 'watch-isolation';
+  const runDir = makeQuickScreen({ runId, start: '2026-05-10 14:00', end: '2026-05-10 16:00', params: ['T'] });
+  const path = join(runDir, 'sentinel', 'alert.json');
+  const alert = JSON.parse(readFileSync(path));
+  const options = { storeDir: STORE, runDir, runId, intent: 'quick-screen', lineId, observedAt: '2026-05-10T10:00:00Z' };
+  const first = recordCase(options);
+  assert.equal(readCases(STORE, first.lineKey).length, 1);
+  alert.mode = 'watch';
+  alert.baseline = { mode: 'prior', history_csv_sha256: alert.source.sha256 };
+  writeJson(path, alert);
+  const invalid = recordCase(options);
+  assert.equal(invalid.case.recall_exclusion, 'baseline_reuses_watch_input');
+  assert.equal(readCases(STORE, first.lineKey).length, 0);
+  assert.equal(recordCase(options).unchanged, true);
+  alert.baseline = { mode: 'self' };
+  writeJson(path, alert);
+  assert.equal(recordCase(options).replaced, true);
+  assert.equal(readCases(STORE, first.lineKey).length, 1);
+});
+
 // ── problem signatures ────────────────────────────────────────────────────
 
 test('toProblems: line-level findings are not problems; ordering is severity → score → magnitude', () => {
@@ -655,6 +677,54 @@ test('recall: replay cuts off future observations before ranking, recurrence and
     row('next', '2026-05-10 06:00:00', '2026-05-10 07:00:00')]);
   const naive = recallCases({ storeDir: STORE, current: wall });
   assert.deepEqual(naive.similar.map((s) => s.case_id), ['earlier']);
+});
+
+test('stability: only validated UTC observations restore the axis and permit cross-method comparisons', () => {
+  const lineId = 'axis-line';
+  const start = '2026-05-10 04:00:00';
+  const end = '2026-05-10 10:00:00';
+  const instant = { start: '2026-05-10T04:00:00Z', end: '2026-05-10T10:00:00Z' };
+  const runDir = makeStability({ runId: 'shift', lineId, start, end, spc: ['T1'] });
+  const context = join(runDir, '00_input', 'context', 'shift.manifest.json');
+  writeJson(join(runDir, '00_input', 'preprocessing_report.json'), {
+    selected_table: { file: 'shift.csv', n_rows: 721, time_column: 'time' },
+  });
+  const bytes = 'time,T1\n' + Array.from({ length: 721 }, (_, i) =>
+    new Date(Date.parse(instant.start) + i * 30000).toISOString() + ',' + i).join('\n');
+  mkdirSync(dirname(context), { recursive: true });
+  writeFileSync(join(dirname(context), 'shift.csv'), bytes);
+  const manifest = { ...instant, profile: 'window', rows: 721, line_id: lineId, timestamp_column: 'time',
+    sha256: createHash('sha256').update(bytes).digest('hex'), request: { body: { start_time: '2026-05-10 12:00:00', end_time: '2026-05-10 18:00:00' } } };
+  const prior = { line_key: lineId, intent: 'deep-diagnosis', window: instant, harness: 'omp', problems: [],
+    observed_at: '2026-11-10T00:00:00Z', verdict: { grade: 'COMPETING_SET', score_kind: 'diagnosis_confidence', score: 40 } };
+  writeCases(STORE, lineId, [
+    { ...prior, case_id: 'earlier', observed_at: '2026-11-09T00:00:00Z' },
+    { ...prior, case_id: 'previous' },
+    { ...prior, case_id: 'mocked', harness: 'mock' },
+    { ...prior, case_id: 'foreign', line_key: 'other-line' },
+    { ...prior, case_id: 'future', window: { ...instant, end: '2026-05-10T10:00:01Z' } },
+  ]);
+  const recall = () => recallCases({ storeDir: STORE, runDir, lineId, runId: 'shift', observedAt: '2026-11-11T00:00:00Z' });
+  for (const invalid of [{ rows: 722 }, { line_id: 'other-line' }, { timestamp_column: 'other' }, { end }, { sha256: 'a'.repeat(64) },
+    { start: '2026-05-10T03:59:00Z' }, { end: '2026-05-10T10:00:01Z' }, { profile: 'table' }]) {
+    writeJson(context, { ...manifest, ...invalid });
+    const result = recall();
+    assert.equal(result.current.window.start, start);
+    assert.deepEqual(result.same_window_other_intents, []);
+  }
+  writeJson(context, manifest);
+  const result = recall();
+  assert.equal(result.current.window.start, instant.start);
+  assert.equal(result.current.requested_window.start, manifest.request.body.start_time);
+  assert.deepEqual(result.same_window_other_intents.map((c) => c.case_id), ['previous']);
+  assert.deepEqual(result.same_window, []);
+  assert.equal(result.library.incidents, 1);
+  assert.equal(result.subjects[0].prior_incidents, 0);
+  for (const text of [renderReferenceMd(result), renderChapterMd(result), renderChapterHtml(result)]) {
+    assert.match(text, /深度诊断 · previous.*根因置信度 40\/100/);
+    assert.doesNotMatch(text, /mocked|foreign|future/);
+  }
+  assert.match(renderChapterHtml(result), /class="hcase-scroll"[^>]*tabindex="0"><table/);
 });
 
 test('deep: local identifiers never establish recurrence, same-window disagreements remain citable', () => {

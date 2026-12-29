@@ -49,8 +49,10 @@ Read "$SKILL_PATH/references/agent-protocol.md" and execute Phase 0-4.
 
 Hard constraints (PURE ANALYSIS SYSTEM):
 - NEVER dispatch parameters, setpoints, or control actions; alerts are advisory findings only
-- Baseline first: no watch_baseline.json -> run scripts/build_baseline.py on history data
-  (cold-start SELF baseline is a fallback with 48h TTL, not a substitute)
+- Use a frozen baseline from independent prior observations only. Never train
+  on the monitored CSV or its copies. With no independent history, omit
+  --baseline for watch. Read baseline.mode from alert.json and state the
+  48h self-baseline limit when applicable. Do not invent operating windows.
 - watch/fast-screen numbers are script-authored; you may ONLY add alert.interpretation
   notes in Chinese and flip provenance.authored_by to "agent" — never touch numbers/enums
 - quality_gate.mjs must exit 0 before reporting done (fix = rerun scripts, max 3 rounds)

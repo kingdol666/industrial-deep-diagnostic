@@ -22,6 +22,7 @@ node .claude/skills/industrial-case-recall/scripts/case_recall.mjs recall --run-
 
 - [ ] 读 `$RUN_DIR/case_recall/prior_cases.md`。参考稿已包含完整章节，写报告时直接从磁盘追加 `case_recall/chapter.md`，无需重复读取并转写。
 - [ ] 同窗历史诊断单独核对。H1、CS1 等局部编号不能跨作业对应，历史摘要仅作比较材料，同窗重算不能充当独立验证。
+- [ ] 查看 `same_window_other_intents`，如有记录，向读者说明同窗不同分析各自回答的问题。禁止把运行稳定性评分当作根因置信度。请求时间相同时仍以取数的实际观测时刻判定是否同窗。
 - [ ] 记下三件事：可比窗口数；判定为"反复出现 / 再现"的问题及其出现过的窗口；历史有、本次未见的问题。
 
 ## Phase 3 — 写进报告

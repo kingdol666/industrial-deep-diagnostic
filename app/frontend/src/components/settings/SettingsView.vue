@@ -206,9 +206,9 @@
 import { ref, computed, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '../../api/index.js';
-import { formatTime } from '../../utils/time.js';
+import { formatTime, parseTimestamp } from '../../utils/time.js';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 // Identity comes from the app shell (cookie session — /api/auth/me is the
 // authority, App.vue owns the user object); there is no JS-readable stored user.
@@ -248,14 +248,13 @@ const authTypeClass = computed(() => (authType.value === 'api_token' ? 'is-token
 // SQLite datetime('now') 是无时区标记的 UTC（'YYYY-MM-DD HH:MM:SS'），显式按 UTC 解析
 function parseDbTime(ts) {
   if (!ts) return null;
-  const s = String(ts);
-  const d = new Date(s.includes('T') ? s : `${s.replace(' ', 'T')}Z`);
+  const d = parseTimestamp(ts);
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
 // 过期时间是未来时刻，必须显示绝对日期；formatTime 的相对表述只适用于过去
 function fmtAbs(d) {
-  return d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleString(locale.value, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 function fmtTime(ts) {

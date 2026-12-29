@@ -929,6 +929,38 @@ def cmd_watch(args):
     generated_at = _io.now_iso()
     cold_start_note = ""
 
+    # Reject incompatible priors before choosing columns so newly added
+    # signals remain visible in a cold start.
+    input_sha = _io.sha256_file(data_path)
+    checks_skipped = []
+    # ---- baseline fingerprint compatibility gate (R21 IDD-02)
+    # A prior baseline computed over a different schema (or a legacy file
+    # without the fingerprint field) is dropped and recomputed from the
+    # current run/self baseline; the reason goes to stdout and the report.
+    baseline_reject_reason = None
+    if baseline is not None:
+        # Current-run schema is read from the data itself (not from the prior
+        # baseline) so an added/removed parameter column is detected as drift.
+        current_schema_cols = _io.numeric_columns(df, exclude=[time_col, group_col])
+        baseline, baseline_reject_reason = fingerprint.reconcile_prior_baseline(
+            baseline, time_col, group_col, current_schema_cols, list(groups),
+            source_columns=list(df.columns), parameters=cfg.get("parameters"))
+        if baseline is not None and input_sha in (
+                (baseline.get("generated_from") or {}).get("history_csv_sha256"),
+                (baseline.get("provenance") or {}).get("input_sha256")):
+            baseline = None
+            baseline_reject_reason = "历史基线与本次监测数据完全相同，不能作为独立参照"
+        if baseline is None:
+            baseline_path = None
+            print(f"[sentinel] prior baseline discarded: {baseline_reject_reason}")
+            if args.no_self_baseline:
+                print("[sentinel] undetermined: self baseline disabled")
+                return EXIT_UNDETERMINED
+            checks_skipped.append({
+                "check": CHECK["baseline"],
+                "reason": f"prior baseline rejected: {baseline_reject_reason}",
+            })
+
     # parameter columns
     if cfg.get("parameters"):
         cols = [c for c in cfg["parameters"] if c in df.columns]
@@ -940,7 +972,6 @@ def cmd_watch(args):
     if not cols:
         print("[sentinel] bad input: no usable numeric parameter columns")
         return EXIT_UNDETERMINED
-    checks_skipped = []
     inspection_first = inspection_column_names(cfg, ont_doc, baseline)
     ordered_cols = ([c for c in cols if c in inspection_first]
                     + [c for c in cols if c not in inspection_first])
@@ -954,28 +985,6 @@ def cmd_watch(args):
         ordered_cols = ordered_cols[:MAX_PARAMETER_COLS]
     cols = ordered_cols
 
-    # ---- baseline fingerprint compatibility gate (R21 IDD-02)
-    # A prior baseline computed over a different schema (or a legacy file
-    # without the fingerprint field) is dropped and recomputed from the
-    # current run/self baseline; the reason goes to stdout and the report.
-    baseline_reject_reason = None
-    if baseline is not None:
-        # Current-run schema is read from the data itself (not from the prior
-        # baseline) so an added/removed parameter column is detected as drift.
-        current_schema_cols = _io.numeric_columns(df, exclude=[time_col, group_col])
-        baseline, baseline_reject_reason = fingerprint.reconcile_prior_baseline(
-            baseline, time_col, group_col, current_schema_cols, list(groups),
-            source_columns=list(df.columns), parameters=cfg.get("parameters"))
-        if baseline is None:
-            baseline_path = None
-            print(f"[sentinel] prior baseline discarded: {baseline_reject_reason}")
-            if args.no_self_baseline:
-                print("[sentinel] undetermined: self baseline disabled")
-                return EXIT_UNDETERMINED
-            checks_skipped.append({
-                "check": CHECK["baseline"],
-                "reason": f"prior baseline rejected: {baseline_reject_reason}",
-            })
     baseline_mode = "prior" if baseline is not None else "self"
 
     groups_arrays = {g: _io.to_arrays(sub, sorted(set(cols) |
@@ -996,7 +1005,7 @@ def cmd_watch(args):
             return EXIT_UNDETERMINED
         baseline["fingerprint"] = fingerprint.baseline_fingerprint(
             time_col, group_col, cols, baseline["groups"])
-        cold_start_note = ("本次运行为冷启动 self 基线（窗口前段稳态行自建，已跳过马氏距离），"
+        cold_start_note = ("本次运行为冷启动 self 基线（当前窗口稳态行自建，已跳过马氏距离），"
                            "TTL 48 小时，请尽快用历史数据运行 build_baseline.py 固化正式基线")
         self_baseline_alert = build_alert(
             check_type=CHECK["baseline"], rule_name=RULE["SELF_BASELINE"],
@@ -1170,7 +1179,6 @@ def cmd_watch(args):
     if time_col and time_col in df.columns:
         window_start = str(df[time_col].iloc[0])
         window_end = str(df[time_col].iloc[-1])
-    input_sha = _io.sha256_file(data_path)
     payload = {
         "contract_version": ALERT_CONTRACT_VERSION,
         "alert_id": make_alert_id(generated_at, 0),
@@ -1192,6 +1200,7 @@ def cmd_watch(args):
             "path": baseline_path,
             "baseline_version": (baseline or {}).get("baseline_version"),
             "mode": baseline_mode,
+            "history_csv_sha256": (baseline.get("generated_from") or {}).get("history_csv_sha256"),
             "generated_from": (baseline or {}).get("generated_from", {}).get("doe_run_dir")
             if baseline else None,
             **({"fingerprint_rejected": baseline_reject_reason}

@@ -11,11 +11,11 @@
           :placeholder="$t('results.searchPlaceholder')"
           @input="onSearchInput"
         />
-        <select v-model="filters.intent" data-testid="results-intent-filter" @change="reload">
+        <select v-model="filters.intent" :aria-label="$t('results.colIntent')" data-testid="results-intent-filter" @change="reload">
           <option value="">{{ $t('results.allIntents') }}</option>
           <option v-for="opt in intentOptions" :key="opt" :value="opt">{{ intentLabel(opt) }}</option>
         </select>
-        <select v-model="filters.category_id" data-testid="results-category-filter" @change="reload">
+        <select v-model="filters.category_id" :aria-label="$t('results.colCategory')" data-testid="results-category-filter" @change="reload">
           <option value="">{{ $t('results.allCategories') }}</option>
           <option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ cat.name }}（{{ cat.result_count ?? 0 }}）</option>
         </select>
@@ -50,13 +50,13 @@
           :placeholder="$t('results.tagFilter')"
           @input="onSearchInput"
         />
-        <select v-model="filters.sort" data-testid="results-sort" @change="reload">
+        <select v-model="filters.sort" :aria-label="$t('results.sortLabel')" data-testid="results-sort" @change="reload">
           <option value="created_desc">{{ $t('results.sortCreatedDesc') }}</option>
           <option value="created_asc">{{ $t('results.sortCreatedAsc') }}</option>
           <option value="score_desc">{{ $t('results.sortScoreDesc') }}</option>
         </select>
       </div>
-      <div class="results-filter-meta">
+      <div class="results-filter-meta" aria-live="polite">
         <span data-testid="results-total">{{ $t('results.totalCount', { n: total }) }}</span>
         <span v-if="loading">{{ $t('common.loadingEllipsis') }}</span>
       </div>
@@ -64,7 +64,10 @@
 
     <!-- Flat results table -->
     <div class="card results-table-card">
-      <div v-if="!loading && results.length === 0" class="results-empty" data-testid="results-empty">
+      <div v-if="loadFailed" role="alert" class="results-empty">
+        {{ $t('results.listFailed') }} <button type="button" class="btn btn-sm" @click="load">{{ $t('common.refresh') }}</button>
+      </div>
+      <div v-else-if="!loading && results.length === 0" class="results-empty" data-testid="results-empty">
         {{ $t('results.empty') }}
       </div>
       <table v-else class="results-table">
@@ -94,7 +97,7 @@
               <span v-if="r.has_html" class="result-html-dot" :title="$t('results.hasHtml')">HTML</span>
             </td>
             <td class="cell-summary">
-              <span class="result-display" :title="r.display_text">{{ r.display_text || '--' }}</span>
+              <span class="result-display" :title="r.display_text">{{ summaryText(r) }}</span>
             </td>
             <td>
               <span :class="['badge', `intent-${r.intent}`]">{{ intentLabel(r.intent) }}</span>
@@ -108,9 +111,9 @@
               <span v-for="tag in r.tags.slice(0, 3)" :key="tag" class="result-tag-chip">{{ tag }}</span>
               <span v-if="r.tags?.length > 3" class="muted">+{{ r.tags.length - 3 }}</span>
             </td>
-            <td><span v-if="r.score !== null && r.score !== undefined" class="result-score">{{ r.score }}</span><span v-else class="muted">--</span></td>
-            <td><span class="result-verdict">{{ r.verdict || '--' }}</span></td>
-            <td class="cell-created">{{ formatDateShort(r.created_at) }}</td>
+            <td class="cell-score"><span v-if="r.score != null" class="result-score">{{ r.score }}</span><span v-else class="muted">--</span></td>
+            <td><span class="result-verdict" :data-tone="getVerdictTone(r.verdict)">{{ getVerdictLabel(r.verdict) || '--' }}</span></td>
+            <td class="cell-created">{{ formatDateShort(r.completed_at) }}</td>
             <td class="cell-actions" @click.stop>
               <button class="btn btn-sm" :data-testid="`results-detail-btn-${i}`" @click="openDetail(r.result_id)">
                 {{ $t('results.detailAction') }}
@@ -141,20 +144,21 @@
     </div>
 
     <!-- Detail drawer -->
-    <div v-if="selectedId" class="results-drawer" data-testid="results-drawer">
+    <dialog ref="drawer" class="results-drawer" data-testid="results-drawer" aria-labelledby="result-detail-title" @close="selectedId = null">
+      <template v-if="selectedId">
       <div class="results-drawer-head">
         <div class="results-drawer-title">
-          <span>{{ selected?.title || selectedId }}</span>
+          <span id="result-detail-title">{{ selected?.title || selectedId }}</span>
           <span v-if="selected" :class="['badge', `intent-${selected.intent}`]">{{ intentLabel(selected.intent) }}</span>
           <span v-if="selected?.score !== null && selected?.score !== undefined" class="result-score">{{ selected.score }}</span>
-          <span v-if="selected?.verdict" class="result-verdict">{{ selected.verdict }}</span>
+          <span v-if="selected?.verdict" class="result-verdict" :data-tone="getVerdictTone(selected.verdict)">{{ getVerdictLabel(selected.verdict) }}</span>
         </div>
-        <button class="btn btn-sm" data-testid="results-drawer-close" @click="selectedId = null">
+        <button class="btn btn-sm" data-testid="results-drawer-close" autofocus @click="drawer.close()">
           {{ $t('common.close') }}
         </button>
       </div>
 
-      <ResultSummaryCard ref="summaryCard" :result-id="selectedId" @updated="onDetailUpdated" />
+      <ResultSummaryCard ref="summaryCard" :key="selectedId" :result-id="selectedId" @updated="onDetailUpdated" />
       <div v-if="relatedIncident" class="incident-link" data-testid="result-incident">
         <b>{{ $t('watch.incident') }}</b>
         <code>{{ relatedIncident.incident_id }}</code>
@@ -206,7 +210,7 @@
         <div v-if="htmlFiles.length" class="results-html-links">
           <span class="detail-label">{{ $t('results.htmlFiles') }}</span>
           <div v-for="h in htmlFiles" :key="h.path" class="results-html-link">
-            <a :href="h.url" target="_blank" rel="noopener">{{ h.path }}</a>
+            <button type="button" class="results-artifact" @click="openReport(detailMeta, h.path)">{{ h.path }}</button>
             <span class="muted">（{{ h.bytes ?? '--' }} B）</span>
           </div>
         </div>
@@ -217,18 +221,25 @@
           </ul>
         </div>
       </div>
-    </div>
+      </template>
+    </dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, watch } from 'vue';
+import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
+import { parseTimestamp } from '../../utils/time.js';
+import { getVerdictLabel, getVerdictTone } from '../../utils/diagnosisRun.js';
 import { useI18n } from 'vue-i18n';
 import { api } from '../../api/index.js';
 import ResultSummaryCard from './ResultSummaryCard.vue';
 import HumanReviewPanel from './HumanReviewPanel.vue';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const drawer = ref(null);
+const loadFailed = ref(false);
+let listRevision = 0;
+let reportRevision = 0;
 const emit = defineEmits(['open-report']);
 
 const intentOptions = ['auto', 'deep-diagnosis', 'stability-report', 'quick-screen', 'online-diagnosis', 'doe-analysis', 'experience-mining', 'optimizer-campaign', 'improvement-advisory'];
@@ -263,6 +274,11 @@ function intentLabel(intent) {
 }
 
 let searchTimer = null;
+onBeforeUnmount(() => {
+  clearTimeout(searchTimer);
+  listRevision++;
+  reportRevision++;
+});
 function onSearchInput() {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(reload, 300);
@@ -274,6 +290,8 @@ function reload() {
 }
 
 async function load() {
+  const revision = ++listRevision;
+  loadFailed.value = false;
   loading.value = true;
   try {
     const data = await api.listResults({
@@ -285,14 +303,17 @@ async function load() {
       limit: pageSize,
       offset: (page.value - 1) * pageSize,
     });
+    if (revision !== listRevision) return;
     results.value = data.results;
     total.value = data.total;
   } catch (err) {
+    if (revision !== listRevision) return;
+    loadFailed.value = true;
     console.error('Failed to load results:', err);
     results.value = [];
     total.value = 0;
   } finally {
-    loading.value = false;
+    if (revision === listRevision) loading.value = false;
   }
 }
 
@@ -319,6 +340,7 @@ async function createCategory() {
     showCategoryCreate.value = false;
     await loadCategories();
     filters.category_id = created.id;
+    page.value = 1;
     await load();
   } catch (err) {
     alert(`${t('results.categoryCreateFailed')}${err.message || err}`);
@@ -333,10 +355,17 @@ function categoryName(id) {
 }
 
 async function openDetail(resultId) {
+  reportRevision++;
   selectedId.value = resultId;
   detailMeta.value = null;
+  await nextTick();
+  if (!drawer.value || selectedId.value !== resultId) return;
+  drawer.value.showModal();
+  drawer.value.scrollTop = 0;
   try {
-    detailMeta.value = await api.getResultDetail(resultId, { includeMd: false });
+    const detail = await api.getResultDetail(resultId, { includeMd: false });
+    if (selectedId.value !== resultId) return;
+    detailMeta.value = detail;
     draftCategory.value = detailMeta.value?.category_id || '';
   } catch (err) {
     console.error('Failed to load result detail:', err);
@@ -348,13 +377,15 @@ async function openDetail(resultId) {
 async function saveCategory() {
   if (!selectedId.value || categorySaving.value) return;
   categorySaving.value = true;
+  const id = selectedId.value;
   try {
-    const updated = await api.patchResult(selectedId.value, { category_id: draftCategory.value || null });
-    detailMeta.value = { ...detailMeta.value, ...updated };
-    const row = results.value.find((r) => r.result_id === selectedId.value);
+    const updated = await api.patchResult(id, { category_id: draftCategory.value || null });
+    if (id === selectedId.value) detailMeta.value = { ...detailMeta.value, ...updated };
+    const row = results.value.find((r) => r.result_id === id);
     if (row) row.category_id = updated.category_id;
     if (filters.category_id) await load();
   } catch (err) {
+    if (id !== selectedId.value) return;
     alert(`${t('results.categorySaveFailed')}${err.message || err}`);
     draftCategory.value = detailMeta.value?.category_id || '';
   } finally {
@@ -363,7 +394,7 @@ async function saveCategory() {
 }
 
 function onDetailUpdated(updated) {
-  detailMeta.value = { ...detailMeta.value, ...updated };
+  if (selectedId.value === updated.result_id) detailMeta.value = { ...detailMeta.value, ...updated };
   const row = results.value.find((r) => r.result_id === updated.result_id);
   if (row) {
     row.description = updated.description;
@@ -375,10 +406,12 @@ function onDetailUpdated(updated) {
 // Reports tab expects a run-dir-relative report path (App derives the run dir
 // from it). The card carries no path, so read it from the detail metadata —
 // reusing an already-loaded drawer detail when it matches the row.
-async function openReport(row) {
+async function openReport(row, htmlPath = '') {
+  const revision = ++reportRevision;
   let path = null;
   if (detailMeta.value?.result_id === row.result_id) {
-    path = detailMeta.value.metadata?.report_md?.path || null;
+    const meta = detailMeta.value.metadata;
+    path = meta?.report_md?.path || (meta?.workspace_path ? `${meta.workspace_path}/report.md` : null);
   }
   if (!path) {
     try {
@@ -389,12 +422,26 @@ async function openReport(row) {
       console.error('Failed to resolve report path:', err);
     }
   }
-  emit('open-report', path || '');
+  if (revision !== reportRevision) return;
+  if (!path) {
+    alert(t('results.detailLoadFailed') + row.result_id);
+    return;
+  }
+  drawer.value?.close();
+  emit('open-report', path, htmlPath);
+}
+
+function summaryText(row) {
+  if (row.description) return row.description;
+  return String(row.display_text || '').replace(/^#+\s*/, '').replace(/\*\*|\x60/g, '').trim() || t('results.summaryMissing');
 }
 
 function formatDateShort(s) {
-  if (!s) return '--';
-  return String(s).slice(0, 16);
+  const time = s && parseTimestamp(s);
+  return time && Number.isFinite(time.getTime()) ? time.toLocaleString(
+    locale.value === 'en' ? 'en-GB' : 'zh-CN',
+    { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false },
+  ) : '--';
 }
 
 watch(selectedId, async (id) => {
@@ -402,9 +449,10 @@ watch(selectedId, async (id) => {
   if (!id) return;
   try {
     const result = await api.getIncidentForRun(id);
+    if (selectedId.value !== id) return;
     relatedIncident.value = result.incident ?? null;
   } catch {
-    relatedIncident.value = null;
+    if (selectedId.value === id) relatedIncident.value = null;
   }
 });
 
@@ -418,11 +466,11 @@ onMounted(() => {
 .incident-link {
   display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;
   margin: 0.6rem 0; padding: 0.45rem 0.6rem; border-radius: 8px;
-  border: 1px solid #fed7aa; background: #fff7ed; font-size: 0.78rem;
+  border: 1px solid var(--border-accent); background: var(--accent-soft); font-size: 0.78rem;
 }
-.incident-status { color: #9a3412; font-weight: 600; }
+.incident-status { color: var(--accent-bright); font-weight: 600; }
 
-.results-library { display: flex; flex-direction: column; gap: 14px; }
+.results-library { container-type: inline-size; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .results-filter-bar { padding: 12px 16px; }
 .results-filter-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .results-search { flex: 2 1 220px; min-width: 180px; }
@@ -431,24 +479,24 @@ onMounted(() => {
   flex: 1 1 150px; min-width: 130px;
 }
 .results-filter-row input, .results-filter-row select {
-  border: 1px solid var(--border-color, #d8dee9); border-radius: 8px;
+  border: 1px solid var(--border-strong); border-radius: 8px;
   padding: 7px 10px; font-size: 13px; background: var(--surface, #fff);
 }
 .results-filter-meta {
-  margin-top: 8px; font-size: 12px; color: var(--text-muted, #7b869a);
+  margin-top: 8px; font-size: 12px; color: var(--text3);
   display: flex; gap: 12px;
 }
-.results-table-card { padding: 0; overflow-x: auto; }
-.results-empty { padding: 40px 16px; text-align: center; color: var(--text-muted, #7b869a); }
+.results-table-card { padding: 0; overflow-x: auto; min-width: 0; }
+.results-empty { padding: 40px 16px; text-align: center; color: var(--text3); }
 .results-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .results-table th {
-  text-align: left; padding: 10px 12px; font-size: 12px; color: var(--text-muted, #7b869a);
-  border-bottom: 1px solid var(--border-color, #d8dee9);
+  text-align: left; padding: 10px 12px; font-size: 12px; color: var(--text3);
+  border-bottom: 1px solid var(--border-strong);
   position: sticky; top: 0; background: var(--surface, #fff);
 }
 .results-table td {
-  padding: 9px 12px; border-bottom: 1px solid var(--border-color-soft, #eaeef4);
-  vertical-align: top;
+  padding: 9px 12px; border-bottom: 1px solid var(--border);
+  vertical-align: middle; overflow-wrap: anywhere;
 }
 .results-table tbody tr { cursor: pointer; }
 .results-table tbody tr:hover { background: var(--surface-soft, #f5f8fd); }
@@ -457,56 +505,99 @@ onMounted(() => {
 .result-title { font-weight: 600; display: inline-block; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .result-html-dot {
   margin-left: 6px; font-size: 10px; padding: 1px 5px; border-radius: 4px;
-  background: var(--accent-soft, #e8f0fe); color: var(--accent-text, #2456c4);
+  background: var(--accent-soft, #e8f0fe); color: var(--accent-bright);
 }
 .cell-summary { max-width: 340px; }
 .result-display {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-  overflow: hidden; line-height: 1.5; color: var(--text-secondary, #4a5568);
+  overflow: hidden; line-height: 1.5; color: var(--text2);
 }
-.cell-tags { max-width: 140px; display: flex; flex-wrap: wrap; gap: 4px; }
+.cell-tags { max-width: 140px; }
 .result-tag-chip {
   border-radius: 999px; padding: 1px 8px; font-size: 11px;
-  background: var(--accent-soft, #e8f0fe); color: var(--accent-text, #2456c4);
+  background: var(--accent-soft, #e8f0fe); color: var(--accent-bright);
 }
 .result-score { font-weight: 700; font-variant-numeric: tabular-nums; }
 .result-verdict { font-size: 12px; }
-.cell-created { white-space: nowrap; color: var(--text-muted, #7b869a); font-variant-numeric: tabular-nums; }
+.cell-created { white-space: nowrap; color: var(--text3); font-variant-numeric: tabular-nums; }
 .cell-actions { white-space: nowrap; text-align: right; }
 .cell-actions .btn { margin-left: 6px; }
 .results-pagination { display: flex; align-items: center; gap: 10px; justify-content: center; padding: 12px; }
-.page-info { font-size: 12px; color: var(--text-muted, #7b869a); }
+.page-info { font-size: 12px; color: var(--text3); }
 
 .results-drawer {
-  border: 1px solid var(--border-color, #d8dee9); border-radius: 12px;
-  padding: 14px 16px; background: var(--surface, #fff);
+  color: var(--text); margin: auto 0 auto auto; width: min(760px, 96vw);
+  max-width: 100%; height: 100dvh; max-height: 100dvh; overscroll-behavior: contain;
+  overflow: auto; overflow-wrap: anywhere;
+  border: 1px solid var(--border-strong); border-radius: 12px;
+  padding: 0 clamp(12px, 2vw, 24px) 28px; background: var(--surface);
   display: flex; flex-direction: column; gap: 12px;
 }
-.results-drawer-head { display: flex; align-items: center; gap: 10px; }
-.results-drawer-title { display: flex; align-items: center; gap: 8px; font-weight: 600; flex: 1; min-width: 0; }
+.results-drawer:not([open]) { display: none; }
+.results-drawer::backdrop { background: rgb(0 0 0 / 52%); }
+.results-drawer-head { position: sticky; top: 0; padding-block: 16px; background: var(--surface); z-index: 2; border-bottom: 1px solid var(--border-strong); display: flex; align-items: center; gap: 10px; }
+.results-drawer-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 600; flex: 1; min-width: 0; }
 .results-drawer-title > span:first-child {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .results-meta-block { display: flex; flex-direction: column; gap: 10px; }
 .results-html-links { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
-.results-html-link a { color: var(--accent-text, #2456c4); }
+.results-artifact {
+  border: 0; background: transparent; color: var(--accent-bright);
+  padding: 4px 0; cursor: pointer; font: inherit; text-align: start; overflow-wrap: anywhere;
+}
+.results-artifact:hover, .results-artifact:focus-visible { text-decoration: underline; }
 .results-sources { font-size: 12px; }
 .results-sources ul { margin: 4px 0 0; padding-left: 18px; }
 .results-sources code { background: var(--surface-soft, #f0f3f8); padding: 0 4px; border-radius: 4px; }
 .result-category-select {
-  border: 1px solid var(--border-color, #d8dee9); border-radius: 8px;
+  border: 1px solid var(--border-strong); border-radius: 8px;
   padding: 4px 8px; font-size: 12.5px; background: var(--surface, #fff); max-width: 180px;
 }
 .results-category-create-btn { flex: 0 0 auto; }
 .results-category-name-input {
   flex: 1 1 150px; min-width: 130px;
-  border: 1px solid var(--border-color, #d8dee9); border-radius: 8px;
+  border: 1px solid var(--border-strong); border-radius: 8px;
   padding: 7px 10px; font-size: 13px; background: var(--surface, #fff);
 }
-.muted { color: var(--text-muted, #9aa4b5); }
+.muted { color: var(--text3); }
 
-@media (max-width: 1100px) {
-  .cell-summary { max-width: 240px; }
-  .cell-tags { display: none; }
+.results-table th { white-space: nowrap; }
+.results-table .badge, .result-tag-chip { display: inline-block; white-space: normal; }
+.result-verdict[data-tone="green"] { color: var(--green); }
+.result-verdict[data-tone="yellow"] { color: var(--yellow); }
+.result-verdict[data-tone="red"] { color: var(--red); }
+.cell-actions .btn:last-child:not(:only-child) { color: var(--accent-bright); border-color: var(--border-accent); }
+.cell-actions .btn { min-height: 32px; }
+.cell-title .result-title { max-width: min(15vw, 210px); }
+.results-table td.cell-score { font-size: 15px; }
+@container (max-width: 1240px) {
+  .results-table :is(th,td):nth-child(4),
+  .results-table :is(th,td):nth-child(5) { display: none; }
+}
+@container (max-width: 960px) {
+  .results-table, .results-table tbody { display: block; }
+  .results-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .results-table tbody tr {
+    display: grid; grid-template-columns: minmax(0,1fr) auto auto;
+    gap: 6px 14px; padding: 15px; align-items: center;
+    border-bottom: 1px solid var(--border-strong);
+  }
+  .results-table td { display: block; border: 0; padding: 0; max-width: none; }
+  .results-table .cell-title, .results-table .cell-summary { grid-column: 1 / -1; }
+  .cell-title .result-title { max-width: calc(100% - 55px); }
+  .cell-created { white-space: normal; }
+  .cell-actions { grid-column: 2 / -1; }
+  .cell-actions .btn { min-height: 38px; }
+  .results-table .cell-score { color: var(--text); }
+}
+@container (max-width: 540px) {
+  .results-filter-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap: 8px; }
+  .results-filter-row input, .results-filter-row select { min-width: 0; width: 100%; }
+  .results-search, .results-category-name-input { grid-column: 1 / -1; }
+  .results-filter-row [data-testid="results-sort"] { grid-column: 2 / -1; }
+  .results-table tbody tr { padding: 12px; gap: 7px; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); }
+  .cell-created { font-size: 11px; }
+  .cell-actions .btn { margin-left: 3px; padding-inline: 8px; }
 }
 </style>

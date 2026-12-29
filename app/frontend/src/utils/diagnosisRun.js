@@ -39,6 +39,47 @@ export function getRunStatusLabel(runOrStatus) {
   return i18n.global.t(`status.${statusKey(status)}`);
 }
 
+export function getHarnessStatusLabel(status) {
+  if (!status) return '—';
+  const key = 'harness.status_' + status.toLowerCase();
+  return i18n.global.te(key) ? i18n.global.t(key) : status;
+}
+
+export function getVerdictLabel(verdict) {
+  const raw = String(verdict || '').trim();
+  if (!raw) return '';
+  const { t, te } = i18n.global;
+  // Only translate the artifact conventions in intent-outcome.service.mjs.
+  // Unrecognized evidence, design names and custom conclusions stay verbatim.
+  const [code, detail, extra] = raw.split(' · ');
+  if (extra !== undefined) return raw;
+  const key = 'verdict.' + code.toLowerCase();
+  const label = /^[a-z_]+$/i.test(code) && te(key) ? t(key) : code;
+  if (!detail) return code === '无法评估' ? t('verdict.insufficient') : label;
+  const grade = { '稳定': 'stable', '亚稳定': 'sub_stable', '波动': 'fluctuating', '不稳定': 'unstable' };
+  if (/^[ABCD]$/.test(code) && Object.hasOwn(grade, detail)) {
+    return code + ' · ' + t('verdict.' + grade[detail]);
+  }
+  const count = detail.match(/^(\d+) (alerts?|playbooks?|actions?)$/);
+  if (count) {
+    const key = count[2].startsWith('alert') ? 'results.alertCount'
+      : count[2].startsWith('playbook') ? 'verdict.playbooks' : 'verdict.actions';
+    return label + ' · ' + t(key, { n: count[1] });
+  }
+  const round = detail.match(/^round (\d+)$/);
+  return round ? label + ' · ' + t('verdict.round', { n: round[1] }) : raw;
+}
+
+// Judge codes vary in case. Specialist verdicts carry a grade plus an original
+// artifact summary (e.g. "A · rsm_ccd"). Keep unknown phases neutral.
+export function getVerdictTone(verdict) {
+  const raw = String(verdict || '').trim();
+  if (/^(PASS|ENDORSED|ok|A|playbook_hit)\b/i.test(raw)) return 'green';
+  if (/^(CONDITIONAL|NEEDS_REPAIR|warn|B|C|direction_only|fallback_generic)\b/i.test(raw)) return 'yellow';
+  if (/^(FAIL|FAILED|REJECTED|alert|D|no_playbook_hit)\b/i.test(raw)) return 'red';
+  return 'neutral';
+}
+
 export function getRunStatusBadgeClass(runOrStatus) {
   const status = typeof runOrStatus === 'string'
     ? runOrStatus

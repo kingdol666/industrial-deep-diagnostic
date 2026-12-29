@@ -23,7 +23,7 @@
 import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 
 const args = process.argv.slice(2);
 const alertPath = args[0];
@@ -39,6 +39,7 @@ function flag(name, fallback) {
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const skillPath = flag('--skill-path', path.resolve(HERE, '..'));
 const sharedPath = flag('--shared-path', path.resolve(HERE, '..', '..', '..', '..', '.claude', 'shared'));
+const { sameWatchInput } = await import(pathToFileURL(path.join(sharedPath, 'scripts/watch_evidence.mjs')).href);
 const baselineArg = flag('--baseline', null);
 
 const results = [];
@@ -91,12 +92,23 @@ let schemaBad = [];
 if (fs.existsSync(validator)) {
   const targets = [[alertPath, 'alert.schema.json']];
   let baselinePath = baselineArg;
+  let baseline;
   if (!baselinePath && alert.baseline && alert.baseline.path &&
       fs.existsSync(alert.baseline.path)) {
     baselinePath = alert.baseline.path;
   }
   if (baselinePath && fs.existsSync(baselinePath)) {
     targets.push([baselinePath, 'watch_baseline.schema.json']);
+    if (alert.mode === 'watch' && alert.baseline?.mode === 'prior') {
+      try {
+        baseline = JSON.parse(fs.readFileSync(baselinePath, 'utf8').replace(/^\uFEFF/, ''));
+      } catch {
+        schemaBad.push('cannot read baseline provenance');
+      }
+    }
+  }
+  if (sameWatchInput(alert, baseline)) {
+    schemaBad.push('prior baseline was trained on this watch input; rerun watch without --baseline');
   }
   for (const [file, schema] of targets) {
     const schemaPath = path.join(skillPath, 'schemas', schema);

@@ -4,7 +4,7 @@
   <div class="call-result" :class="result?.ok ? 'ok' : 'fail'" data-testid="lineapi-call-result">
     <template v-if="!result.ok">
       <p class="result-head" data-testid="lineapi-call-failure"><b>{{ result.code || 'LINE_API_ERROR' }}</b> {{ result.message }}</p>
-      <p v-if="result.hint" class="hint">{{ result.hint }}</p>
+      <p v-if="result.hint" class="hint">{{ lineApiHint(result) }}</p>
       <p class="hint">{{ result.retryable ? $t('lines.lineapi.result.retryable') : $t('lines.lineapi.result.notRetryable') }}</p>
       <details v-if="hasDetails">
         <summary class="hint">{{ $t('lines.lineapi.result.details') }}</summary>
@@ -62,6 +62,7 @@
 
 <script setup>
 import { computed } from 'vue';
+import { lineApiHint } from '../../api/index.js';
 
 const props = defineProps({
   /** The engine envelope (`ok: true`) or a failure envelope (`ok: false`). */

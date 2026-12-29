@@ -191,21 +191,32 @@ test('the editor embeds the bench on the unsaved form content (outside the form)
   const panel = read('components/lineapi/LineApiToolsPanel.vue');
   assert.ok(panel.includes('async function onSaved({ stay = false, toolId = null } = {})'), 'a bench save stays on the tool');
   assert.ok(panel.includes('@use-in-diagnosis="onUseInDiagnosis"'));
-  assert.ok(panel.includes("emit('use-in-diagnosis', { lineId, sourceId })"));
+  assert.ok(panel.includes("emit('use-in-diagnosis', { lineId, sourceId, sourceRange })"));
+  assert.ok(tryCard.includes('sourceRange: $event') && editor.includes('sourceRange: $event'));
+  assert.ok(read('components/lineapi/LineApiBench.vue').includes("emit('use-in-diagnosis', rangePayload)"));
   const page = read('components/lineapi/LineApiToolsPage.vue');
   assert.ok(page.includes('@use-in-diagnosis="$emit(\'use-in-diagnosis\', $event)"'), 'the page forwards the hand-off');
 
   const app = read('App.vue');
-  assert.ok(app.includes('@use-in-diagnosis="onPrepareLineRun($event.lineId, $event.sourceId)"'));
-  assert.ok(app.includes('function onPrepareLineRun(lineId, sourceId = \'\')'));
+  assert.ok(app.includes('@use-in-diagnosis="onPrepareLineRun($event.lineId, $event.sourceId, $event.sourceRange)"'));
+  assert.ok(app.includes("function onPrepareLineRun(lineId, sourceId = '', sourceRange = null)"));
+  assert.match(app, /function onPrepareLineRun\([^)]*\) \{\s*(?:\/\/[^\n]*\s*)?if \(sourceId\) analysisTarget\.value = null;/, 'an explicit API never inherits the last selected file');
   assert.ok(app.includes(':initial-source-id="intendedSourceId"'), 'the workbench receives the tool to pre-select');
+  assert.ok(app.includes(':initial-source-range="intendedSourceRange"'), 'the workbench receives the tested time window');
   assert.ok(app.includes("selectTab(analysisTarget.value || intendedSourceId.value ? 'diagnose' : 'data')"), 'with a tool the workbench opens ready to run');
 
   const workbench = read('components/diagnosis/DiagnosisView.vue');
   assert.ok(workbench.includes('initialSourceId: { type: String, default: \'\' }'));
+  assert.ok(workbench.includes('initialSourceRange: { type: Object, default: null }'));
   assert.ok(workbench.includes('function applyInitialSource()'), 'the handed-over tool is pre-selected once');
-  assert.match(workbench, /async function loadDataSources\(\)[\s\S]*?applyInitialSource\(\);/, 'after the default selection, so it wins');
-  assert.ok(workbench.includes('if (!source) return;'), 'an unknown or foreign-line tool id is ignored');
+  assert.match(workbench, /if \(pendingSourceId\.value\) \{\s*applyInitialSource\(\);\s*\} else/, 'a pending hand-off takes precedence over line defaults');
+  assert.match(workbench, /const canCreate = computed\([\s\S]*?!pendingSourceId\.value[\s\S]*?!loadingSources\.value && !sourcesLoadError\.value/, 'block submission until the requested source is ready');
+  assert.ok(workbench.includes('data-testid="wb-source-unavailable"'), 'a missing source requires explicit reselection');
+  const prefill = workbench.slice(workbench.indexOf('function applyInitialSource()'), workbench.indexOf('async function loadDataSources()'));
+  assert.match(prefill, /onlineSourceIds\.value = \[\];[\s\S]*?if \(!source\) return;[\s\S]*?pendingSourceId\.value = '';/, 'a missing or foreign-line id leaves no substitute selected');
+  assert.ok(prefill.includes('onlineSourceIds.value = [source.source_id]'), 'a bench window applies only to the tested source');
+  for (const field of ['windowStart', 'windowEnd', 'onlineHours']) assert.ok(prefill.includes(field + '.value ='));
+  assert.doesNotMatch(prefill, /\b(?:start|startDiagnosis|executePending)\(/, 'the operator confirms before execution');
 });
 
 test('cache cleanup is preview-then-confirm and never offered without manage rights', () => {

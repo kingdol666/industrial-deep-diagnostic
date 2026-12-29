@@ -9,7 +9,7 @@
 1. 确认输入三选一：`--run-dir`（含 `00_input/` 数据）或 `--data` + `--baseline`；
    可选 `watch_config.json`（阈值全缺省可跑）。
 2. 确认基线状态：
-   - 有 `watch_baseline.json` → prior 模式；
+   - 仅在独立历史窗口与本次监测范围可比、数据不重叠时使用 `--baseline`。禁止把本次 CSV（包括副本、重排或截取）交给 build_baseline 当历史。内容相同或列不匹配会触发降级。最终以 alert.json 的 baseline.mode、checks_skipped 和 SELF_BASELINE 为准；
    - 无 → watch 将自建 self 基线（冷启动，48h TTL），或 fast-screen 拒跑（exit 2）。
 3. 🛑 **CP-0**：数据文件存在且可读、行数 ≥ 60，否则停止并要求合规输入。
 
@@ -18,7 +18,7 @@
 ```bash
 uv run --project .claude/shared/scripts python \
   .claude/skills/industrial-sentinel/scripts/sentinel.py watch \
-  --run-dir <RUN_DIR> --baseline <watch_baseline.json>
+  --run-dir <RUN_DIR>  # 只有具备独立历史基线才追加 --baseline <watch_baseline.json>
 ```
 
 - 产物：`<out>/sentinel/alert.json`（sentinel-alert/1.0）+ `watch_report.md`（中文）。
@@ -34,7 +34,7 @@ uv run --project .claude/shared/scripts python \
 
 ```bash
 node .claude/skills/industrial-sentinel/scripts/quality_gate.mjs \
-  <out>/sentinel/alert.json --baseline <watch_baseline.json> \
+  <out>/sentinel/alert.json \
   --skill-path .claude/skills/industrial-sentinel \
   --shared-path .claude/shared
 ```

@@ -58,11 +58,14 @@ export class OmpHarness extends BaseHarness {
     return getOmpEnhancement(runId, kind, viewer);
   }
 
+  async getHtmlArtifact(runId, mode = 'baseline', viewer) {
+    return mode === 'enhanced'
+      ? getOmpEnhancement(runId, 'html', viewer)
+      : getOmpArtifact(runId, 'html', viewer);
+  }
+
   async getHtml(runId, mode = 'baseline', viewer) {
-    if (mode === 'enhanced') {
-      return getOmpEnhancement(runId, 'html', viewer)?.content ?? null;
-    }
-    return getOmpArtifact(runId, 'html', viewer)?.content ?? null;
+    return (await this.getHtmlArtifact(runId, mode, viewer))?.content ?? null;
   }
 
   async getSummary(runId, viewer) {

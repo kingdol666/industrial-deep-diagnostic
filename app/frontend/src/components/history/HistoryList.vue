@@ -174,10 +174,10 @@
             <td>
               <span
                 v-if="run.judge_verdict"
-                :class="['badge', 'verdict-badge', verdictBadge(run.judge_verdict)]"
+                :class="['badge', 'verdict-badge', 'badge-' + getVerdictTone(run.judge_verdict)]"
                 :title="run.judge_verdict"
               >
-                {{ run.judge_verdict }}
+                {{ getVerdictLabel(run.judge_verdict) }}
               </span>
               <span v-else class="text-muted">--</span>
             </td>
@@ -323,9 +323,9 @@
             :key="i"
             :class="['log-line', `log-${log.role}`]"
           >
-            <span class="log-time">{{ log.created_at?.slice(11, 19) || '' }}</span>
+            <span class="log-time">{{ formatLogTime(log.created_at) }}</span>
             <span :class="['log-tag', `tag-${log.message_type}`]">
-              {{ log.message_type === 'tool_use' ? 'TOOL' : log.role.toUpperCase() }}
+              {{ logRole(log) }}
             </span>
             <span class="log-content">{{ truncate(log.content, 300) }}</span>
           </div>
@@ -344,20 +344,23 @@
 import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '../../api/index.js';
+import { parseTimestamp } from '../../utils/time.js';
 import ResultSummaryCard from '../results/ResultSummaryCard.vue';
 import {
   getEffectiveRunStatus,
   getRunStatusBadgeClass,
   getRunStatusLabel,
+  getVerdictLabel,
+  getVerdictTone,
   normalizeRunSummary,
   formatRunErrorMessage,
 } from '../../utils/diagnosisRun.js';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const emit = defineEmits(['open-report', 'continue-run']);
 
-const statusOptions = ['completed', 'running', 'awaiting_input', 'pending', 'failed', 'stopped', 'expired'];
+const statusOptions = ['completed', 'running', 'awaiting_input', 'pending', 'queued', 'failed', 'stopped', 'expired'];
 const chatStatuses = ['completed', 'stopped', 'failed'];
 
 const runs = ref([]);
@@ -660,20 +663,30 @@ function truncate(text, max) {
   return text.slice(0, max) + '...';
 }
 
+function logRole(log) {
+  const role = log.message_type === 'tool_use' ? 'tool' : log.role;
+  return {
+    tool: t('history.logRoleTool'), system: t('history.logRoleSystem'),
+    user: t('history.logRoleUser'), assistant: t('history.logRoleAssistant'),
+  }[role] || role || '—';
+}
+
+function formatLogTime(ts) {
+  const d = ts && parseTimestamp(ts);
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleTimeString(locale.value, { hour12: false }) : '';
+}
+
 function formatDate(dateStr) {
   if (!dateStr) return '--';
-  try {
-    return new Date(dateStr).toLocaleString();
-  } catch {
-    return dateStr;
-  }
+  const d = parseTimestamp(dateStr);
+  return Number.isNaN(d.getTime()) ? dateStr : d.toLocaleString(locale.value);
 }
 
 /* Ledger cells show `MM-DD HH:mm`; the full timestamp stays on hover and in
    the detail panel. The lane is 104px — a full toLocaleString() does not fit. */
 function formatDateShort(dateStr) {
   if (!dateStr) return '--';
-  const d = new Date(dateStr);
+  const d = parseTimestamp(dateStr);
   if (Number.isNaN(d.getTime())) return dateStr;
   const p = (n) => String(n).padStart(2, '0');
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
@@ -683,20 +696,6 @@ function scoreClass(score) {
   if (score >= 90) return 'score-high';
   if (score >= 70) return 'score-mid';
   return 'score-low';
-}
-
-// Specialist verdicts are artifact-derived strings (`C · 波动`, `A · rsm_ccd`,
-// `alert · 29 alerts`, `playbook_hit · 1 playbook`), so tone must be graded —
-// the old exact-match map painted every one of them red, including grade A.
-function verdictBadge(verdict) {
-  const v = String(verdict || '').trim();
-  if (/^(PASS|ENDORSED|ok)\b/i.test(v) || /^A\b/.test(v) || /^playbook_hit\b/.test(v)) return 'badge-green';
-  if (/^CONDITIONAL\b/i.test(v) || /^[BC]\b/.test(v)
-      || /^direction_only\b/.test(v) || /^fallback_generic\b/.test(v)) return 'badge-yellow';
-  // Real negatives are red; optimizer phases (`exploiting · round 2`) are
-  // neutral state labels, not failures.
-  if (/^(alert|D)\b/.test(v) || /^no_playbook_hit\b/.test(v)) return 'badge-red';
-  return 'badge-neutral';
 }
 
 const maxLogPage = computed(() => Math.max(1, Math.ceil(logs.value.length / pageSize)));

@@ -150,8 +150,12 @@ function libraryLine(recall) {
 }
 
 function sameWindowText(c) {
-  return `${String(c.case_id).slice(0, 8)} · ${fmtWindow(c.window, c.requested_window)} · ${verdictText(c.verdict, 'deep-diagnosis')}`;
+  const method = c.intent ? `${INTENT_ZH[c.intent] || c.intent} · ` : '';
+  return `${method}${String(c.case_id).slice(0, 8)} · ${fmtWindow(c.window, c.requested_window)} · ${verdictText(c.verdict, c.intent || 'deep-diagnosis')}`;
 }
+
+const OTHER_METHODS = '同一数据窗的其他分析（仅供对照，不增加事件次数）';
+const METHOD_NOTE = '各方法回答的问题不同。稳定性评分描述运行波动，根因置信度描述证据强弱，两者不能直接比较。';
 
 function coverageText(s) {
   if (s.recurrence === 'unavailable') {
@@ -182,6 +186,9 @@ export function renderChapterMd(recall, { heading = MD_HEADING } = {}) {
   const similar = recall.similar || [];
   if (recall.same_window?.length) {
     out.push('### 同一数据窗的历史诊断（不另计发生次数）', '', ...recall.same_window.map((c) => `- ${sameWindowText(c)}`), '');
+  }
+  if (recall.same_window_other_intents?.length) {
+    out.push('### ' + OTHER_METHODS, '', ...recall.same_window_other_intents.map((c) => `- ${sameWindowText(c)}`), '', METHOD_NOTE, '');
   }
   out.push('### 相近的历史案例', '');
   if (!similar.length) {
@@ -258,7 +265,9 @@ export function renderReferenceMd(recall) {
 // ── HTML ─────────────────────────────────────────────────────────────────
 
 const STYLE = `<style>
-.hcase{display:block;margin-top:28px}
+.hcase{display:block;margin-top:28px;min-width:0;max-width:100%;overflow-wrap:anywhere}
+.hcase .hcase-scroll{max-width:100%;overflow-x:auto}
+.hcase .hcase-scroll:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 .hcase .rpt-sec-head{display:grid;grid-template-columns:56px minmax(0,1fr);gap:16px;align-items:baseline}
 .hcase .rpt-sec-sub{grid-column:2}
 .hcase .hcase-badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.6;border:1px solid transparent;white-space:nowrap}
@@ -278,7 +287,8 @@ const STYLE = `<style>
 .hcase td:nth-child(2),.hcase td:nth-child(3){white-space:nowrap}
 .hcase th:nth-child(5),.hcase td:nth-child(5){min-width:84px}
 .hcase td:last-child{min-width:300px}
-.hcase .hcase-tl-table{table-layout:fixed}
+.hcase .hcase-tl-table{table-layout:fixed;min-width:780px}
+.hcase .hcase-tl-table .hcase-sub{white-space:normal}
 .hcase .hcase-tl-table td{white-space:normal;min-width:0}
 .hcase .hcase-tl-table th{overflow:hidden;text-overflow:ellipsis}
 .hcase .hcase-tl{line-height:1.8}
@@ -294,8 +304,8 @@ function badge(cls, text) {
 /** cols = 可选的列宽百分比（固定布局：列宽只由 colgroup 决定，内容在格内折行，表格永不撑破容器）。 */
 function table(head, rows, { cls = '', cols = null } = {}) {
   const fixed = Array.isArray(cols) && cols.length === head.length;
-  return `<table${cls ? ` class="${cls}"` : ''}>${fixed ? `<colgroup>${cols.map((c) => `<col style="width:${Number(c)}%">`).join('')}</colgroup>` : ''}<thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${
-    rows.map((r) => `<tr>${r.map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+  return `<div class="hcase-scroll" role="region" aria-label="${fixed ? '问题再现时间线' : '相近历史案例'}" tabindex="0"><table${cls ? ` class="${cls}"` : ''}>${fixed ? `<colgroup>${cols.map((c) => `<col style="width:${Number(c)}%">`).join('')}</colgroup>` : ''}<thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${
+    rows.map((r) => `<tr>${r.map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 
 export function renderChapterHtml(recall, { anchor = 'case-recall', number = '', title = HTML_TITLE } = {}) {
@@ -309,6 +319,11 @@ export function renderChapterHtml(recall, { anchor = 'case-recall', number = '',
   if (recall.same_window?.length) {
     parts.push('<h3 class="rpt-h3">同一数据窗的历史诊断（不另计发生次数）</h3><ul>',
       ...recall.same_window.map((c) => `<li>${esc(sameWindowText(c))}</li>`), '</ul>');
+  }
+  if (recall.same_window_other_intents?.length) {
+    parts.push(`<h3 class="rpt-h3">${OTHER_METHODS}</h3><ul>`,
+      ...recall.same_window_other_intents.map((c) => `<li>${esc(sameWindowText(c))}</li>`),
+      `</ul><p class="hcase-note">${METHOD_NOTE}</p>`);
   }
   parts.push('<h3 class="rpt-h3">相近的历史案例</h3>');
   parts.push(similar.length

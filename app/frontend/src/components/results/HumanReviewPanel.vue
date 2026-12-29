@@ -77,6 +77,7 @@
 <script setup>
 import { reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { parseTimestamp } from '../../utils/time.js';
 import { api } from '../../api/index.js';
 
 const props = defineProps({ runId: { type: String, required: true } });
@@ -193,7 +194,7 @@ function toggleHistory() {
   if (showHistory.value) loadHistory();
 }
 
-function displayDate(value) { return new Date(value).toLocaleString(locale.value); }
+function displayDate(value) { return parseTimestamp(value).toLocaleString(locale.value); }
 watch(() => props.runId, load, { immediate: true });
 </script>
 

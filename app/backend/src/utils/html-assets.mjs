@@ -1,51 +1,41 @@
-// Workspace-asset URL rewriting for HTML documents served to a browser.
-//
-// A generated report (`diagnostic-report.html`) references its figures with
-// paths that are relative to the run directory — `<img src="03_figures/x.png">`.
-// The document is served from a route that has no static-file handler of its
-// own, so those relative URLs must be rewritten to the workspace asset
-// endpoint before the HTML reaches the browser, otherwise every figure 404s.
-//
-// The rewritten URLs are then fetched by `<img>` / `<link>` tags, and a browser
-// cannot attach an `Authorization` header to those. The global auth guard would
-// therefore answer 401 and the report would render with all of its charts
-// missing. Carrying the caller's own token through as a query parameter fixes
-// that, reusing the `?token=` fallback the auth layer already sanctions for
-// header-less callers (SSE / EventSource).
+import { posix } from 'node:path';
 
-/** Build the public URL for an asset inside a run directory. */
-export function assetUrlFor(runName, path, token) {
-  const base = `/api/files/workspace/asset/${encodeURIComponent(runName)}/${path}`;
-  return token ? `${base}${base.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}` : base;
+// The parent viewer fetches the original document and figures with its own
+// session. A report is authored content: never interpolate a bearer/session
+// token into HTML, links, chart scripts, or image URLs.
+export function protectReport(res) {
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Content-Security-Policy', [
+    'sandbox allow-scripts allow-modals',
+    "default-src 'none'", "base-uri 'none'", "object-src 'none'",
+    "frame-ancestors 'self'", "form-action 'none'",
+    "img-src 'self' data: blob:", "style-src 'unsafe-inline' 'self'",
+    "font-src 'self' data:", "script-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com",
+  ].join('; '));
 }
 
-/**
- * Rewrite every relative `src` / `href` in an HTML string to an absolute
- * workspace-asset URL, carrying `token` so header-less sub-resource requests
- * authenticate.
- *
- * Absolute URLs, protocol-relative URLs, root-relative paths, `data:` URIs and
- * bare fragments are left untouched — they already resolve, or are not ours.
- */
-export function rewriteHtmlAssetUrls(html, runName, token) {
+// Harness HTML is served away from its asset directory. Resolve relative
+// attributes against the actual document (including nested reports) without
+// modifying JavaScript strings or moving fragment-only links.
+export function rewriteHtmlAssetUrls(html, runName, file = '') {
   if (!html || !runName) return html;
-  const assetBase = `/api/files/workspace/asset/${encodeURIComponent(runName)}/`;
-  const suffix = token ? `?token=${encodeURIComponent(token)}` : '';
-  return html.replace(/\b(src|href)\s*=\s*"([^"]+)"/g, (match, attr, url) => {
-    if (/^(?:[a-z]+:|\/\/|\/|data:|#)/i.test(url)) return match;
-    return `${attr}="${assetBase}${url}${suffix}"`;
+  const base = '/api/files/workspace/asset/' + encodeURIComponent(runName) + '/';
+  const directory = posix.dirname(file.replaceAll('\\', '/'));
+  return html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<[a-z][^>]*>/gi, tag => {
+    if (/^<(script|style)\b/i.test(tag)) return tag;
+    return tag.replace(/(\s(?:src|href)\s*=\s*)(["'])([^"']+)\2/gi, (match, attr, quote, raw) => {
+      const url = raw.trim();
+      if (!url || /^(?:[a-z][a-z0-9+.-]*:|[\\/#?])/i.test(url)) return match;
+      const path = url.split(/[?#]/, 1)[0].replaceAll('\\', '/');
+      const target = posix.normalize(posix.join(directory, path));
+      if (target === '..' || target.startsWith('../')) return match;
+      return attr + quote + base + target + url.slice(path.length) + quote;
+    });
   });
 }
 
-/** Pull the caller's raw token off the request (Bearer header or `?token=`). */
-export function callerToken(req) {
-  const header = req.headers?.authorization;
-  if (header && /^Bearer\s+/i.test(header)) return header.replace(/^Bearer\s+/i, '').trim();
-  if (req.query?.token) return String(req.query.token).trim();
-  return null;
-}
-
-/** True when the asset should be treated as a rewritable HTML document. */
 export function isHtmlContentType(contentType) {
   return typeof contentType === 'string' && contentType.includes('text/html');
 }

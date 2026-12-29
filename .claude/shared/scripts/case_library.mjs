@@ -15,8 +15,9 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, basename, resolve } from 'node:path';
+import { watchEvidenceIssue } from './watch_evidence.mjs';
 import {
-  defaultStoreDir, ensureStore, registerLine, sha256, lineDir, PROJECT_ROOT,
+  defaultStoreDir, ensureStore, registerLine, sha256, sha256File, lineDir, PROJECT_ROOT,
   extractFindingsForRun, clusterIncidents, sameDataWindow, diagnosisConfidence, repairedSummary,
 } from './line_memory.mjs';
 
@@ -211,6 +212,31 @@ function manifestsNextToData(pointer) {
   const dir = existsSync(abs) && statSync(abs).isDirectory() ? abs : dirname(abs);
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((name) => name.endsWith('.manifest.json')).sort().map((name) => join(dir, name));
+}
+
+// The stability preprocessor can strip the UTC suffix from a window CSV.
+// The line API records validated first/last observations at the manifest
+// root. Its request fields are operator wall clocks and cannot prove UTC.
+function stabilityAxis(runDir, window, dataPath, lineKey) {
+  if (!window || dataTime(window.start).zoned || dataTime(window.end).zoned) return window;
+  const selected = readJson(join(runDir, '00_input', 'preprocessing_report.json'))?.selected_table;
+  if (typeof selected?.file !== 'string' || !/\.csv$/i.test(selected.file) || !selected.time_column) return window;
+  const name = basename(selected.file.replaceAll('\\', '/')).replace(/\.csv$/i, '.manifest.json');
+  const landed = manifestsNextToData(dataPath || process.env.IDD_DATA_PATH).find((p) => basename(p) === name);
+  const manifest = readJson(landed || join(runDir, '00_input', 'context', name));
+  if (manifest?.profile !== 'window' || manifest.line_id !== lineKey || manifest.timestamp_column !== selected.time_column
+    || !Number.isInteger(selected.n_rows) || manifest.rows !== selected.n_rows || !/^[a-f0-9]{64}$/i.test(manifest.sha256)) return window;
+  if (!['start', 'end'].every((k) => /Z$/.test(manifest[k]) && Date.parse(manifest[k]) === dataTime(window[k]).ms)) return window;
+  // A stale sidecar may describe a different export with the same endpoints.
+  // Keep the original unzoned axis if the landed bytes cannot be verified.
+  const csv = join(landed ? dirname(landed) : join(runDir, '00_input', 'context'),
+    basename(selected.file.replaceAll('\\', '/')));
+  try {
+    const info = statSync(csv);
+    if (!info.isFile() || info.size > 32 * 1024 * 1024 ||
+        sha256File(csv) !== 'sha256:' + manifest.sha256.toLowerCase()) return window;
+  } catch { return window; }
+  return { start: manifest.start, end: manifest.end, source: 'line-api manifest#validated observations' };
 }
 
 /**
@@ -446,7 +472,9 @@ export function buildCase({ storeDir = defaultStoreDir(), runDir, runId = null, 
   const observed = detectObservedAt(runDir, observedAt);
   const extracted = extractFindingsForRun({ storeDir, runDir, runId: id, intent: effectiveIntent, sceneKey, sceneName, lineId, observedAt: observed });
   const findings = extracted.findings || [];
-  const window = detectWindow(runDir, findings);
+  const observedWindow = detectWindow(runDir, findings);
+  const window = effectiveIntent === 'stability-report'
+    ? stabilityAxis(runDir, observedWindow, dataPath, extracted.lineKey) : observedWindow;
   const requested = detectRequestedWindow(runDir, { dataPath });
   const verdict = detectVerdict(runDir, effectiveIntent);
   const paramInfo = parameterInfo(runDir);
@@ -514,7 +542,7 @@ function caseView(card) {
 }
 
 export function readCases(storeDir = defaultStoreDir(), lineKey) {
-  return storedCases(storeDir, lineKey).map(caseView);
+  return storedCases(storeDir, lineKey).filter(c => !c.recall_exclusion).map(caseView);
 }
 
 export function writeCases(storeDir, lineKey, cases) {
@@ -536,6 +564,12 @@ export function recordCase(opts = {}) {
   if (extra.harness === 'mock' && !opts.allowMock) return { recorded: false, reason: 'mock' };
   const record = buildCase(opts);
   if (!record) return { recorded: false, reason: 'run_dir_missing' };
+  // A re-index must retire a proven self-comparison from recall without
+  // deleting its audit trail. Legacy cards without provenance remain readable.
+  if (['quick-screen', 'online-diagnosis'].includes(record.intent)
+      && watchEvidenceIssue(opts.runDir) === 'baseline_reuses_watch_input') {
+    record.recall_exclusion = 'baseline_reuses_watch_input';
+  }
   // 既没有可识别的问题、也没有结论产物：这不是一次可入库的分析
   if (!record.verdict && !record.problems.length) return { recorded: false, reason: 'no_artifacts', lineKey: record.line_key, case: record };
   const storeDir = opts.storeDir || defaultStoreDir();
@@ -767,6 +801,18 @@ export function recallCases({
       .reverse().slice(0, 3).map((c) => ({ case_id: c.case_id, window: c.window, requested_window: c.requested_window, verdict: c.verdict }))
     : [];
 
+  // Different questions can have no shared signature. Compare the latest
+  // result per other intent only for the same pair of verified instants.
+  const otherIntents = new Map();
+  if (TIME_SERIES_INTENTS.has(current.intent) && cutoff?.zoned) {
+    for (const c of comparable) {
+      if (c.intent !== current.intent && dataInterval(c)?.zoned && sameDataWindow(c.window, current.window)) {
+        otherIntents.set(c.intent, { case_id: c.case_id, intent: c.intent, window: c.window,
+          requested_window: c.requested_window, verdict: c.verdict });
+      }
+    }
+  }
+
   // ── 3. 每个本次问题的再现时间线 ──
   const bySubject = new Map();
   for (const p of current.problems) {
@@ -889,6 +935,7 @@ export function recallCases({
     library: { cases: library.length, incidents: comparableIncidents.length, first_window: stats.first_window, last_window: stats.last_window },
     similar: topSimilar,
     same_window: sameWindow,
+    same_window_other_intents: [...otherIntents.values()],
     subjects,
     history_only: historyOnly,
     stats,

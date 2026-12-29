@@ -304,7 +304,7 @@
     :can-run="true"
     @save="save({ stay: true })"
     @pulled="$emit('pulled', $event)"
-    @use-in-diagnosis="$emit('use-in-diagnosis', { lineId, sourceId: tool.tool_id })"
+    @use-in-diagnosis="$emit('use-in-diagnosis', { lineId, sourceId: tool.tool_id, sourceRange: $event })"
   />
 </template>
 

@@ -1,6 +1,6 @@
 <template>
-  <div class="chart-wrapper" style="width:100%;height:100%;min-height:300px">
-    <v-chart :option="chartOption" autoresize />
+  <div class="chart-wrapper" role="img" :aria-label="`${title} ${value} ${unit}`">
+    <v-chart :option="chartOption" style="width:100%;height:280px" autoresize />
   </div>
 </template>
 
@@ -10,6 +10,7 @@ import VChart from 'vue-echarts';
 import { use } from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
 import { GaugeChart as EGauge } from 'echarts/charts';
+import { readToken } from '../../utils/chartTheme';
 
 use([CanvasRenderer, EGauge]);
 
@@ -22,7 +23,10 @@ const props = defineProps({
 });
 
 const chartOption = computed(() => {
+  const textColor = readToken('--text', '#333');
+  const muted = readToken('--text2', '#666');
   return {
+    animation: false,
     series: [
       {
         type: 'gauge',
@@ -56,7 +60,7 @@ const chartOption = computed(() => {
         },
         axisLabel: {
           distance: 20,
-          color: '#999',
+          color: muted,
           fontSize: 11,
           formatter: (v) => {
             if (Number.isInteger(v)) return v.toString();
@@ -66,24 +70,24 @@ const chartOption = computed(() => {
         pointer: {
           width: 4,
           length: '65%',
-          itemStyle: { color: '#333' },
+          itemStyle: { color: textColor },
         },
         detail: {
-          valueAnimation: true,
+          valueAnimation: false,
           formatter: (v) => {
-            const val = typeof v === 'number' ? v.toFixed(1) : v;
+            const val = Number.isInteger(v) ? v : v.toFixed(1);
             return props.unit ? `${val} ${props.unit}` : `${val}`;
           },
-          color: '#333',
-          fontSize: 20,
+          color: textColor,
+          fontSize: 18,
           fontWeight: 'bold',
-          offsetCenter: [0, '40%'],
+          offsetCenter: [0, '62%'],
         },
         title: {
           show: !!props.title,
-          offsetCenter: [0, '70%'],
+          offsetCenter: [0, '88%'],
           fontSize: 14,
-          color: '#666',
+          color: muted,
         },
         data: [
           {

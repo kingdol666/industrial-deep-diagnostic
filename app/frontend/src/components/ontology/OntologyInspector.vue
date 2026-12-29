@@ -83,7 +83,7 @@
           <div v-if="d.normal_range"><dt>{{ $t('ontology.editor.normalRange') }}</dt>
             <dd class="mono">[{{ d.normal_range?.[0] ?? '—' }}, {{ d.normal_range?.[1] ?? '—' }}]</dd></div>
           <div v-if="d.target !== null && d.target !== undefined"><dt>{{ $t('ontology.editor.target') }}</dt><dd class="mono">{{ d.target }}</dd></div>
-          <div v-if="d.setpoint !== null && d.setpoint !== undefined"><dt>setpoint</dt><dd class="mono">{{ d.setpoint }}</dd></div>
+          <div v-if="d.setpoint !== null && d.setpoint !== undefined"><dt>{{ $t('ontology.setpoint') }}</dt><dd class="mono">{{ d.setpoint }}</dd></div>
         </dl>
       </div>
 
@@ -115,7 +115,7 @@
       </div>
 
       <div class="onto-insp-section" v-if="d.data_facts">
-        <h5>data_facts</h5>
+        <h5>{{ $t('ontology.dataFacts') }}</h5>
         <dl class="onto-dl compact">
           <div v-for="(v, k) in flatFacts(d.data_facts)" :key="`f-${k}`">
             <dt class="mono">{{ k }}</dt><dd class="mono">{{ v }}</dd>
@@ -193,25 +193,25 @@
           <div v-if="ed.predicted_functional_form"><dt>{{ $t('ontology.editor.functionalForm') }}</dt><dd class="mono">{{ ed.predicted_functional_form }}</dd></div>
           <div v-if="ed.data_direction_validated"><dt>{{ $t('ontology.dataValidated') }}</dt><dd class="mono">{{ ed.data_direction_validated }}</dd></div>
           <div v-if="ed.time_lag"><dt>{{ $t('ontology.editor.timeLag') }}</dt><dd>{{ ed.time_lag }}</dd></div>
-          <div v-if="ed.optimal_lag"><dt>optimal_lag</dt><dd class="mono">{{ ed.optimal_lag.steps }} {{ $t('ontology.steps') }} / {{ ed.optimal_lag.seconds ?? '—' }}s</dd></div>
-          <div v-if="ed.lag_agreement"><dt>lag_agreement</dt><dd class="mono">{{ ed.lag_agreement }}</dd></div>
+          <div v-if="ed.optimal_lag"><dt>{{ $t('ontology.optimalLag') }}</dt><dd class="mono">{{ ed.optimal_lag.steps }} {{ $t('ontology.steps') }} / {{ ed.optimal_lag.seconds ?? '—' }} {{ $t('common.seconds') }}</dd></div>
+          <div v-if="ed.lag_agreement"><dt>{{ $t('ontology.lagAgreement') }}</dt><dd class="mono">{{ ed.lag_agreement }}</dd></div>
           <div v-if="ed.lag_compensated_correlation?.r !== undefined">
-            <dt>lag_compensated r</dt><dd class="mono">{{ ed.lag_compensated_correlation.r }}</dd></div>
-          <div v-if="ed.lag_detection_method"><dt>lag_detection_method</dt><dd class="mono">{{ ed.lag_detection_method }}</dd></div>
+            <dt>{{ $t('ontology.compensatedCorrelation') }}</dt><dd class="mono">{{ ed.lag_compensated_correlation.r }}</dd></div>
+          <div v-if="ed.lag_detection_method"><dt>{{ $t('ontology.lagDetection') }}</dt><dd class="mono">{{ ed.lag_detection_method }}</dd></div>
         </dl>
         <p v-if="ed.lag_discrepancy_note" class="onto-prose warn">{{ ed.lag_discrepancy_note }}</p>
       </div>
 
       <div class="onto-insp-section" v-if="ed.evidence">
-        <h5>evidence</h5>
+        <h5>{{ $t('ontology.evidence') }}</h5>
         <p class="onto-prose">{{ ed.evidence }}</p>
       </div>
       <div class="onto-insp-section" v-if="ed.uncertainty">
-        <h5>uncertainty</h5>
+        <h5>{{ $t('ontology.uncertainty') }}</h5>
         <p class="onto-prose warn">{{ ed.uncertainty }}</p>
       </div>
       <div class="onto-insp-section" v-if="ed.stage2_queue">
-        <p class="onto-prose dim">stage2_queue: true</p>
+        <p class="onto-prose dim">{{ $t('ontology.stageTwo') }}</p>
       </div>
     </template>
 

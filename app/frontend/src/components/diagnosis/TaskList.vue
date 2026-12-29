@@ -39,13 +39,13 @@
             <div class="tl-group-label">
               <span class="tl-pulse"></span>{{ $t('taskList.active') }}
             </div>
-            <div
+            <button type="button"
               v-for="run in runningRuns" :key="run.run_id"
               class="ip-row tl-cols tl-row is-active"
               @click="$emit('view-run', run.run_id)"
             >
               <span class="tl-name">
-                <span class="tl-scene">{{ run.scene_name }}</span>
+                <span class="tl-scene" :title="run.scene_name">{{ run.scene_name }}</span>
                 <span class="tl-id mono">#{{ run.run_id }}</span>
                 <span v-if="run.user_question" class="tl-question" :title="run.user_question">
                   {{ run.user_question }}
@@ -55,29 +55,32 @@
               <span class="tl-verdict">{{ getEffectiveRunStatus(run) === 'running' ? $t('taskList.inProgress') : $t('taskList.awaitingAnswer') }}</span>
               <span class="ta-r tl-score">—</span>
               <span class="ta-r tl-time">{{ formatTime(run.created_at) }}</span>
-            </div>
+            </button>
           </template>
 
           <template v-if="pastRuns.length > 0">
             <div class="tl-group-label">{{ $t('taskList.history') }}</div>
-            <div
-              v-for="run in pastRuns" :key="run.run_id"
-              class="ip-row tl-cols tl-row"
-              @click="onPastRunClick(run)"
-            >
-              <span class="tl-name">
-                <span class="tl-scene">{{ run.scene_name }}</span>
-                <span class="tl-id mono">#{{ run.run_id }}</span>
-                <span v-if="run.error_message" class="tl-error" :title="run.error_message">
-                  {{ formatRunErrorMessage(run.error_message) }}
+            <div class="tl-past" v-for="run in pastRuns" :key="run.run_id">
+              <button type="button" class="ip-row tl-cols tl-row" @click="onPastRunClick(run)">
+                <span class="tl-name">
+                  <span class="tl-scene" :title="run.scene_name">{{ run.scene_name }}</span>
+                  <span class="tl-id mono">#{{ run.run_id }}</span>
+                  <span v-if="run.error_message" class="tl-error" :title="run.error_message">
+                    {{ formatRunErrorMessage(run.error_message) }}
+                  </span>
                 </span>
-              </span>
-              <span><span class="ip-chip" :class="statusTone(run)">{{ getRunStatusLabel(run) }}</span></span>
-              <span class="tl-verdict" :class="verdictColor(run.judge_verdict)">{{ run.judge_verdict || '—' }}</span>
-              <span class="ta-r tl-score" :class="scoreTone(run.score)">
-                {{ run.score != null ? run.score : '—' }}
-              </span>
-              <span class="ta-r tl-time">{{ formatTime(run.created_at) }}</span>
+                <span><span class="ip-chip" :class="statusTone(run)">{{ getRunStatusLabel(run) }}</span></span>
+                <span class="tl-verdict" :class="verdictColor(run.judge_verdict)" :title="run.judge_verdict">{{ getVerdictLabel(run.judge_verdict) || '—' }}</span>
+                <span class="ta-r tl-score" :class="scoreTone(run.score)">
+                  {{ run.score != null ? run.score : '—' }}
+                </span>
+                <span class="ta-r tl-time">{{ formatTime(run.created_at) }}</span>
+              </button>
+              <button v-if="run.report_path" type="button" class="btn btn-sm tl-detail"
+                :aria-label="`${$t('taskList.detail')} · ${run.scene_name} #${run.run_id}`"
+                @click="$emit('view-run', run.run_id)">
+                {{ $t('taskList.detail') }}
+              </button>
             </div>
           </template>
         </div>
@@ -90,7 +93,7 @@
 import { computed, onMounted } from 'vue';
 import { useDiagnosisRealtimeStore } from '../../stores/diagnosisRealtimeStore.js';
 import { formatTime } from '../../utils/time.js';
-import { getEffectiveRunStatus, getRunStatusBadgeClass, getRunStatusLabel, formatRunErrorMessage } from '../../utils/diagnosisRun.js';
+import { getEffectiveRunStatus, getRunStatusBadgeClass, getRunStatusLabel, getVerdictLabel, getVerdictTone, formatRunErrorMessage } from '../../utils/diagnosisRun.js';
 
 const emit = defineEmits(['view-run', 'view-report', 'new-task']);
 const { state, runningRuns, pastRuns, refreshCatalog } = useDiagnosisRealtimeStore();
@@ -124,10 +127,8 @@ function scoreTone(score) {
 }
 
 function verdictColor(v) {
-  if (v === 'PASS' || v === 'ENDORSED') return 'text-green';
-  if (v === 'CONDITIONAL' || v === 'NEEDS_REPAIR') return 'text-yellow';
-  if (!v) return '';
-  return 'text-red';
+  const tone = getVerdictTone(v);
+  return tone === 'neutral' ? '' : 'text-' + tone;
 }
 
 onMounted(() => {
@@ -137,20 +138,28 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.task-list { display: flex; flex-direction: column; gap: 10px; }
+.task-list { display: flex; flex-direction: column; gap: 10px; container-type: inline-size; }
 
-.tl-toolbar { gap: 10px; }
+.tl-toolbar { gap: 8px; height: auto; min-height: 36px; flex-wrap: wrap; padding: 4px 8px; }
 .tl-toolbar .ip-label { flex: 1; }
-.tl-counts { display: flex; gap: 5px; }
+.tl-counts { display: flex; flex-wrap: wrap; gap: 5px; }
 .tl-counts .ip-chip { font-size: var(--fs-micro); }
 
 /* One shared column template so the header and every row stay aligned. */
 .tl-cols {
-  grid-template-columns: minmax(0, 2.6fr) 104px minmax(90px, 0.8fr) 54px 96px;
+  grid-template-columns: minmax(0, 2.6fr) 108px minmax(108px, 0.8fr) 54px 135px;
+  padding-right: 90px;
 }
 .tl-table { min-height: 0; }
 .tl-body { overflow-y: auto; min-height: 0; }
-.tl-row { cursor: pointer; min-height: 34px; }
+.tl-row {
+  cursor: pointer; min-height: 40px; text-align: left; width: 100%;
+  font-family: inherit; border: 0; border-bottom: 1px solid var(--border);
+}
+.tl-row:not(.is-active, :hover) { background: transparent; }
+.tl-row:focus-visible { outline-offset: -2px; }
+.tl-past { position: relative; }
+.tl-detail { position: absolute; top: 6px; right: 8px; }
 
 .tl-group-label {
   display: flex;
@@ -189,7 +198,7 @@ onMounted(() => {
   text-overflow: ellipsis;
   max-width: 34ch;
 }
-.tl-id { font-size: var(--fs-micro); color: var(--text-dim); flex: none; }
+.tl-id { font-size: var(--fs-micro); color: var(--text2); flex: none; }
 .tl-question {
   font-size: var(--fs-micro);
   color: var(--text3);
@@ -211,4 +220,19 @@ onMounted(() => {
 .text-green { color: var(--green); }
 .text-yellow { color: var(--yellow); }
 .text-red { color: var(--red); }
+
+@container (max-width: 780px) {
+  .tl-counts { order: 3; width: 100%; }
+  .ip-thead { display: none; }
+  .tl-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 6px 10px; padding: 10px 8px;
+  }
+  .tl-name { grid-column: 1 / -1; min-height: 26px; flex-wrap: wrap; gap: 2px 6px; }
+  .tl-past .tl-name { padding-right: 80px; }
+  .tl-scene { max-width: 100%; }
+  .tl-question, .tl-error { flex-basis: 100%; }
+  .tl-time { grid-column: 1 / -1; }
+  .tl-score:is(.ok, .warn, .bad)::after { content: ' / 100'; font-size: var(--fs-micro); color: var(--text3); }
+}
 </style>
