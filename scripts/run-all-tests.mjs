@@ -94,8 +94,8 @@ steps.push({
   skip: NO_BACKEND, why: BATTERIES_ONLY ? '--batteries-only' : (NO_BACKEND ? '--fast/--no-backend' : ''),
 });
 steps.push({
-  name: 'frontend-contracts', title: 'Workbench source selection, timestamps and bilingual UI',
-  cmd: NODE, args: ['--test', 'test/diagnosis-input.test.mjs', 'test/i18n.test.mjs'],
+  name: 'frontend-contracts', title: 'Workbench source selection, timestamps, bilingual UI and report preview',
+  cmd: NODE, args: ['--test', 'test/diagnosis-input.test.mjs', 'test/i18n.test.mjs', 'test/report-frame.test.mjs'],
   cwd: path.join(ROOT, 'app', 'frontend'), skip: BATTERIES_ONLY, why: '--batteries-only',
 });
 for (const [name, script, title] of [

@@ -25,15 +25,16 @@
         v-model="filters.q"
         class="filter-search"
         data-testid="history-search"
+        :aria-label="$t('history.searchPlaceholder')"
         :placeholder="$t('history.searchPlaceholder')"
         @input="onSearchInput"
         @keyup.enter="loadHistory"
       />
-      <select v-model="filters.status" data-testid="history-status-filter" @change="loadHistory">
+      <select v-model="filters.status" :aria-label="$t('history.colStatus')" data-testid="history-status-filter" @change="loadHistory">
         <option value="">{{ $t('history.allStatuses') }}</option>
         <option v-for="s in statusOptions" :key="s" :value="s">{{ getRunStatusLabel(s) }}</option>
       </select>
-      <select v-model="filters.category_id" @change="loadHistory">
+      <select v-model="filters.category_id" :aria-label="$t('history.colCategory')" @change="loadHistory">
         <option value="">{{ $t('history.allCategories') }}</option>
         <option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ cat.name }}</option>
       </select>
@@ -41,6 +42,7 @@
         v-model="filters.incident_id"
         class="filter-search"
         data-testid="history-incident-filter"
+        :aria-label="$t('watch.incidentFilter')"
         :placeholder="$t('watch.incidentFilter')"
         @keyup.enter="loadHistory"
       />
@@ -123,7 +125,7 @@
             :key="run.run_id"
             :data-testid="`history-row-${run.run_id}`"
             :class="['history-row', `row-${getEffectiveRunStatus(run)}`, { 'row-deleted': run.deleted_at }]"
-            @click="toggleDetail(run.run_id)"
+            @click="toggleDetail(run.run_id, $event)"
           >
             <td class="cell-name" @click.stop @dblclick.stop="startEdit(run)">
               <input
@@ -131,6 +133,7 @@
                 :ref="setEditInput"
                 v-model="editTitle"
                 class="inline-title-input"
+                :aria-label="$t('history.colTitle')"
                 maxlength="200"
                 @keydown.enter.prevent="saveTitle(run, true)"
                 @keydown.esc.prevent="cancelEdit"
@@ -139,7 +142,13 @@
               />
               <span v-else class="title-view" :title="run.deleted_at ? runTitle(run) : $t('history.renameHint')">
                 <span v-if="run.deleted_at" class="deleted-badge">{{ $t('history.recycleBin') }}</span>
-                <span class="title-text">{{ runTitle(run) }}</span>
+                <span class="title-text" :title="runTitle(run)">{{ runTitle(run) }}</span>
+                <button v-if="!run.deleted_at" class="compact-rename" type="button"
+                  :aria-label="$t('history.rename')" :title="$t('history.rename')" @click.stop="startEdit(run)">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <path d="m15 5 4 4M4 20l5-1L21 7l-4-4L5 15z"/>
+                  </svg>
+                </button>
                 <button
                   v-if="run.dispatch"
                   type="button"
@@ -153,8 +162,11 @@
               </span>
             </td>
             <td class="cell-category" @click.stop>
+              <span class="compact-label">{{ $t('history.colCategory') }}</span>
               <select
                 class="row-category"
+                :aria-label="$t('history.colCategory')"
+                :title="categoryName(run.category_id)"
                 :value="run.category_id || ''"
                 @change="changeCategory(run, $event)"
               >
@@ -162,16 +174,17 @@
                 <option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ cat.name }}</option>
               </select>
             </td>
-            <td>
+            <td class="cell-status">
               <span :class="['badge', getRunStatusBadgeClass(run)]">{{ getRunStatusLabel(run) }}</span>
             </td>
-            <td>
+            <td class="cell-score">
+              <span class="compact-label">{{ $t('history.colScore') }}</span>
               <span v-if="run.score != null" :class="['score', scoreClass(run.score)]">
                 {{ run.score }}
               </span>
               <span v-else class="text-muted">--</span>
             </td>
-            <td>
+            <td class="cell-verdict">
               <span
                 v-if="run.judge_verdict"
                 :class="['badge', 'verdict-badge', 'badge-' + getVerdictTone(run.judge_verdict)]"
@@ -181,7 +194,10 @@
               </span>
               <span v-else class="text-muted">--</span>
             </td>
-            <td>{{ run.scene_name }}</td>
+            <td class="cell-scene" :title="run.scene_name">
+              <span class="compact-label">{{ $t('history.colScene') }}</span>
+              {{ run.scene_name || '—' }}
+            </td>
             <td class="cell-path">{{ run.data_path }}</td>
             <td class="cell-question">
               <span v-if="run.user_question" :title="run.user_question">
@@ -189,61 +205,70 @@
               </span>
               <span v-else class="text-muted">--</span>
             </td>
-            <td class="cell-date" :title="formatDate(run.created_at)">{{ formatDateShort(run.created_at) }}</td>
+            <td class="cell-date" :title="formatDate(run.created_at)">
+              <span class="date-short">{{ formatDateShort(run.created_at) }}</span>
+              <span class="compact-label">{{ formatDate(run.created_at) }}</span>
+              <span class="compact-label">#{{ run.run_id }}</span>
+            </td>
             <td class="cell-actions" @click.stop>
-              <template v-if="filters.include_deleted">
-                <button class="btn btn-sm btn-restore" @click="restoreRun(run.run_id)">
-                  {{ $t('history.restore') }}
-                </button>
-                <button class="btn btn-sm btn-danger" @click="purgeRun(run.run_id)">
-                  {{ $t('history.purge') }}
-                </button>
-              </template>
-              <template v-else>
+              <div v-if="!filters.include_deleted" class="history-tags">
                 <span v-if="run.harness && run.harness !== 'claude'" class="engine-badge" :title="$t('history.executedByEngine', { engine: run.harness })">{{ run.harness.toUpperCase() }}</span>
                 <span v-if="run.ontology_hit === 'reused'" class="engine-badge ont-badge" :title="$t('history.ontologyReusedTitle')">{{ $t('history.ontologyReused') }}</span>
                 <span v-else-if="run.ontology_hit === 'extended'" class="engine-badge ont-badge" :title="$t('history.ontologyExtendedTitle')">{{ $t('history.ontologyExtended') }}</span>
                 <span v-if="run.enhancement_triggered" class="engine-badge enh-badge" :title="$t('history.enhancedTitle')">E0-E8</span>
-                <button
-                  v-if="run.session_id"
-                  class="btn btn-sm btn-session"
-                  @click="viewSession(run)"
-                >{{ $t('history.session') }}</button>
-                <button
-                  v-if="getEffectiveRunStatus(run) === 'completed' && run.report_path"
-                  class="btn btn-sm btn-primary"
-                  :data-testid="`history-report-${run.run_id}`"
-                  @click="viewReport(run)"
-                >{{ $t('history.report') }}</button>
-                <button
-                  v-if="getEffectiveRunStatus(run) === 'completed' && !run.enhancement_triggered"
-                  class="btn btn-sm btn-enhance"
-                  @click="enhanceRun(run)"
-                  :disabled="enhancingRun === run.run_id"
-                >
-                  <template v-if="enhancingRun === run.run_id">
-                    <span class="spinner-sm"></span> {{ $t('history.enhancing') }}
-                  </template>
-                  <template v-else>
-                    {{ $t('history.enhance') }}
-                  </template>
+              </div>
+              <div class="history-buttons">
+                <template v-if="filters.include_deleted">
+                  <button class="btn btn-sm btn-restore" @click="restoreRun(run.run_id)">
+                    {{ $t('history.restore') }}
+                  </button>
+                  <button class="btn btn-sm btn-danger" @click="purgeRun(run.run_id)">
+                    {{ $t('history.purge') }}
+                  </button>
+                </template>
+                <template v-else>
+                  <button
+                    v-if="run.session_id"
+                    class="btn btn-sm btn-session"
+                    @click="viewSession(run)"
+                  >{{ $t('history.session') }}</button>
+                  <button
+                    v-if="getEffectiveRunStatus(run) === 'completed' && run.report_path"
+                    class="btn btn-sm btn-primary"
+                    :data-testid="`history-report-${run.run_id}`"
+                    @click="viewReport(run)"
+                  >{{ $t('history.report') }}</button>
+                  <button
+                    v-if="getEffectiveRunStatus(run) === 'completed' && !run.enhancement_triggered"
+                    class="btn btn-sm btn-enhance"
+                    @click="enhanceRun(run)"
+                    :disabled="enhancingRun === run.run_id"
+                  >
+                    <template v-if="enhancingRun === run.run_id">
+                      <span class="spinner-sm"></span> {{ $t('history.enhancing') }}
+                    </template>
+                    <template v-else>
+                      {{ $t('history.enhance') }}
+                    </template>
+                  </button>
+                  <button
+                    v-if="canContinueChat(run)"
+                    class="btn btn-sm btn-continue"
+                    :data-testid="`history-continue-${run.run_id}`"
+                    :title="run.session_id ? $t('history.continueChat') : $t('history.noSessionHint')"
+                    @click="openRun(run)"
+                  >{{ $t('history.continueChat') }}</button>
+                </template>
+                <button class="btn btn-sm btn-detail" :aria-expanded="expandedRun === run.run_id"
+                  :data-testid="`history-detail-${run.run_id}`" @click="toggleDetail(run.run_id, $event)">
+                  {{ expandedRun === run.run_id ? $t('history.collapse') : $t('history.detail') }}
                 </button>
                 <button
-                  v-if="canContinueChat(run)"
-                  class="btn btn-sm btn-continue"
-                  :data-testid="`history-continue-${run.run_id}`"
-                  :title="run.session_id ? $t('history.continueChat') : $t('history.noSessionHint')"
-                  @click="openRun(run)"
-                >{{ $t('history.continueChat') }}</button>
-              </template>
-              <button class="btn btn-sm" :data-testid="`history-detail-${run.run_id}`" @click="toggleDetail(run.run_id)">
-                {{ expandedRun === run.run_id ? $t('history.collapse') : $t('history.detail') }}
-              </button>
-              <button
-                v-if="!filters.include_deleted"
-                class="btn btn-sm btn-danger"
-                @click="deleteRun(run.run_id)"
-              >{{ $t('history.delete') }}</button>
+                  v-if="!filters.include_deleted"
+                  class="btn btn-sm btn-danger"
+                  @click="deleteRun(run.run_id)"
+                >{{ $t('history.delete') }}</button>
+              </div>
             </td>
           </tr>
         </tbody>
@@ -251,10 +276,10 @@
     </div>
 
     <!-- Expanded detail panel -->
-    <div v-if="expandedRun && detailRun" class="card detail-panel">
+    <div v-if="expandedRun && detailRun" ref="detailPanel" class="card detail-panel">
       <div class="card-title">
         {{ $t('history.runDetail') }}{{ detailRun.title || detailRun.name }}
-        <button class="btn btn-sm" @click="expandedRun = null" style="margin-left:auto">{{ $t('common.close') }}</button>
+        <button class="btn btn-sm" @click="closeDetail" style="margin-left:auto">{{ $t('common.close') }}</button>
       </div>
       <div class="detail-grid">
         <div class="detail-item">
@@ -370,6 +395,8 @@ const categories = ref([]);
 const enhancingRun = ref(null);
 const expandedRun = ref(null);
 const detailRun = ref(null);
+const detailPanel = ref(null);
+let detailOpener = null;
 const logs = ref([]);
 const logPage = ref(1);
 const pageSize = 50;
@@ -568,22 +595,34 @@ async function enhanceRun(run) {
   }
 }
 
-async function toggleDetail(runId) {
+async function toggleDetail(runId, event) {
   if (expandedRun.value === runId) {
     resetDetail();
     return;
   }
 
+  detailOpener = event.currentTarget.closest('.history-row')?.querySelector('.btn-detail');
   expandedRun.value = runId;
+  detailRun.value = null;
   logPage.value = 1;
   try {
     const data = await api.getRunWithLogs(runId);
+    if (expandedRun.value !== runId) return;
     detailRun.value = normalizeRunSummary(data);
     logs.value = data.logs || [];
   } catch {
+    if (expandedRun.value !== runId) return;
     detailRun.value = runs.value.find(r => r.run_id === runId);
     logs.value = [];
   }
+  await nextTick();
+  detailPanel.value?.scrollIntoView({ block: 'start' });
+  detailPanel.value?.querySelector('button')?.focus({ preventScroll: true });
+}
+
+function closeDetail() {
+  resetDetail();
+  detailOpener?.focus();
 }
 
 function resetDetail() {
@@ -708,11 +747,12 @@ const paginatedLogs = computed(() => {
 
 <style scoped>
 .dispatch-badge {
-  margin-left: 0.4rem; font-size: 0.68rem; padding: 0.05rem 0.4rem; border-radius: 999px;
-  border: 1px solid #c7d2fe; background: #eef2ff; color: #4338ca; cursor: pointer;
+  max-width: 100%; overflow-wrap: anywhere; font-size: 11px; padding: 3px 6px; border-radius: var(--radius-xs);
+  border: 1px solid var(--border-accent); background: var(--accent-soft); color: var(--accent); cursor: pointer;
 }
 
 .history-list {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -721,9 +761,9 @@ const paginatedLogs = computed(() => {
 
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 16px;
   padding: 18px 20px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -745,7 +785,7 @@ const paginatedLogs = computed(() => {
   border: 1px solid var(--border);
 }
 
-.toolbar-right { display: flex; gap: 8px; }
+.toolbar-right { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* ── Server-side filter bar ─────────────────────────────────────────────── */
 .filter-bar {
@@ -770,6 +810,7 @@ const paginatedLogs = computed(() => {
 .filter-bar select {
   width: auto;
   min-width: 128px;
+  max-width: 100%;
   min-height: 32px;
   padding: 6px 28px 6px 10px;
   font-size: 12.5px;
@@ -863,8 +904,7 @@ const paginatedLogs = computed(() => {
   white-space: nowrap;
 }
 
-/* Dense readout: one --row-h-lg (40px) line per run, set by the height of the
-   tallest control in the row (a 28px btn-sm), not by stacked dead space. */
+/* The base row grows as needed for tags and wrapped actions. */
 .history-table td {
   padding: 0 10px;
   height: var(--row-h-lg);
@@ -893,16 +933,17 @@ const paginatedLogs = computed(() => {
 .cell-path { font-family: 'SF Mono', 'Fira Code', monospace; font-size: 11px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cell-question { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cell-date { font-size: 11px; color: var(--text2); white-space: nowrap; }
-.cell-actions { display: flex; gap: 4px; }
 
 .title-view {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   min-width: 0;
 }
 
 .title-text {
+  flex-basis: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -938,92 +979,98 @@ const paginatedLogs = computed(() => {
   background-position: right 6px center;
 }
 
-/* Scene has no class of its own — sixth lane after the outcome-first reorder
-   (title/category/status/score/verdict). Same treatment. */
-.history-table td:nth-child(6) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Keep the desktop columns inside the available content area. Tags and
+   actions can wrap independently without covering a neighbouring cell. */
+.history-table { table-layout: fixed; }
+.history-table th:nth-child(2) { width: 108px; }
+.history-table th:nth-child(3) { width: 96px; }
+.history-table th:nth-child(4) { width: 64px; }
+.history-table th:nth-child(5) { width: 116px; }
+.history-table th:nth-child(6) { width: 72px; }
+.history-table th:nth-child(7),
+.history-table th:nth-child(8) { width: 80px; }
+.history-table th:nth-child(9) { width: 96px; }
+.history-table th:nth-child(10) { width: 340px; text-align: right; }
 
-/* ── Column template ──────────────────────────────────────────────────────
-   Ten columns, so the geometry is declared once here instead of being
-   renegotiated for every row by the auto table algorithm. Fixed layout makes
-   those declarations exact: no lane can be crushed by a long value, and every
-   elastic cell ellipsizes instead of wrapping. Outcome-first order: status,
-   score and verdict sit immediately after the identity lanes, so they stay
-   visible in a 1280px window even when the wide action rail forces a scroll.
-   The lane sum (1128px) fits a 1440px viewport's content area outright. */
-.history-table {
-  table-layout: fixed;
-  min-width: 1128px;
-}
-
-.history-table th:nth-child(1) { width: 128px; }  /* 标题 */
-.history-table th:nth-child(2) { width: 96px; }   /* 分类 */
-.history-table th:nth-child(3) { width: 62px; }   /* 状态 */
-.history-table th:nth-child(4) { width: 44px; }   /* 评分 */
-.history-table th:nth-child(5) { width: 124px; }  /* 结论 */
-.history-table th:nth-child(6) { width: 64px; }   /* 场景 */
-.history-table th:nth-child(7) { width: 56px; }   /* 数据文件 */
-.history-table th:nth-child(8) { width: 74px; }   /* 问题 */
-.history-table th:nth-child(9) { width: 100px; }  /* 创建时间 */
-.history-table th:nth-child(10) { width: 380px; } /* 操作 */
-
-/* The action rail freezes to the wrapper's right edge: the ledger is wider
-   than most viewports, and a scrolled-away rail hid the only way to open a
-   report or continue a chat. Opaque surface + left hairline keep it readable
-   while identifier columns scroll underneath. */
-.history-table th:nth-child(10),
-.history-table td:nth-child(10) {
-  position: sticky;
-  right: 0;
-  z-index: 3;
-  background: var(--surface);
-  border-left: 1px solid var(--border);
-  box-shadow: -12px 0 16px -14px rgba(0, 0, 0, 0.65);
-}
-
-.history-row:hover td:nth-child(10) {
-  background: color-mix(in srgb, var(--accent) 3%, var(--surface));
-}
-
+.cell-scene { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-list .badge {
-  white-space: nowrap;
-  word-break: keep-all;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.history-table .cell-actions { display: table-cell; max-width: none; padding-block: 5px; }
+.history-buttons, .history-tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.history-tags:not(:empty) { margin-bottom: 5px; }
+.history-buttons .btn { min-width: 0; padding-inline: 7px; }
+.history-table .engine-badge { white-space: normal; overflow-wrap: anywhere; }
+.compact-label, .compact-rename { display: none; }
+
+@container (max-width: 1170px) {
+  .history-table th:nth-child(7), .history-table th:nth-child(8),
+  .cell-path, .cell-question { display: none; }
+  .history-table th:nth-child(10) { width: 304px; }
 }
 
-/* Artifact-derived verdicts can be longer than a judge verdict
-   (`alert · 742 alerts`); keep one line and expose the full text in title. */
-.history-list .verdict-badge {
-  display: inline-block;
-  max-width: 116px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: middle;
+@container (max-width: 947px) {
+  .history-table-wrapper { border: 0; background: none; box-shadow: none; overflow: visible; }
+  .history-table { display: block; }
+  .history-table thead, .date-short { display: none; }
+  .history-table tbody {
+    display: grid; gap: 12px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 384px), 1fr));
+  }
+  .history-row {
+    display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center;
+    gap: 9px; min-width: 0; padding: 12px;
+    border: 1px solid var(--border-strong); border-radius: var(--radius);
+    background: var(--surface); overflow-wrap: anywhere;
+  }
+  .history-row:hover { background: var(--surface-strong); }
+  .history-table td { height: auto; min-width: 0; max-width: 100%; padding: 0; border: 0; }
+  .cell-name, .cell-date, .cell-category, .cell-scene, .cell-actions { flex-basis: 100%; }
+  .cell-name { font-size: 14px; line-height: 1.4; }
+  .title-view { gap: 6px; }
+  .title-text { flex: 1 1 70%; white-space: normal; }
+  .compact-rename {
+    display: grid; place-items: center; flex: none; width: 32px; height: 32px;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-xs);
+    background: transparent; color: var(--text2); cursor: pointer;
+  }
+  .compact-label { display: inline; font-size: 12px; color: var(--text2); }
+  .cell-date { display: flex; flex-wrap: wrap; gap: 4px; justify-content: space-between; order: 1; white-space: normal; }
+  .cell-status, .cell-score, .cell-verdict { order: 2; }
+  .cell-score .compact-label, .cell-scene .compact-label { margin-right: 5px; }
+  .cell-scene { order: 3; white-space: normal; }
+  .cell-category { order: 4; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: center; }
+  .row-category { min-width: 0; min-height: 34px; font-size: 13px; }
+  .history-table .cell-actions {
+    order: 5; display: block; padding: 10px 0 0; margin-top: auto;
+    border-top: 1px solid var(--border);
+  }
+  .history-tags { justify-content: flex-start; gap: 6px; }
+  .history-tags:not(:empty) { margin-bottom: 9px; }
+  .history-buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .history-buttons .btn { min-height: 36px; padding: 5px 3px; overflow-wrap: anywhere; }
 }
 
-/* Below 1360px the data-file and question lanes are dropped (both are in the
-   detail panel) and the action rail narrows: the remaining lanes fit without
-   a horizontal scroll, so no column hides under the sticky rail. */
-@media (max-width: 1360px) {
-  .history-table { min-width: 948px; }
-  .history-table th:nth-child(7),
-  .history-table td:nth-child(7),
-  .history-table th:nth-child(8),
-  .history-table td:nth-child(8) { display: none; }
-  .history-table th:nth-child(10),
-  .history-table td:nth-child(10) { width: 330px; }
-  .history-table .btn-enhance { display: none; }
+@container (max-width: 560px) {
+  .toolbar { padding: 12px; gap: 10px; }
+  .toolbar-right { width: 100%; }
+  .toolbar-right .btn { flex: 1 1 auto; min-width: 0; padding-inline: 6px; min-height: 36px; }
+  .filter-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filter-bar .filter-search, .filter-bar select { width: 100%; min-width: 0; min-height: 36px; }
+  .filter-bar .filter-search { grid-column: 1 / -1; }
+  .filter-bar select { text-overflow: ellipsis; }
+  .recycle-toggle { grid-column: 1 / -1; }
+  .category-panel, .detail-panel { padding: 12px; }
+  .category-create, .category-row, .log-line, .log-pagination { flex-wrap: wrap; }
+  .category-create input, .category-row input, .category-name { min-width: 0; flex: 1 1 130px; }
+  .category-name { overflow-wrap: anywhere; }
+  .log-content { flex-basis: 100%; }
+  .history-result-card :deep(.result-desc-view),
+  .history-result-card :deep(.result-desc-actions),
+  .history-result-card :deep(.result-summary-head) { flex-wrap: wrap; }
 }
-
-/* The rail is one instrument line. The global .cell-actions rule wraps and caps
-   at 340px for narrow non-table windows; inside the ledger the rail instead
-   keeps its chips + buttons on a single row and lets .history-table-wrapper
-   scroll, so controls are never stacked into a column. */
-.history-table .cell-actions {
-  flex-wrap: nowrap;
-  justify-content: flex-end;
-  max-width: none;
-}
-
-.history-table .cell-actions > * { flex: none; }
 
 .text-muted { color: var(--text2); font-size: 12px; }
 
@@ -1032,12 +1079,13 @@ const paginatedLogs = computed(() => {
 .score-mid { color: var(--yellow); }
 .score-low { color: var(--red); }
 
-.detail-panel { margin-top: 16px; }
+.detail-panel { margin-top: 16px; overflow-wrap: anywhere; }
+.detail-panel .card-title { flex-wrap: wrap; }
 .history-result-card { margin-top: 4px; }
 
 .detail-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
   gap: 8px;
 }
 

@@ -25,12 +25,13 @@
         v-for="line in lines"
         :key="line.line_key"
         class="lm-line-pill"
-        :class="{ active: line.line_key === selectedKey }"
+        :class="{ active: !showReviewed && line.line_key === selectedKey }"
+        :aria-pressed="!showReviewed && line.line_key === selectedKey"
         data-testid="lm-line-pill"
         @click="selectLine(line.line_key)"
       >
         <div class="lm-line-name">{{ line.name || line.line_key }}</div>
-        <div class="lm-line-key">{{ line.line_key }}</div>
+        <div v-if="line.name && line.name !== line.line_key" class="lm-line-key">{{ line.line_key }}</div>
         <div class="lm-line-chips">
           <span v-if="line.stats" class="lm-chip lm-chip-consensus">{{ line.stats.consensus }} {{ $t('memory.gradeConsensus') }}</span>
           <span v-if="line.stats" class="lm-chip">{{ line.stats.candidate }} {{ $t('memory.gradeCandidate') }}</span>
@@ -39,8 +40,7 @@
         </div>
         <div v-if="line.latest_state" class="lm-line-score">
           <span class="lm-score-num">{{ fmtNum(line.latest_state.score) }}</span>
-          <span class="lm-score-grade" v-if="line.latest_state.grade">{{ line.latest_state.grade }}</span>
-          <span class="lm-score-label" v-if="line.latest_state.label">{{ line.latest_state.label }}</span>
+          <span class="lm-score-grade">{{ getVerdictLabel([line.latest_state.grade, line.latest_state.label].filter(Boolean).join(' · ')) }}</span>
         </div>
       </button>
     </aside>
@@ -238,6 +238,7 @@
 import { ref, computed, onMounted } from 'vue';
 import { api } from '../../api/index.js';
 import i18n from '../../i18n/index.js';
+import { getVerdictLabel } from '../../utils/diagnosisRun.js';
 import HumanReviewPanel from '../results/HumanReviewPanel.vue';
 
 const showReviewed = ref(false);
@@ -365,7 +366,9 @@ async function loadLines(keepSelection = false) {
   }
 }
 
+let detailRequest = 0;
 async function selectLine(key) {
+  const request = ++detailRequest;
   showReviewed.value = false;
   selectedKey.value = key;
   loadingDetail.value = true;
@@ -378,13 +381,15 @@ async function selectLine(key) {
       api.lineMemoryGetLine(key),
       api.lineMemoryOntology(key).catch(() => ({ scenes: [] })),
     ]);
+    if (request !== detailRequest) return;
     detail.value = d;
     ontologyScenes.value = (ont && ont.scenes) || [];
   } catch (err) {
+    if (request !== detailRequest) return;
     detailError.value = err.message || String(err);
     detail.value = null;
   } finally {
-    loadingDetail.value = false;
+    if (request === detailRequest) loadingDetail.value = false;
   }
 }
 
@@ -474,7 +479,15 @@ onMounted(() => loadLines(false));
   align-items: start;
 }
 @media (max-width: 1100px) {
-  .line-memory { grid-template-columns: 1fr; }
+  .line-memory { grid-template-columns: minmax(0,1fr); }
+  .line-memory .lm-side { position: static; max-height: clamp(164px, 32dvh, 320px); }
+  .line-memory .lm-line-pill { flex-shrink: 0; }
+  .line-memory :is(.lm-line-name,.lm-line-key,.lm-overview-title,.lm-entry) { overflow-wrap: anywhere; }
+  .line-memory :is(.lm-subtabs,.lm-overview-actions,.lm-version-row,.lm-merge-row) { flex-wrap: wrap; }
+  .line-memory .lm-subtab { padding: 9px 6px; }
+  .line-memory .lm-stat-grid { gap: 8px; }
+  .line-memory .lm-overview-main { min-width: 0; }
+  .line-memory :is(button,select,input) { max-width: 100%; }
 }
 .lm-side { padding: 14px; display: flex; flex-direction: column; gap: 8px; position: sticky; top: 12px; max-height: calc(100vh - 90px); overflow: auto; }
 .lm-side-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }

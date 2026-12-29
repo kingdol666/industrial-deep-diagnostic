@@ -110,6 +110,12 @@ node "$SKILL_PATH/scripts/quality_gate.mjs" \
 
 ## Phase 4 — 交付
 
+工作台交付时先用脚本的总分、等级和实际参评范围回答问题，列出最值得复核的 1–3 项。引用伴随报告与原图表，避免重抄整表。遵守以下口径。
+
+- 漂移门槛为相对日漂移幅度 ≥ 0.1% 且 Mann-Kendall p < 0.01。若 `mk_skipped` 存在，说明未执行检验的原因，不能推测 p 值。优先报告观测窗内的范围。必须写日漂移时，`per_day_relative` 为比例，乘 100 转为百分比，方向取 `slope_per_second` 的符号。短窗换算须注明外推。
+- 违规剧集数、涉及的测点数与入选发现条数分别核对。同一时窗的旧分析不构成独立班次。评分范围不同时不对总分排名。不把本体参考区间当作放行标准。
+- 在根目录写 `report.md` 和独立对照解读，执行 `node .claude/shared/scripts/specialist_delivery.mjs "<RUN_DIR>" stability-report --append` 合入历史原文一次。核对 `interpretation.text`，修复校验错误后再交付。
+
 向用户报告：HTML 与 Markdown 绝对路径、score/grade、findings 按 severity 计数、协同项启用情况、degradations。提醒：HTML 可直接用浏览器打开（ECharts CDN 不可用时自动静态降级）；JSON 供下游系统消费。
 
 ## 红线

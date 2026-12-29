@@ -66,6 +66,8 @@ Hard constraints (PURE ANALYSIS SYSTEM):
 })
 ```
 
+工作台交付时，告警总数取 `alert.json` 的 alerts 长度，告警参数数取其中非空 parameter 去重数。规格缺失时只能说明无法判定是否越规格。根目录 `report.md` 写完后，运行 `node .claude/shared/scripts/specialist_delivery.mjs "<RUN_DIR>" quick-screen --append` 逐字附加历史章节并校验。在线诊断将 quick-screen 换成 online-diagnosis。错误须修复并复验。
+
 Headless (no agent):
 
 ```bash

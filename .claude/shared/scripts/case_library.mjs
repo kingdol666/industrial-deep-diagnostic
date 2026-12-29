@@ -630,6 +630,31 @@ function dataInterval(card) {
   return start.zoned === end.zoned && end.ms > start.ms ? end : null;
 }
 
+// Requested times belong to the operator's clock. A complete, comparable
+// request can rule out independence, but cannot establish a verified data axis.
+function requestKey(card) {
+  const window = card.requested_window;
+  if (!window) return null;
+  const end = dataInterval({ window });
+  return end ? [end.zoned, dataTime(window.start).ms, end.ms].join(':') : null;
+}
+
+function cutoffIssue(window, cutoff, crossAxis = false) {
+  if (!window || !cutoff) return null;
+  // A missing or malformed end must not hide a known later start.
+  for (const value of [window.end, window.start]) {
+    const point = dataTime(value);
+    if (!Number.isFinite(point.ms)) continue;
+    const delta = point.ms - cutoff.ms;
+    // A wall clock and an instant can differ by up to 14 hours. Two
+    // unzoned clocks from different axes can have two unknown offsets.
+    const hours = point.zoned !== cutoff.zoned ? 14 : crossAxis && !point.zoned ? 28 : 0;
+    if (hours && Math.abs(delta) <= hours * 3600_000) return 'uncertain';
+    if (delta > 0) return 'future';
+  }
+  return null;
+}
+
 function incidentKey(incident) {
   const t = dataTime(incident.start).ms;
   if (Number.isFinite(t)) return t;
@@ -640,11 +665,21 @@ function incidentKey(incident) {
 /**
  * 把出现记录聚成"事件"（同一事件的多 run 归一簇），按时间升序。
  * 传入 current 时，它所在的簇标 current=true；不传则只对历史记录聚类。
- * 带数据时间窗的记录按窗口重叠判定；不带的（DOE / 改善建议 / 寻优）每次分析各算一次出现，
- * 按分析日期入时间线（windowless=true）。
+ * 先归并相同的请求窗口，再按数据时间窗重叠判定。无数据窗的记录仍标 windowless，
+ * 没有可比请求时间的独立试验按分析日期入时间线。
  */
 function incidentsOf(prior, current = null) {
-  const clusters = clusterIncidents(current ? [...prior, current] : [...prior], { separateWindowless: true });
+  const groups = new Map();
+  for (const obs of current ? [...prior, current] : prior) {
+    const key = requestKey(obs) ?? obs;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(obs);
+  }
+  // Keep all run ids and their actual windows, never substitute a request
+  // timestamp for a measurement or turn an advisory into a time-series case.
+  const anchors = [...groups.values()].map(rows => rows.find(r => r.data_window?.start) || rows[0]);
+  const clusters = clusterIncidents(anchors, { separateWindowless: true })
+    .map(cluster => cluster.flatMap(row => groups.get(requestKey(row) ?? row)));
   return clusters
     .map((members) => {
       const withWindow = members.filter((m) => m.data_window && m.data_window.start);
@@ -707,6 +742,7 @@ export function recallCases({
   if (!current) return null;
   const asOf = Date.parse(current.observed_at);
   const cutoff = dataInterval(current);
+  const requestCutoff = dataInterval({ window: current.requested_window });
   let future = 0;
   let uncertain = 0;
   // A previously filed report may cover later data. Filter before computing
@@ -714,15 +750,19 @@ export function recallCases({
   const library = current.line_key ? readCases(storeDir, current.line_key).filter((c) => {
     if (c.line_key !== current.line_key || c.case_id === current.case_id || c.harness === 'mock'
       || Date.parse(c.observed_at) > asOf) return false;
-    if (!cutoff || !c.window) return true;
-    const end = dataTime(c.window.end || c.window.start);
-    const delta = end.ms - cutoff.ms;
-    // With one unspecified UTC offset, the possible ordering spans ±14 h.
-    if (end.zoned !== cutoff.zoned && Math.abs(delta) <= 14 * 3600_000) {
-      uncertain += 1;
-      return false;
-    }
-    if (delta > 0) { future += 1; return false; }
+    const measured = dataInterval(c);
+    let issue = cutoffIssue(c.window, cutoff);
+    const requestIssue = cutoffIssue(c.requested_window, requestCutoff);
+    // A clearly later request rules out the card. An ambiguous request alone
+    // must not erase a reference already ordered by verified measurements.
+    if (requestIssue === 'future') issue = 'future';
+    if (!issue && !(measured && cutoff)) issue = requestIssue;
+    if (!issue && !measured && !requestCutoff) issue = cutoffIssue(c.requested_window, cutoff, true);
+    // An earlier request is not proof that the response contained earlier
+    // data. Check measured timestamps even when both requests are present.
+    if (!issue && !cutoff) issue = cutoffIssue(c.window, requestCutoff, true);
+    if (issue === 'uncertain') { uncertain += 1; return false; }
+    if (issue === 'future') { future += 1; return false; }
     return true;
   }) : [];
   const now = new Date().toISOString();
@@ -779,7 +819,8 @@ export function recallCases({
   // 同一数据窗的多次分析（不同 run / 不同意图）合并成一行，避免同窗案例刷屏
   const collapsed = [];
   for (const c of similar) {
-    const hit = collapsed.find((prior) => sameDataWindow(prior.window, c.window));
+    const key = requestKey(c);
+    const hit = collapsed.find((prior) => sameDataWindow(prior.window, c.window) || (key && key === requestKey(prior)));
     if (hit) { hit.case_ids.push(...c.case_ids); continue; }
     if (collapsed.length < top) collapsed.push(c);
   }
@@ -909,8 +950,8 @@ export function recallCases({
     last_window: windows[windows.length - 1] || null,
   };
   const notes = [];
-  if (future) notes.push(`已排除数据结束时间晚于本次截止时刻的 ${future} 份分析，避免将后续观测当作历史先验。`);
-  if (uncertain) notes.push(`另有 ${uncertain} 份分析的时间与本次混用带时区和无时区写法，先后无法确认，已排除。`);
+  if (future) notes.push(`已排除数据窗或请求窗晚于本次截止时刻的 ${future} 份分析，避免将后续观测当作历史先验。`);
+  if (uncertain) notes.push(`另有 ${uncertain} 份分析因时区或时间轴不同，先后无法确认，已排除。`);
   if (current.intent === 'deep-diagnosis') notes.push('假设编号和竞争集编号仅在单次诊断内有效。案例卡只记录保留的假设，无法确定哪些窗口评估过同一假设。只统计独立窗口中完整表述相同的假设，未命中不能推断未发生。');
   if (!currentEligible) notes.push('本次缺少有效的数据时间窗，无法判断是否复发。相似案例仅供对照，无法确认历史观测是否独立。');
   if (cutoff && eligible.some((c) => !TIME_SERIES_INTENTS.has(c.intent) && !dataInterval(c))) {
@@ -919,7 +960,7 @@ export function recallCases({
   if (eligible.length < library.length) notes.push(`历史中有 ${library.length - eligible.length} 份时序分析缺少有效的数据时间窗，仅供相似性对照，不计入复发次数或可比窗口。`);
   if (!library.length) notes.push(future || uncertain ? '截至本次数据窗，没有时间顺序可确认的历史案例。' : '案例库为空：这是本产线第一张可对照的案例，本次没有历史可比；本次分析入库后，之后的分析就能与它对照。');
   if (subjects.some((s) => (s.history || []).some((h) => h.windowless))) {
-    notes.push('历史案例里有不带数据时间窗的分析（DOE / 改善建议 / 寻优等）：它们按分析日期显示并带 *，每次分析计为一次出现。');
+    notes.push('没有数据时间窗的分析按请求窗口对照，相同请求窗口只计一次。缺少请求窗口的独立分析按分析日期显示并带 *。');
   }
   if (stats.isolated && comparableIncidents.length && comparableIncidents.length < 3) notes.push(`可比的历史窗口只有 ${comparableIncidents.length} 个，"孤例"不等于"从未发生"——样本增多后判定可能改变。`);
   notes.push('同一数据窗的多次分析（含不同意图）合并为一次事件；历史案例是 L5 先验，仅作对照，结论以本次数据为准；反复出现是问题线索，不是根因证明。');

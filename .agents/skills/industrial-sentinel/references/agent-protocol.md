@@ -58,6 +58,10 @@ node .claude/skills/industrial-sentinel/scripts/quality_gate.mjs \
    `反复出现` 的参数在结论里点名为持续性问题；`孤例` 不能写成“从未发生”。步骤为 skipped/empty/failed 时改为一行诚实披露。
    历史与本次冲突时以本次数据为准并标注「与历史案例不一致」。
 
+6. 工作台快筛及在线诊断在 HTML 和根目录报告落盘后执行 `node .claude/shared/scripts/specialist_delivery.mjs "<RUN_DIR>" <intent> --append`。intent 取 quick-screen 或 online-diagnosis。已有原文章节不会重复追加。核对告警条数和非空 parameter 去重数，修正错误再交付。规格缺失时不能声称没有越限。
+
+首末观察值与首末分段均值须标明各自的行数和口径，避免混用。分母接近零时优先给绝对差。补充分析中 MAD 为零时稳健 z 值不可用，不能用极小常数作分母后据此判级。工况未变不代表设备正常。
+
 ## Phase 4 — fast-screen 增量（可选分支）
 
 ```bash

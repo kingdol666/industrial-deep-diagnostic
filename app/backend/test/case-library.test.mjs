@@ -679,6 +679,104 @@ test('recall: replay cuts off future observations before ranking, recurrence and
   assert.deepEqual(naive.similar.map((s) => s.case_id), ['earlier']);
 });
 
+test('recall: a requested window later than the replay is excluded even without a measured window', () => {
+  const line_key = 'as-of-requests';
+  const current = {
+    case_id: 'now', line_key, intent: 'stability-report', observed_at: '2026-12-30T00:00:00Z',
+    window: { start: '2026-05-06T16:00:00Z', end: '2026-05-06T22:00:00Z' },
+    requested_window: { start: '2026-05-07 00:00:00', end: '2026-05-07 06:00:00' },
+    problems: [{ subject: 'W1C8A', claim_type: 'drift', sig: 'W1C8A::drift', severity: 'high' }],
+  };
+  const advisory = (case_id, start, end) => ({
+    ...current, case_id, intent: 'improvement-advisory', window: null, requested_window: { start, end },
+  });
+  const past = advisory('past', '2026-05-06 00:00', '2026-05-06 06:00');
+  writeCases(STORE, line_key, [
+    past,
+    advisory('future', '2026-05-10 06:00', '2026-05-10 12:00'),
+    advisory('start-only', '2026-05-10 06:00'),
+    advisory('partial', '2026-05-07 03:00', '2026-05-07 07:00'),
+    { ...current, case_id: 'later-data', window: { ...current.window, end: '2026-05-06T22:00:01Z' } },
+  ]);
+  const result = recallCases({ storeDir: STORE, current });
+  assert.equal(result.library.cases, 1);
+  assert.deepEqual(result.similar.map(c => c.case_id), ['past']);
+  assert.equal(result.subjects[0].recurrence, 'recurring');
+  assert.deepEqual(result.subjects[0].history.map(h => h.case_ids), [['past']]);
+  assert.doesNotMatch(JSON.stringify(result), /future|start-only|partial|later-data/);
+  assert.match(renderChapterMd(result), /请求窗晚于本次截止时刻的 4 份/);
+});
+
+test('recall: repeated operator windows remain citable without adding independent occurrences or verified measurements', () => {
+  const line_key = 'requested-duplicates';
+  const current = {
+    case_id: 'now', line_key, intent: 'quick-screen', observed_at: '2026-12-30T00:00:00Z',
+    window: { start: '2026-05-06T16:00:00Z', end: '2026-05-06T22:00:00Z' },
+    requested_window: { start: '2026-05-07 00:00:00', end: '2026-05-07 06:00:00' },
+    problems: [{ subject: 'P', claim_type: 'drift', sig: 'P::drift', severity: 'high' }],
+  };
+  const same = { ...current, case_id: 'same-request', intent: 'improvement-advisory', window: null,
+    requested_window: { start: '2026-05-07T00:00', end: '2026-05-07T06:00' } };
+  const old = { ...same, case_id: 'trial-1',
+    requested_window: { start: '2026-05-06 00:00', end: '2026-05-06 06:00' } };
+  writeCases(STORE, line_key, [same, old, { ...old, case_id: 'trial-2' },
+    // The request was written with an offset while the current request was
+    // not. The two measured UTC windows are independently verified as equal.
+    { ...current, case_id: 'verified', intent: 'stability-report', requested_window: current.window }]);
+  const result = recallCases({ storeDir: STORE, current });
+  assert.equal(result.library.cases, 4);
+  assert.equal(result.library.incidents, 1);
+  assert.deepEqual(result.same_window_other_intents.map(c => c.case_id), ['verified']);
+  assert.deepEqual(result.similar.flatMap(c => c.case_ids).sort(), ['same-request', 'trial-1', 'trial-2', 'verified']);
+  const subject = result.subjects[0];
+  assert.equal(subject.same_incident_runs, 2);
+  assert.equal(subject.prior_incidents, 1);
+  assert.equal(subject.recurrence, 'recurring');
+  assert.deepEqual(subject.history[0].case_ids.sort(), ['trial-1', 'trial-2']);
+  assert.equal(subject.history[0].windowless, true);
+  assert.deepEqual(subject.coverage, { comparable: 1, with: 0 });
+});
+
+test('recall: an earlier request never masks a later measured response when the current case has only a request', () => {
+  const line_key = 'request-only-cutoff';
+  const span = day => ({ start: day + 'T00:00:00Z', end: day + 'T06:00:00Z' });
+  const current = {
+    case_id: 'now', line_key, intent: 'stability-report', observed_at: '2026-12-30T00:00:00Z',
+    window: null, requested_window: span('2026-05-07'),
+    problems: [{ subject: 'P', claim_type: 'drift', sig: 'P::drift', severity: 'high' }],
+  };
+  const prior = { ...current, requested_window: span('2026-05-06') };
+  writeCases(STORE, line_key, [
+    { ...prior, case_id: 'late', window: span('2026-05-10') },
+    { ...prior, case_id: 'on-time', window: span('2026-05-06') },
+  ]);
+  const result = recallCases({ storeDir: STORE, current });
+  assert.equal(result.library.cases, 1);
+  assert.deepEqual(result.similar.map(c => c.case_id), ['on-time']);
+});
+
+test('recall: request-only evidence respects explicit offsets and never assumes the host timezone', () => {
+  const line_key = 'request-timezones';
+  const current = {
+    case_id: 'now', line_key, intent: 'stability-report', observed_at: '2026-12-30T00:00:00Z',
+    window: { start: '2026-05-06T16:00:00Z', end: '2026-05-06T22:00:00Z' },
+    problems: [{ subject: 'P', claim_type: 'drift', sig: 'P::drift', severity: 'high' }],
+  };
+  const row = (case_id, start, end) => ({
+    ...current, case_id, intent: 'improvement-advisory', window: null, requested_window: { start, end },
+  });
+  writeCases(STORE, line_key, [
+    row('future', '2026-05-10 06:00', '2026-05-10 12:00'),
+    row('future-zoned', '2026-05-07T06:00:00+08:00', '2026-05-07T06:00:01+08:00'),
+    row('ambiguous', '2026-05-06 20:00', '2026-05-06 22:00'),
+    row('earlier', '2026-05-05T05:00:00+08:00', '2026-05-05T06:00:00+08:00'),
+  ]);
+  const result = recallCases({ storeDir: STORE, current });
+  assert.deepEqual(result.similar.map(c => c.case_id), ['earlier']);
+  assert.equal(result.subjects[0].prior_incidents, 1);
+  assert.match(renderChapterMd(result), /时区或时间轴/);
+});
+
 test('stability: only validated UTC observations restore the axis and permit cross-method comparisons', () => {
   const lineId = 'axis-line';
   const start = '2026-05-10 04:00:00';

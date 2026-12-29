@@ -7,6 +7,14 @@ description: "产线运行稳定性报告 skill：给定时间段的生产数据
 
 一句话：把"这段时间我的产线稳不稳定"变成一份**有评分、有分级、有证据链、可给企业全员看**的中文 HTML 报告。全部数值由 `lstcore` 确定性脚本计算（零 LLM、零网络），agent 只做中文解读，数值字段不可触碰。
 
+## 作业交付
+
+在工作台作业中，先写根目录 `report.md`。用本次 JSON 说明窗口、参评数与输入总数、排除项、评分、证据边界和下一步。规格缺失时不能宣称合规。漂移检验直接引用脚本的判定和阈值，区分趋势显著性与实际变化幅度。案例对照写自己的解读，再执行以下命令逐字附上历史章节并校验。若已包含完整章节，不重复附加。校验不通过时对照原件修正正文再检查。
+
+```bash
+node .claude/shared/scripts/specialist_delivery.mjs "<RUN_DIR>" stability-report --append
+```
+
 ## 设计原则（house rules）
 
 1. **本体优先**：先理解工况、再碰统计。分析前先经 Phase 0.5 本体制备（`scripts/ontology_prepare.py`，profile=stability）：从 report_context 声明 + 数据表头探测 + 物理词典唯一命中构建声明先验，写 `01_ontology/` 四件套并入资产库（build/reuse/extend 动作机）。本体发现顺序：`--ontology` 显式路径（原样采纳，build_mode=full）→ `<run_dir>/00_input|01_ontology/ontology.json` → `data/ontology_store` 资产库按 scene 匹配（stability profile 优先、diagnosis 兜底）→ 都没有才进入 auto 模式（启发推断），**每个理解字段带 `assigned_by=ontology|user|auto` 溯源**。本体提供的 normal_range 在用户未给规格时回退为 Cpk 规格限，但 `knowledge_source=auto_inferred`（词典先验）的信号永不参与 Cpk；词典 `typical_ranges` 是参考区间（非规格），只进简报展示、永不写入 normal_range/spec；无方向声明不造因果边。mode≠off 时缺 `01_ontology/ontology_brief.json` 即被门禁阻断（`ONTOLOGY_BRIEF_REQUIRED`）。

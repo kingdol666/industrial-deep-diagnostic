@@ -15,6 +15,8 @@
     <p v-if="missing" role="status">{{ $t('report.imageMissing') }} ({{ missing }})</p>
     <iframe
       v-if="page"
+      ref="frame"
+      @load="syncViewport"
       :srcdoc="page"
       data-testid="report-html-frame"
       class="report-html-frame"
@@ -37,22 +39,74 @@ const props = defineProps({
 });
 
 const page = ref('');
+const frame = ref(null);
+let downloadHtml = '';
 const missing = ref(0);
 const attempt = ref(0);
 const failed = ref(false);
 const viewer = ref(null);
 const expanded = ref(false);
 
+// On mixed-DPI displays a sandboxed renderer can report its viewport in
+// physical pixels even when its host uses CSS pixels. Constrain just the
+// preview document in that case, leaving native scrolling and print intact.
+const previewScript = `<script>
+(() => {
+  const bounds = document.createElement('style');
+  document.head.append(bounds);
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.data?.type !== 'idd:report-size') return;
+    const { width, height } = event.data;
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+    // Top-layer dialogs and fixed controls use the viewport, not html's width.
+    const css = innerWidth > width + 2 || innerHeight > height + 2
+      ? '@media screen {'
+        + 'html { --idd-w:' + width + 'px; --idd-h:' + height + 'px;'
+        + 'max-width:var(--idd-w)!important; padding-bottom:max(0px,calc(100vh - var(--idd-h))); }'
+        + '.rpt-scope .loader-strip { max-width:var(--idd-w); }'
+        + '.rpt-rail { max-height:calc(var(--idd-h) - 26px); overflow:auto; }'
+        + '#figureViewer[open] { right:max(0px,calc(100vw - var(--idd-w)));'
+        + 'bottom:max(0px,calc(100vh - var(--idd-h)));'
+        + 'max-width:calc(var(--idd-w) * .94); max-height:calc(var(--idd-h) * .92); }'
+        + '#figureViewer[open] img { max-height:calc(var(--idd-h) * .68); }'
+        + '}'
+      : '';
+    if (css === bounds.textContent) return;
+    bounds.textContent = css;
+    window.dispatchEvent(new Event('resize'));
+  });
+})();
+<\/script>`;
+
+function syncViewport() {
+  const element = frame.value;
+  if (!element?.clientWidth || !element.clientHeight) return;
+  // The opaque-origin sandbox only receives dimensions. There is no
+  // listener for incoming frame messages in the application.
+  element.contentWindow?.postMessage({
+    type: 'idd:report-size', width: element.clientWidth, height: element.clientHeight,
+  }, '*');
+}
+
+watch(frame, (element, _, onCleanup) => {
+  if (!element) return;
+  const observer = new ResizeObserver(syncViewport);
+  observer.observe(element);
+  onCleanup(() => observer.disconnect());
+});
+
 watch(() => [props.url, props.path, props.run, attempt.value], async (_, previous, onCleanup) => {
   const controller = new AbortController();
   onCleanup(() => controller.abort());
   page.value = '';
+  downloadHtml = '';
   failed.value = false;
   missing.value = 0;
   try {
     const result = await loadReportDocument(props.url, props.run, props.path, controller.signal);
     if (!controller.signal.aborted) {
-      page.value = result.html;
+      downloadHtml = result.html;
+      page.value = result.html.replace(/<\/body>\s*<\/html>$/i, () => previewScript + '</body></html>');
       missing.value = result.missing;
     }
   } catch {
@@ -68,7 +122,7 @@ function resize(full) {
 }
 
 function download() {
-  const href = URL.createObjectURL(new Blob([page.value], { type: 'text/html;charset=utf-8' }));
+  const href = URL.createObjectURL(new Blob([downloadHtml], { type: 'text/html;charset=utf-8' }));
   const a = document.createElement('a');
   a.href = href;
   a.download = props.run + '-' + props.path.split('/').pop();
