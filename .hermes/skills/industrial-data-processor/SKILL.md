@@ -36,16 +36,16 @@ Performs full-chain statistical analysis on industrial sensor/process data under
 | `03_figures/plot_manifest.json` | Plot manifest |
 | `03_figures/adaptive_chart_plan.json` | Adaptive chart decision record (data shape → chart type per column, written by Phase 5.0a) |
 | `03_figures/image_captions.json` | Plot captions |
-| `03_figures/visual_analysis.json` | VLM visual analysis output |
+| `03_figures/visual_analysis.json` | Direct visual evidence or explicitly attributed metadata inference |
 | `03_figures/*.png` | Visualization charts |
 
 
 
 ## Pipeline Event Logging
 
-With EVENT_OWNER=main-agent the dispatcher logs each start and completion. Only use the commands below when the specialist owns logging.
+In OMP deep diagnosis or with EVENT_OWNER=main-agent, **the dispatcher alone** records the start and completion. The specialist returns the verified output paths and never invokes the commands below.
 
-**MANDATORY** — log lifecycle events for pipeline-finalize.mjs execution proof verification:
+Only in a specialist-owned workflow, record the following events once:
 
 ```bash
 # On start (before any work)
@@ -79,7 +79,7 @@ Key constraints:
 - v6.5: Production regime detection (three-algorithm fusion) runs BEFORE stats; filter to steady-state only
 - v6.4: Time-lag compensation (CCF-based optimal lag per parameter pair) — only when the method plan selects M6 and the data shape meets the prerequisites
 - v6.5: Per-product mandatory analysis — worst product by anomaly rate, steady-state compare, Simpson detection — only when multi-product grouping exists
-- VLM visual analysis is dispatched via a separate Agent() call to the vlm-visual-analyzer Agent — see the VLM Visual Analysis Dispatch section below
+- Dispatch vlm-visual-analyzer only with reachable vision capability. Otherwise use the documented metadata branch in Phase 5.5.
 `
 })
 ```
@@ -153,7 +153,11 @@ node "$SKILL_PATH/scripts/generate_captions.mjs" "$RUN_DIR"
 # Write visual_analysis.json with observation_mode: "skeleton_pre_vlm"
 ```
 
-#### Step 3: Dispatch vlm-visual-analyzer Agent
+#### Step 3: Choose the visual evidence path
+
+If vision is disabled or unavailable **before dispatch**, keep the L4 captions and use Phase 5.5.5 of `references/agent-protocol.md`. Complete the CP-4 schema with `observation_mode: "metadata_backed_inference"`, top-level `vlm_dispatched: false` and `vlm_chart_count: 0`. In `analysis_provenance` set source to `data-processor`, stage to `metadata_backed_inference`, `skeleton_overwritten: false` and both figure input arrays to `[]`. Record the actual timestamp, `status: "not_dispatched"` and reason in `vlm_fallback_chain`. Ground the observations in captions and statistics. No `READ_SUCCESS` or VLM events are permitted. Go directly to verification.
+
+With a reachable vision model, dispatch the visual agent.
 
 **Only images in `vlm_input_manifest.json` are sent to VLM.** VLM MUST read `vlm_input_manifest.json` first to know which images to read and in what order.
 
@@ -183,23 +187,18 @@ Key constraints:
 - Overwrite skeleton_pre_vlm if present — final output MUST have analysis_provenance.source_agent = "vlm-visual-analyzer"
 - Output visual_analysis.json and image_captions.json to RUN_DIR/03_figures/
 - At least 2 key visual observations MUST contain non-empty ontology_context
-- Fallback: if VLM_ENABLED=false or API unavailable, write metadata-only skeleton with observation_mode: "metadata_fallback". Provenance contract (enforced by the quality gate):
-  - VLM never dispatched → `vlm_dispatched: false`, `analysis_provenance.source_agent: "data-processor"`;
-  - VLM dispatched but failed (e.g. VISION_API_KEY missing) → `vlm_dispatched: true`, `vlm_failure_reason: "<why>"`, `analysis_provenance.source_agent: "vlm-visual-analyzer"` (never pretend the VLM did not run).
+- For a failed dispatch retain top-level vlm_dispatched=true, vlm_failure_reason, the real attempt history and analysis_provenance.source_agent="vlm-visual-analyzer". Return the failed verification to the dispatcher.
 `
 })
 ```
 
-Anti-forgery verification after VLM analysis completes:
+Verify the completed file once. The check compares actual reads against the selected manifest and nested observation evidence. Only `PASS` means verified image reading. `NOT_APPLICABLE` records verified non-dispatch and supplies no visual evidence. Both exit 0. Return any `FAIL` (exit 1) for correction.
 
 ```bash
-# Verify source_agent, skeleton_overwritten, and that only vlm_input_manifest images were read
 node "$SKILL_PATH/scripts/vlm-verification-check.mjs" "$RUN_DIR"
-# Verify that excluded images were NOT read
-uv run --project "$SHARED_PATH/scripts" python -c "import json; v=json.load(open('$RUN_DIR/03_figures/visual_analysis.json')); m=json.load(open('$RUN_DIR/03_figures/vlm_input_manifest.json')); vlm_files=[i['filename'] for i in m['vlm_images']]; read=[i['filename'] for i in v.get('chart_inventory',[]) if i.get('filename') in vlm_files]; excluded_read=[i['filename'] for i in v.get('chart_inventory',[]) if i.get('filename') not in vlm_files]; print(f'VLM read {len(read)}/{len(vlm_files)} selected images, excluded reads: {excluded_read if excluded_read else "NONE (clean)"}')"
 ```
 
-### Post-Processing (after both agents complete)
+### Post-Processing (after verification)
 
 ```bash
 SKILL_PATH="<path-to-.claude/skills/industrial-data-processor>"

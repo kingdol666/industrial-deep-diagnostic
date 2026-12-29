@@ -15,13 +15,20 @@ function stageOf(event) {
 }
 
 export function elapsedTimes(events) {
-  const active = new Map(), spans = [], stageTotals = new Map();
+  const active = new Map(), spans = [], stageTotals = new Map(), unclosed = [];
   let duplicates = 0, unmatched = 0, reversed = 0, first = null, last = null;
   for (const event of events) {
     const time = Date.parse(event.timestamp);
     if (!Number.isFinite(time)) continue;
     first = first === null ? time : Math.min(first, time);
     last = last === null ? time : Math.max(last, time);
+    // Interrupted legacy rounds can lack a completion. Never attribute that
+    // wait (or the next diagnosis) to the new reviewer's active interval.
+    if (event.event === 'repair_spawn' && event.agent === 'main-agent') {
+      for (const stage of ['judge','pre-report-audit']) {
+        if (active.delete(stage)) unclosed.push(stage);
+      }
+    }
     if (!event.agent || !['agent_start','agent_complete'].includes(event.event)) continue;
     let stage = stageOf(event);
     if (event.event === 'agent_start') {
@@ -51,7 +58,7 @@ export function elapsedTimes(events) {
     event_span_ms: first === null ? null : last - first,
     completed_agent_union_ms: union, concurrent_agent_ms: sum - union,
     stages: [...stageTotals.values()].sort((a,b) => b.elapsed_ms - a.elapsed_ms),
-    open_stages: [...active.keys()], duplicate_starts: duplicates,
+    open_stages: [...active.keys()], incomplete_prior_reviews: unclosed, duplicate_starts: duplicates,
     unmatched_completions: unmatched, reversed_intervals: reversed,
     repair_spawns: events.filter(e => e.event === 'repair_spawn').length,
   };

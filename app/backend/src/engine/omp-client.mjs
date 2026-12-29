@@ -755,7 +755,8 @@ export function startDiagnosis({
       : `Follow the ${intentSpec ? intentSpec.skill : 'industrial deep diagnostic skill (industrial-analysis-auto)'} protocol.`;
     const card = join(dirname(skillMd), 'references/dispatch.md');
     const executionRef = !intentSpec && existsSync(card)
-      ? `First read ${card}. Use its full-mode dispatch protocol for a single CSV or its API bundle. For other inputs use ${skillMd}. Preserve the exact scene name and every review gate.`
+      ? `First read ${card}. Use its full-mode dispatch protocol for a single CSV or its API bundle. For other inputs use ${skillMd}. Preserve the exact scene name and every review gate.
+For the single-CSV full pipeline you own lifecycle logging (EVENT_OWNER=main-agent). Call agent_start first and inspect success BEFORE the separate task call. Every task contains exactly ONE specialist except judge + pre-report audit. Send data-processor ALONE, wait for its completed CP-4 handoff and log agent_complete. Only then start diagnostician. Never queue a future role as a sibling or as a waiting task. If a start fails, do not dispatch.`
       : skillRef;
     prompt = `${buildRuntimeProtocol(sceneName, lang)}
 

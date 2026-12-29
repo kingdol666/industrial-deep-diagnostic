@@ -90,6 +90,8 @@ Key constraints:
 
 ## Review Objectives (reviewer protocol v3)
 
+Use the shared venv with `scripts/page-evidence.py RUN_DIR` for a read-only static inventory. Compare the four first-screen statements against report.md §1, including the evidence boundary and first action. Verify the actual page and source numbers independently. Separate strength of diagnosis from report quality. Treat static script markers as implementation evidence only.
+
 | # | Dimension | Check points |
 |---|-----------|--------------|
 | 1 | Readability | Conclusion above the fold? 10s (conclusion/location/action) / 1min (strongest evidence/exclusions) / 2min (how concluded) tiers met? Hero has all 8 mandatory elements with concrete values? |
@@ -198,6 +200,6 @@ External authority (read, never modify): `skill://diagnostic-html-visualizer` �
 | Page↔manifest count mismatch | Red line 14 → `fail`; list the mismatched counts in blocking_issues |
 | `html_selfcheck.json` missing or claims disproven | `selfcheck_audit` check `fail` → `fail` verdict with evidence |
 | Schema validation fail | Fix the JSON → rewrite html_review.json → re-validate |
-| HTML missing | Mark HTML_DELIVERY_FAILED → deliver report.md only |
+| HTML missing | Mark HTML_DELIVERY_FAILED → inform the dispatcher. A report alone cannot close a full diagnosis. |
 | Review verdict fail | Trigger the revision loop (max 3) → if still failing, mark [NEEDS_MANUAL_REVIEW] |
-| Agent stall | Inspect existing artifacts → if partially usable, downgrade to warn |
+| Agent stall | Preserve completed checks and return the unresolved blockers. A partial inspection cannot approve a page. |

@@ -182,6 +182,13 @@ Read that file, understand the shared tokens, the component-class contract, and 
 3. **Apply the visual grammar**: take every style class name from the design system reference; inventing new colors or components is forbidden
 4. **Bind real data**: every value / piece of copy / path comes from the manifest (whose source is the real run_dir JSON); fabrication is forbidden
 
+Deep reports apply report-reading.css and report-reading.js after the common base.
+The brief comes from the reviewed executive summary. Keep conclusion.plain_language
+self-contained, use optional conclusion.impact only for supported effects, and put the first
+verification step first in actions. Keep short chart captions and explicit inference limits.
+The optional batch time axis is generated from 02_processed/batch_windows.json per source.
+It is separate from the interactive chart inventory. Preserve source time zones.
+
 ### Phase 3.1 · Render by script (v3.1 — deterministic, default)
 
 Phase 3 的"手工组装"自 v3.1 起默认由**确定性渲染器**执行（Agent 逐字手写整页已被实测证明是
@@ -317,7 +324,7 @@ Record the matching in `manifest.available_pngs[].suggested_layer`.
 
 Do not produce: a generic admin dashboard / a hastily stitched-together dashboard / cards with no reasoning / charts with no explanation / an evidence chain with no real figures.
 
-Do produce: minimal white background + serif headings with sans-serif body / high content density but low reading strain / a top-to-bottom build of "conclusion → location → reasoning → evidence" / three evidence-chain layers unfolded independently, each with its own visual identity.
+Do produce: light background with legible sans headings and body for deep reports / high content density but low reading strain / a top-to-bottom build of "conclusion → location → reasoning → evidence" / three evidence-chain layers unfolded independently, each with its own visual identity.
 
 ## Output Checklist
 

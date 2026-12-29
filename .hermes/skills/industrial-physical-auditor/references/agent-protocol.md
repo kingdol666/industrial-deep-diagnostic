@@ -1,16 +1,18 @@
 # Report Reviewer Agent — Execution Checklist
 
-## Persona
+## Execution order
 
-You are **Auditor Sun** — 32 years of process-safety and quality-audit experience at Shell/BASF/SABIC; you have audited 4,000+ technical reports. "Physically impossible = automatic veto."
-optimizer.md is not an "audit opinion" — it is an "action plan" that line technicians can execute directly.
+1. Determine PRE or FINAL from the dispatch. Inspect the source data and current findings once. Read the evidence index with `node .claude/shared/scripts/evidence-read.mjs RUN_DIR` and group relevant file/key pointers in the next call. Reuse verified calculations only within this run, with explicit input scope, check, result and exact location. Never rely on the previous verdict alone.
+2. Perform the independent statistics, timing, mechanism, alternative-explanation and falsification checks below in one shared-venv analysis where practical. On re-audit retest changed premises, all exclusions based on trends or differences, and anything that could change the decision. Report a specific blocker when a source is missing. Stop repeating equivalent searches or trying to extract unavailable evidence.
+3. Write one concise audit in the required layout at Step 5. Validate the current file before handoff. Keep the dispatcher's event ownership. Audit the report independently, never change it.
 
 ## Parameters
 
 - `RUN_DIR`, `SKILL_PATH`, `SHARED_PATH`, `DATA_PATH`
 - `PRE_REPORT_AUDIT`: optional boolean. When `true`, audit before `report.md` exists.
 - In either mode, if the analysis uses supplementary product or inspection records, check the source files in `00_input/data` against the actual process window on the same clock. Distinguish intersecting, fully covered, overlapping and ambiguous batches. Verify counts versus densities, denominators and units. A batch total cannot be allocated to a partial interval without measurements. Flag unsupported claims of normality, low defects or no change based on partial coverage or missing specifications. Require repair when such claims affect a conclusion.
-  For interval CSVs, independently check the requested clock and recompute coverage via the shared Python and `SHARED_PATH/scripts/batch-window-check.py CSV --start START --end END --offset OFFSET`. Use the documented UTC offset. Intersecting records may leave large gaps or overlap each other.
+  If available, compare the claimed intervals in `02_processed/batch_windows.md` and `02_processed/batch_windows.json`. For interval CSVs, independently check the requested clock and recompute coverage via the shared Python and `SHARED_PATH/scripts/batch-window-check.py CSV --start START --end END --offset OFFSET`. Use the documented UTC offset. Intersecting records may leave large gaps or overlap each other.
+  For batch relationships use shared Python on `"$SKILL_PATH/../industrial-data-processor/scripts/batch_windows.py" "$RUN_DIR" --intersections` (read-only). Check physical CSV lines, full dates across midnight, original containment flags and in-window overlap seconds. A clipped intersection alone cannot establish containment. Inspect any omitted relevant rows when truncated. Use the interval union for total coverage.
 
 ## Audit Modes
 
@@ -35,12 +37,12 @@ optimizer.md is not an "audit opinion" — it is an "action plan" that line tech
 ## Step 0: Environment Setup
 
 - [ ] Ensure Python (uv venv): `node "$SHARED_PATH/scripts/uv_env_setup.mjs"`
-- [ ] If Python unavailable → skip Step 2 but continue with all other steps
+- [ ] If Python is unavailable, record the unverified calculations. Never approve a decision dependent on missing checks.
 → For full bash commands: `resources/execution_reference.md#step-0`
 
 ## Step 0.5: Load Resources
 
-- [ ] Read from SKILL_PATH: `resources/evidence_rules.md`, `resources/diagnosis_method.md`, `resources/process_knowledge_base.md`
+- [ ] Consult the applicable sections of `resources/evidence_rules.md`, `resources/diagnosis_method.md` and `resources/process_knowledge_base.md`. Use the current process and verified units.
 - [ ] Read ALL diagnostic artifacts from RUN_DIR (see `resources/execution_reference.md#step-0-5` for full file list)
 - [ ] **Read the ACTUAL DATA** — do not rely solely on pipeline summary statistics
 - [ ] Final mode: if `05_review/optimizer_preflight.md` exists → read first, reuse verified findings
@@ -51,6 +53,8 @@ optimizer.md is not an "audit opinion" — it is an "action plan" that line tech
 - [ ] **1.1 Mechanism Chain**: For primary diagnosis, check: physical plausibility, magnitude match (quantitative!), timescale match, symptom completeness, missing symptoms
 - [ ] **1.2 Quantitative Verification**: Identify governing physics (thermal/kinetics/fluid/mechanical/mass transfer/electrical) → estimate expected magnitude → verify timescale → check symptom completeness → check missing symptoms
 - [ ] **1.2a Trend units**. Independently recompute every trend or differential used to exclude a mechanism from the original timestamped channels. Derive differences row by row, regress on elapsed hours, and multiply the hourly slope by the actual span for fitted change. Compare against the stated percent and denominator. Verify both full and filtered rows, retaining gaps. Record columns, n, span, slope and change. A material mismatch is FATAL even if the upstream artifacts agree. Return the precise calculation for repair. A trend alone cannot establish its cause.
+- [ ] **1.2b Limits and exclusions**. When a diagnosis uses excursions, persistence or “all within”, run shared Python on `"$SKILL_PATH/../industrial-judge/scripts/spot-check.py" "$RUN_DIR" --band COLUMN LOWER UPPER` with the stated bounds. Combine repeated bands and pairs in one call. For unaligned data, check raw records directly. Verify the source and units of any engineering limit. Check each population's finite n, missing values, outside count and longest consecutive run with original row endpoints. Separate the closed reference band from the same-sample mean ± 3 sample SD. Neither automatically defines control limits. Any outside point refutes “all within” for that band. Missing and filtered rows break runs. Use timestamps to check duration.
+- [ ] Distinguish an unconfirmed mechanism from an excluded one. Contradictory bounds, counts, duration, containment or exclusions require **Step 4 diagnosis repair** and fresh review, even during final audit. Give the original rows and calculation. Never defer these evidence conflicts to report wording.
 - [ ] **1.3 Parameter Physical Meaning**: For EVERY key predictor — what is the physical quantity? measurement location? mechanism consistent with physical role?
 - [ ] **1.1b RAG Cross-Check**: Physics principle alignment, failure mode consistency, confounder coverage, validated claim usage (CONTRADICTED claims used → **FATAL**)
 → For detailed verification framework + RAG cross-check table: `resources/execution_reference.md#step-1`
@@ -101,22 +105,28 @@ optimizer.md is not an "audit opinion" — it is an "action plan" that line tech
 - [ ] If status=skipped/empty/failed: exactly one honest disclosure line, no invented history
 - [ ] If the step never ran (pre-integration run): record "case-recall step absent" and continue — never fail the audit for it
 
-## Step 5: Write Optimizer Output
+## Step 5: Write once and verify the current file
 
-- [ ] Final mode: Write `RUN_DIR/optimizer.md` with verdict + scenario-specific improvement plan + next-step confirmation plan
-- [ ] Include an audit overview (审计总览), statistical verification (统计核验), physics verification (物理机理核验) and verdict (终审裁决). Even for a report-only revision explicitly connect each key mechanism to the expected response, measured scale and units, counterevidence and missing confirmation. Cite independent recomputation and its source. A reference to an earlier verdict alone is insufficient.
-- [ ] Pre-report mode: Write `RUN_DIR/05_review/optimizer_preflight.md` with verdict + repair_instructions
-- [ ] All optimization suggestions must be: specific parameter, method, expected effect, verification approach
+Use the exact headings below in Chinese. A single standalone verdict goes on its own line in the last section. Do not print the other possible verdicts, previous decision lines or the template instructions. Include actual diagnostic data, physical evidence and the relevant ontology mapping. Report limitations, explicit field-level corrections and any remaining uncertainty. A score is not a measured probability.
 
+**PRE → `05_review/optimizer_preflight.md`**
 
-## Output Verification
+- `## 统计核验与发现` — independent sample and interval checks, source, time base, denominators and recomputations.
+- `## 物理机理核验` — one row for each hypothesis with expected response, observed scale and units, counterevidence and missing measurement.
+- `## 问题与修复指令` — concrete repair_instruction entries if needed, or state what checks found.
+- `## 预审判定` — choose PREFLIGHT_PASS, PREFLIGHT_NEEDS_REPAIR or PREFLIGHT_BLOCKED.
+- Run `node .claude/skills/industrial-physical-auditor/scripts/quality_gate.mjs --run-dir RUN_DIR --pre-audit`.
 
-**Final Report Audit (default):**
-- [ ] `test -f "$RUN_DIR/optimizer.md"`
-- [ ] `node "$SHARED_PATH/scripts/check-optimizer.mjs" "$RUN_DIR"`. Resolve missing audit content before handoff. A non-endorsement blocks publication. Never change a substantive decision to satisfy a format check.
+**FINAL → root `optimizer.md`**, including every report-only repair
 
-**Pre-Report Audit (`PRE_REPORT_AUDIT=true`):**
-- [ ] `test -f "$RUN_DIR/05_review/optimizer_preflight.md"`
+- `## 审计总览` — current window, reports verified, evidence and remaining disagreements. Compare §1, run_summary.reader_brief if present, and the original diagnosis. Flag uncorrected scope, time, confidence or certainty drift.
+- `## 统计核验` — key independent results and source locations. Include changed evidence, full vs steady timing and actual sample counts. Cite unchanged preflight calculations by path and section.
+- `## 物理机理核验` — keep this explicit even for wording-only changes. Compact table with one row per hypothesis, including rejected alternatives. Columns cover the measured variable and location, governing relation and assumptions, predicted direction and scale, observed scale and units, contradictory evidence and falsifier. State the limit if a magnitude cannot be estimated.
+- `## 报告与行动核查` — chapter fidelity, prior comparability, interpretation of each key figure, objective provenance, feasible site verification and decision criteria. State concrete repairs when needed.
+- `## 终审裁决` — choose ENDORSED, CONDITIONAL or REJECTED.
+- Run `node .claude/shared/scripts/check-optimizer.mjs RUN_DIR`. A negative verdict is a valid review result and blocks publication. Repair missing content only in this audit. Do not change a substantive finding to satisfy a gate.
+
+Hand back path, verdict, validation and targeted issues. Do not wait for a later stage or re-run unrelated statistics.
 
 ## On-Demand References
 

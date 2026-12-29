@@ -9,7 +9,8 @@
 
 import fs from 'fs';
 import { hasFinalEndorsement } from '../../../../.claude/shared/scripts/audit-verdict.mjs';
-import { checkOptimizerContent } from '../../../../.claude/shared/scripts/check-optimizer.mjs';
+import { checkReviewCycle } from '../../../../.claude/shared/scripts/review-cycle.mjs';
+import { checkOptimizerFile } from '../../../../.claude/shared/scripts/check-optimizer.mjs';
 import { runSchemaValidation, preflightPassed } from './stage-validation.mjs';
 import { readTiming } from './pipeline-timing.mjs';
 import crypto from 'crypto';
@@ -602,6 +603,11 @@ function runJudgeCrossAudit() {
   } else {
     results.checks.push({ label: 'Judge Verdict', status: 'PASS', critical: true });
   }
+  const reviewIssues = checkReviewCycle(runDir);
+  if (reviewIssues.length) {
+    results.checks.push({label:'Review cycle', status:'FAIL (' + reviewIssues.join(' | ') + ')', critical:true});
+    results.passed = false;
+  }
 
   // Score sanity (judge_feedback schema field is overall_score)
   const judgeScore = judge.overall_score ?? judge.score;
@@ -643,7 +649,7 @@ function runJudgeCrossAudit() {
 
   // Cross-check: judge warnings vs diagnosis repairs
   const diagnosis = readJsonIfExists('04_diagnostics/diagnosis.json') || {};
-  if (nonEmptyArray(judge.warnings) && !diagnosis.repair_history) {
+  if (readJsonIfExists('run_manifest.json')?.pipeline?.repair_spawn_count > 0 && !nonEmptyArray(diagnosis.repair_history)) {
     results.checks.push({ label: 'Judge Warnings vs Diagnosis Repairs', status: 'WARN (judge has warnings but diagnosis lacks repair_history)', critical: false });
   }
 
@@ -784,7 +790,7 @@ function runEventArchive() {
       results.checks.push({ label: 'Optimizer Content', path: 'optimizer.md', status: 'MISSING', critical: false });
       return;
     }
-    const { reasons } = checkOptimizerContent(fs.readFileSync(optPath, 'utf-8'));
+    const { reasons } = checkOptimizerFile(runDir);
     if (reasons.length > 0) {
       results.checks.push({ label: 'Optimizer Content', path: 'optimizer.md', status: `INVALID: ${reasons.join('; ')}`, critical: true });
       results.passed = false;

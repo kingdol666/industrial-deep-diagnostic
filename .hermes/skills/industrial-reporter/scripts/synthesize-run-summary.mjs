@@ -7,6 +7,7 @@
 
 import fs from 'fs';
 import { join, basename } from 'path';
+import { readerBrief, embeddedFigures } from './report-content.mjs';
 
 const args = process.argv.slice(2);
 const runDir = args[0];
@@ -57,22 +58,27 @@ function normalizeDataSources(manifest) {
     ...asArray(manifest?.data_files),
     ...asArray(manifest?.sources)
   ];
+  if (!candidates.length && manifest?.file) candidates.push({ path: manifest.file });
 
   const normalized = [];
   const seen = new Set();
 
   for (const entry of candidates) {
     let source = 'unknown';
-    let rows = 0;
-    let columns = 0;
+    let rows;
+    let columns;
 
     if (typeof entry === 'string') {
       source = entry;
     } else if (entry && typeof entry === 'object') {
       source = entry.path || entry.name || entry.source || entry.file || 'unknown';
-      rows = Number.isInteger(entry.rows) ? entry.rows : 0;
-      columns = Number.isInteger(entry.columns) ? entry.columns : 0;
+      const main = source === manifest.file;
+      rows = entry.rows ?? (main ? manifest.rows : undefined);
+      columns = entry.columns ?? (main ? manifest.columns : undefined);
     }
+    if (!Number.isInteger(rows)) rows = undefined;
+    if (!Number.isInteger(columns)) columns = undefined;
+    if (/^(?:[a-zA-Z]:[\\/]|[\\/])/.test(source)) source = source.split(/[\\/]/).pop();
 
     const key = `${source}::${rows}::${columns}`;
     if (seen.has(key)) continue;
@@ -87,7 +93,7 @@ const runManifest = readJson(join(runDir, 'run_manifest.json'), {});
 const diagnosis = readJson(join(runDir, '04_diagnostics', 'diagnosis.json'), {});
 const judgeFeedback = readJson(join(runDir, '05_review', 'judge_feedback.json'), {});
 const inputManifest = readJson(join(runDir, '00_input', 'input_manifest.json'), {});
-const optimizerExists = fs.existsSync(join(runDir, 'optimizer.md'));
+const confidence = readJson(join(runDir, '04_diagnostics', 'confidence.json'), {});
 const existingSummary = readJson(join(runDir, 'run_summary.json'), {});
 const reportPath = firstExistingPath([
   join(runDir, 'report.md'),
@@ -95,6 +101,9 @@ const reportPath = firstExistingPath([
 ]);
 const plotManifest = readJson(join(runDir, '03_figures', 'plot_manifest.json'), { plots: [] });
 const reportText = fs.existsSync(reportPath) ? fs.readFileSync(reportPath, 'utf8') : '';
+const brief = readerBrief(reportText);
+const score = diagnosis.confidence?.score ?? diagnosis.confidence_score ??
+  (typeof diagnosis.confidence === 'number' ? diagnosis.confidence : confidence.overall_confidence?.score);
 
 const stepChecks = [
   ['setup', fs.existsSync(join(runDir, 'run_manifest.json'))],
@@ -104,13 +113,22 @@ const stepChecks = [
   ['data_processor', fs.existsSync(join(runDir, '02_processed', 'feature_summary.json'))],
   ['diagnostician', fs.existsSync(join(runDir, '04_diagnostics', 'diagnosis.json'))],
   ['judge', fs.existsSync(join(runDir, '05_review', 'judge_feedback.json'))],
-  ['reporter', fs.existsSync(reportPath) || fs.existsSync(join(runDir, 'run_summary.json'))],
-  ['audit', optimizerExists]
+  ['reporter', fs.existsSync(reportPath)]
 ];
 
 const pipelineStepsCompleted = stepChecks.filter(([, present]) => present).map(([name]) => name);
 
 const dataSources = normalizeDataSources(inputManifest);
+// List landed API sidecars as inputs as well. Unknown counts stay absent.
+const landed = join(runDir, '00_input', 'data');
+if (fs.existsSync(landed)) {
+  for (const file of fs.readdirSync(landed).filter(f => /\.manifest\.json$/.test(f)).sort()) {
+    const csv = file.replace(/\.manifest\.json$/, '.csv');
+    if (!fs.existsSync(join(landed, csv)) || dataSources.some(s => basename(s.source) === csv)) continue;
+    const sidecar = readJson(join(landed, file));
+    if (sidecar?.tool_id && sidecar.http_status === 200) dataSources.push({ source: '00_input/data/' + csv });
+  }
+}
 
 const judgeVerdict = typeof judgeFeedback.verdict === 'object'
   ? judgeFeedback.verdict
@@ -119,23 +137,23 @@ const judgeVerdict = typeof judgeFeedback.verdict === 'object'
       verdict: judgeFeedback.verdict || ((judgeFeedback.overall_score ?? judgeFeedback.score ?? judgeFeedback.judge_score ?? 0) >= 90 ? 'pass' : 'needs_repair')
     };
 
-const auditVerdict = optimizerExists
-  ? { verdict: 'CONDITIONAL', physical_match_rating: 0 }
-  : undefined;
-
+// This is the Step 6 handoff. A previous optimizer.md cannot approve a new report.
 const report = {
   run_id: runManifest.run_id || basename(runDir),
   scene_name: inputManifest.scene_name
     || inputManifest.process_name
     || inputManifest.scenario_name
     || runManifest.scene_name
+    || reportText.match(/^#\s+(.+)$/m)?.[1]?.trim()
     || existingSummary.scene_name
     || runManifest.run_id
     || basename(runDir),
-  timestamp: runManifest.completed || runManifest.created || existingSummary.timestamp || new Date().toISOString(),
+  timestamp: runManifest.completed_at || runManifest.created || existingSummary.timestamp || new Date().toISOString(),
   pipeline_steps_completed: pipelineStepsCompleted,
-  diagnosis_type: diagnosis.diagnosis_type || 'NEEDS_DATA',
+  diagnosis_type: diagnosis.diagnosis_type || diagnosis.conclusion_type,
   primary_finding: diagnosis.primary_finding || diagnosis.summary || '',
+  ...(brief ? { reader_brief: brief } : {}),
+  ...(Number.isFinite(score) ? { confidence_score: score } : {}),
   judge_verdict: {
     score: judgeVerdict.score || 0,
     verdict: judgeVerdict.verdict || 'needs_repair'
@@ -145,15 +163,11 @@ const report = {
   report_stats: {
     total_lines: countLines(reportPath),
     sections_count: reportText.length === 0 ? 0 : reportText.split('\n').filter((line) => line.startsWith('## ')).length,
-    figures_referenced: Array.isArray(plotManifest.plots) ? plotManifest.plots.length : 0,
+    figures_referenced: embeddedFigures(reportText).size,
     file_size_bytes: fileSize(reportPath)
   },
-  diagnostic_iterations: 1
+  diagnostic_iterations: 1 + (runManifest.pipeline?.repair_spawn_count || 0)
 };
-
-if (auditVerdict) {
-  report.audit_verdict = auditVerdict;
-}
 
 fs.writeFileSync(join(runDir, 'run_summary.json'), `${JSON.stringify(report, null, 2)}\n`);
 console.log(JSON.stringify({ ok: true, output: join(runDir, 'run_summary.json') }, null, 2));

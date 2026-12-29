@@ -1,22 +1,10 @@
 #!/usr/bin/env node
-// vlm-verification-check.mjs — Verify vlm-visual-analyzer has actually performed
-// genuine visual analysis (either direct PNG reading or metadata-backed inference
-// with proven repair attempts). This gate CANNOT be bypassed by editing metadata
-// flags alone.
-//
-// Key design change v2.0: Instead of trusting skeleton_overwritten=true as a
-// boolean flag, this check requires:
-//   - direct_image_reading mode: VLM confirms it read the actual PNG files
-//   - metadata_backed_inference mode: MUST have repair_attempts proof chain +
-//     fallback_trigger_reason documented. Pure metadata flag manipulation fails.
-//
-// Usage:
-//   node vlm-verification-check.mjs <RUN_DIR>
-//
-// Exit code: 0 = PASS, 1 = FAIL
-
-import fs from 'fs';
-import { join } from 'path';
+// node vlm-verification-check.mjs <RUN_DIR>
+// Only PASS certifies image reading. NOT_APPLICABLE records a verified absence
+// of VLM dispatch. Both exit 0. Contradictory or missing evidence exits 1.
+import fs from 'node:fs';
+import { join } from 'node:path';
+import { validateFiles } from '../../../../.claude/shared/scripts/validate.mjs';
 
 const runDir = process.argv[2];
 if (!runDir) {
@@ -25,143 +13,106 @@ if (!runDir) {
 }
 
 function readJson(relPath) {
-  try {
-    return JSON.parse(fs.readFileSync(join(runDir, relPath), 'utf8'));
-  } catch (e) {
-    return null;
-  }
+  try { return JSON.parse(fs.readFileSync(join(runDir, relPath), 'utf8')); }
+  catch { return null; }
 }
 
-const va = readJson('03_figures/visual_analysis.json');
+const file = '03_figures/visual_analysis.json';
+const va = readJson(file);
 const pm = readJson('03_figures/plot_manifest.json');
-const checks = [];
-
-// === Check 1: Provenance completeness (anti-forgery) ===
-// Must have ALL provenance fields. Partial metadata copy-paste fails.
 const prov = va?.analysis_provenance || {};
-const provFields = ['source_agent', 'stage', 'skeleton_overwritten', 'context_files_read',
-                     'figure_inputs_attempted', 'figure_inputs_read_successfully',
-                     'grounding_summary', 'grounding_sources'];
-const missingProv = provFields.filter(f => prov[f] === undefined || prov[f] === null);
-const provOk = missingProv.length === 0;
-checks.push({
-  name: 'provenance_completeness',
-  status: provOk ? 'pass' : 'fail',
-  detail: provOk
-    ? 'all 8 provenance fields present'
-    : `missing provenance fields: ${missingProv.join(', ')}`
-});
-
-// === Check 2: observation_mode — allow direct_image_reading OR metadata_backed_inference ===
 const mode = va?.observation_mode;
-const modeOk = mode === 'direct_image_reading' || mode === 'metadata_backed_inference';
-const modeReason = va?.observation_mode_reason || '';
-checks.push({
-  name: 'observation_mode',
-  status: modeOk ? 'pass' : 'fail',
-  detail: modeOk
-    ? `observation_mode=${mode} — ${mode === 'direct_image_reading' ? 'VLM directly read PNGs' : 'metadata_backed (with repair_attempts)'}`
-    : `expected direct_image_reading or metadata_backed_inference, got ${mode}`
-});
+const metadata = mode === 'metadata_backed_inference';
+const checks = [];
+function check(name, ok, detail) {
+  checks.push({name, status: ok ? 'pass' : 'fail', detail});
+}
+const text = s => typeof s === 'string' && s.trim().length > 0;
+const strings = a => Array.isArray(a) && a.length > 0 && a.every(text);
+const list = a => Array.isArray(a) ? a : [];
+const attempted = prov.figure_inputs_attempted;
+const successful = prov.figure_inputs_read_successfully;
+const inventory = list(va?.chart_inventory);
+const plots = list(pm?.plots);
+const figures = new Set(plots.map(p => p?.filename || p?.file || p?.path?.split(/[\\/]/).pop() ||
+  (p?.name && p.name + '.png')).filter(text));
+const reads = inventory.filter(c => c?.read_status === 'READ_SUCCESS').map(c => c.figure);
+const observations = list(va?.visual_observations);
 
-// === Check 3: If metadata_backed_inference, MUST have repair_attempts proof chain ===
-// This is the anti-bypass gate: just setting a flag is not enough.
-const repairOk = (mode !== 'metadata_backed_inference')
-  || (Array.isArray(va?.vlm_attempts) && va.vlm_attempts.length > 0
-      && va.vlm_attempts.every(a => a.timestamp && a.status && a.reason))
-  || (Array.isArray(va?.analysis_provenance?.vlm_fallback_chain)
-      && va.analysis_provenance.vlm_fallback_chain.length > 0
-      && va.analysis_provenance.vlm_fallback_chain.some(e => e.reason && e.timestamp));
-checks.push({
-  name: 'metadata_backed_repair_proof',
-  status: repairOk ? 'pass' : 'fail',
-  detail: repairOk
-    ? (mode === 'direct_image_reading'
-        ? 'N/A — direct_image_reading mode, no repair proof needed'
-        : `metadata_backed_inference with ${(va?.vlm_attempts || va?.analysis_provenance?.vlm_fallback_chain || []).length} documented attempts`)
-    : 'metadata_backed_inference mode requires vlm_attempts[] or analysis_provenance.vlm_fallback_chain[] with at least one entry having timestamp + status + reason'
-});
+// Use CP-4's schema, including nested observations and chart_inventory.figure.
+try {
+  const schema = join(import.meta.dirname, '../../industrial-analysis-auto/schemas/visual_analysis_schema.json');
+  const result = validateFiles(schema, join(runDir, file));
+  check('visual_analysis_schema', result.valid, result.valid ? 'CP-4' :
+    result.errors.slice(0, 4).map(e => e.path + ' ' + e.message).join(' | '));
+} catch (err) { check('visual_analysis_schema', false, err.message); }
+check('observation_mode', metadata || mode === 'direct_image_reading', mode || 'missing');
+check('provenance_completeness', strings(prov.context_files_read) && strings(prov.grounding_sources)
+  && text(prov.grounding_summary) && Array.isArray(attempted) && Array.isArray(successful),
+  'Require context, grounding summary and sources, attempted and successful figure lists.');
+check('chart_inventory_integrity', inventory.length > 0 && inventory.every(c => figures.has(c?.figure))
+  && new Set(inventory.map(c => c?.figure)).size === inventory.length,
+  'Inventory must name distinct figures in plot_manifest.json.');
 
-// === Check 4: skeleton_overwritten inside provenance ===
-const skeletonOk = prov?.skeleton_overwritten === true;
-checks.push({
-  name: 'skeleton_overwritten',
-  status: skeletonOk ? 'pass' : 'fail',
-  detail: skeletonOk ? 'skeleton_overwritten=true' : `expected true in analysis_provenance, got ${prov?.skeleton_overwritten}`
-});
-
-// === Check 5: figure_inputs_attempted (at least attempted to read) ===
-const attempted = prov?.figure_inputs_attempted;
-const attemptedOk = Array.isArray(attempted) && attempted.length > 0;
-checks.push({
-  name: 'figure_inputs_attempted',
-  status: attemptedOk ? 'pass' : 'fail',
-  detail: attemptedOk ? `${attempted.length} figures attempted` : 'figure_inputs_attempted missing or empty'
-});
-
-// === Check 6: chart_inventory integrity ===
-// visual_analysis.json must have chart_inventory matching plot_manifest figures
-const chartInv = va?.chart_inventory || [];
-const pmPlots = pm?.plots || [];
-const chartFigures = chartInv.map(c => c.figure);
-const pmFigures = pmPlots.map(p => p.name ? `${p.name}.png` : p.path?.split('/').pop());
-// Check at least 2 charts are actually read
-const readCount = chartInv.filter(c => c.read_status === 'READ_SUCCESS').length;
-const chartInvOk = chartInv.length >= Math.min(2, pmPlots.length || 1)
-  && readCount >= Math.min(1, pmPlots.length || 1);
-checks.push({
-  name: 'chart_inventory_integrity',
-  status: chartInvOk ? 'pass' : 'fail',
-  detail: chartInvOk
-    ? `${chartInv.length} charts inventoried, ${readCount} READ_SUCCESS`
-    : `only ${chartInv.length}/${pmPlots.length} charts inventoried, ${readCount} READ_SUCCESS — need ≥1 SUCCESS read`
-});
-
-// === Check 7: visual_observations with ontology_context (at least 2) ===
-const obs = va?.visual_observations || [];
-const obsWithContext = obs.filter(o => {
-  // ontology_context can be an object (schema v1.0) or a string (older format)
-  if (!o.ontology_context) return false;
-  if (typeof o.ontology_context === 'object') {
-    return o.ontology_context.parameter_physical_meanings
-      && Object.keys(o.ontology_context.parameter_physical_meanings).length > 0;
+if (metadata) {
+  // A failed VLM call is still a dispatch. Its failure record cannot serve as
+  // proof that no VLM ran, nor can it certify that a PNG was read.
+  check('source_agent', prov.source_agent === 'data-processor' && prov.stage === mode
+    && va.vlm_dispatched === false && (prov.vlm_dispatched === undefined || prov.vlm_dispatched === false),
+    'Require data-processor, metadata_backed_inference stage and top-level vlm_dispatched=false.');
+  const chains = [va.vlm_attempts, prov.vlm_fallback_chain].filter(a => a !== undefined);
+  check('metadata_backed_repair_proof', chains.length > 0 && chains.every(chain =>
+    Array.isArray(chain) && chain.length > 0 && chain.every(a =>
+      a?.status === 'not_dispatched' && text(a.timestamp) && Number.isFinite(Date.parse(a.timestamp)) && text(a.reason))),
+    'Document timestamp, status=not_dispatched and reason in vlm_attempts or analysis_provenance.vlm_fallback_chain.');
+  check('no_image_reads', prov.skeleton_overwritten === false && attempted?.length === 0
+    && successful?.length === 0 && reads.length === 0 && (va.vlm_chart_count ?? 0) === 0,
+    'No valid image evidence on this route. Require skeleton_overwritten=false, empty input lists, no READ_SUCCESS and vlm_chart_count=0.');
+  const log = join(runDir, '.pipeline_events.jsonl');
+  if (fs.existsSync(log)) {
+    try {
+      const events = fs.readFileSync(log, 'utf8').split(/\r?\n/).filter(text).map(JSON.parse);
+      check('no_vlm_dispatch', events.length > 0 && events.every(e => text(e?.event) &&
+        !(e.agent === 'vlm-visual-analyzer' && ['agent_start', 'agent_complete'].includes(e.event))),
+        'An empty, invalid or contradictory lifecycle log cannot support non-dispatch.');
+    } catch { check('no_vlm_dispatch', false, 'Unreadable pipeline event log.'); }
   }
-  return String(o.ontology_context).trim().length > 0;
-});
-const contextOk = obsWithContext.length >= 2;
-checks.push({
-  name: 'ontology_context_coverage',
-  status: contextOk ? 'pass' : 'fail',
-  detail: contextOk
-    ? `${obsWithContext.length}/${obs.length} observations with non-empty ontology_context`
-    : `only ${obsWithContext.length} observations have non-empty ontology_context, need >= 2`
-});
+} else {
+  check('source_agent', prov.source_agent === 'vlm-visual-analyzer' && prov.stage === 'final_vlm_output'
+    && va?.vlm_dispatched !== false && prov.vlm_dispatched !== false,
+    'Direct reading requires vlm-visual-analyzer and final_vlm_output.');
+  check('skeleton_overwritten', prov.skeleton_overwritten === true, 'The VLM must replace the skeleton.');
+  const selected = new Set(list(readJson('03_figures/vlm_input_manifest.json')?.vlm_images)
+    .filter(p => ['MANDATORY','SUPPLEMENTARY'].includes(p?.vlm_priority)).map(p => p.filename));
+  check('figure_inputs_attempted', strings(attempted) && attempted.every(f => selected.has(f))
+    && inventory.every(c => selected.has(c?.figure)), 'Only attempt images selected by vlm_input_manifest.json.');
+  check('successful_reads', inventory.length >= Math.min(2, plots.length || 1) && reads.length > 0
+    && strings(successful) && successful.length === reads.length
+    && reads.every(f => successful.includes(f) && list(attempted).includes(f))
+    && (va?.vlm_chart_count ?? reads.length) === reads.length,
+    'READ_SUCCESS must match the successful figure list, attempted inputs and reported read count.');
+  const grounded = observations.flatMap(o => list(o?.observations)).filter(o => {
+    const ctx = o?.ontology_context;
+    return text(ctx?.process_stage) || Object.values(ctx?.parameter_physical_meanings || {}).some(text);
+  });
+  check('ontology_context_coverage', grounded.length >= 2,
+    'Require two observations with ontology grounding inside visual_observations[].observations[].');
+}
 
-// === Check 8: source_agent must be vlm-visual-analyzer ===
-const sourceOk = prov?.source_agent === 'vlm-visual-analyzer';
-checks.push({
-  name: 'source_agent',
-  status: sourceOk ? 'pass' : 'fail',
-  detail: sourceOk ? 'source_agent=vlm-visual-analyzer' : `expected vlm-visual-analyzer, got ${prov?.source_agent}`
-});
-
-// === Final: PASS only if ALL checks pass ===
 const passed = checks.filter(c => c.status === 'pass').length;
-const result = {
-  status: passed === checks.length ? 'PASS' : 'FAIL',
+const status = passed !== checks.length ? 'FAIL' : metadata ? 'NOT_APPLICABLE' : 'PASS';
+console.log(JSON.stringify({
+  status,
   checks_passed: passed,
   checks_total: checks.length,
   checks,
   summary: {
     observation_mode: mode,
-    vlm_authenticity: mode === 'direct_image_reading'
-      ? 'genuine' : (repairOk ? 'metadata_backed_with_proof' : 'UNVERIFIED'),
-    figures_read_successfully: prov?.figure_inputs_read_successfully?.length || 0,
-    figures_attempted: attempted?.length || 0,
-    visual_observations: obs.length,
-    gate_passed: passed === checks.length
+    vlm_authenticity: status === 'PASS' ? 'genuine' : status === 'NOT_APPLICABLE' ? 'not_dispatched' : 'UNVERIFIED',
+    figures_read_successfully: status === 'PASS' ? reads.length : 0,
+    figures_attempted: list(attempted).length,
+    visual_observations: observations.length,
+    gate_passed: status === 'PASS'
   }
-};
-
-console.log(JSON.stringify(result, null, 2));
-process.exit(result.status === 'PASS' ? 0 : 1);
+}, null, 2));
+process.exitCode = status === 'FAIL' ? 1 : 0;

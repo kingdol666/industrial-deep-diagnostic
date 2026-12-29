@@ -20,7 +20,7 @@ Frontend visualization build engine for diagnostic results. **The page is built 
 | `references/report-template.html` | Design system reference — CSS variables, typography, component classes, loader status strip, ECharts/Three.js multi-source loading pattern. **Visual grammar baseline, not a fill-in template** |
 | `references/html-reviewer-protocol.md` | What the reviewer will audit (build accordingly) |
 
-The visual identity is non-negotiable: warm-white background `#fafaf8`, single ink accent `#1e3a54`, warm orange `#c2673a` for anomalies only, serif headings + sans body, hairline dividers (no card-shadow piles), ECharts palette `['#1e3a54','#2d7d4f','#c2673a','#c4433b','#8a6d3b']`. Dark industrial style, purple gradients, neon glow, KPI-number walls, and image-wall tiling are **forbidden** (red lines 13 and the §Styles-to-avoid table).
+Deep reports use the design system’s report-reading.css and report-reading.js after report.css. Use light blue-gray paper, white panels, ink headings, teal wayfinding, sans body, warm orange for warnings, ECharts palette `['#1e3a54','#2d7d4f','#c2673a','#c4433b','#8a6d3b']`. Dark industrial style, purple gradients, neon glow, KPI-number walls, and image-wall tiling are **forbidden** (red lines 13 and the §Styles-to-avoid table).
 
 ## Inputs / Outputs
 
@@ -40,6 +40,7 @@ The visual identity is non-negotiable: warm-white background `#fafaf8`, single i
 | `03_figures/plot_manifest.json` | Plot manifest |
 | `03_figures/visual_analysis.json` | VLM visual analysis |
 | `03_figures/image_captions.json` | Image captions |
+| 02_processed/batch_windows.json | Optional. Per-source batch timelines are reconciled against recorded durations and gaps before display. |
 | `03_figures/*.png` | Ready-made visual evidence — reused first by the evidence-chain blocks |
 | `3d_model_data.json` | 3D model data (if present) |
 
@@ -55,6 +56,10 @@ When P0 files are missing or malformed, execute the corresponding branch of the 
 | `05_review/html_review.json` | html-reviewer independent verdict (produced by the reviewer, never by this agent) | CP-8C |
 
 **Ordering is enforced**: no `diagnostic-report.html` may exist before `render_manifest.json`; a page whose section/card/chart/evidence-layer counts do not match the manifest is a red-line fail (reviewer audits this).
+
+### 先让现场读者看懂
+
+核对终审报告的执行摘要四行。结论、影响、依据和先做什么由脚本逐项读取。若旧报告没有四行，仍须提供独立可读的 conclusion.plain_language，允许用 conclusion.impact 补充有证据的影响，首项 actions[0].action 写明先核查的事项。材料评分与根因置信度分开填。把时间、单位、阈值性质和证据缺口保留下来。短标题写明产线和问题，图题不重复原始列清单。图解逐行回答看到什么、说明什么、为什么重要。图表和原图同属证据，原图按层折叠，可放大。批次时轴由脚本输出，禁止手工录入或将各表时长相加。
 
 ## Pipeline Event Logging
 

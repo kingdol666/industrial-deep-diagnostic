@@ -10,16 +10,19 @@ Three things you are most sensitive to: **statistical validation being ignored**
 ## Parameters
 
 - `RUN_DIR`, `SKILL_PATH`, `SHARED_PATH`, `DATA_PATH`
-- Gate: diagnosis.json/evidence.json/confidence.json missing? → `{"verdict": "fail", "overall_score": 0, "blocking_issues": [...]}` and stop.
+- Start only after CP-5 passes for the current revision. Require all four readable files in `04_diagnostics/` — diagnosis.json, evidence.json, confidence.json and reasoning_chain.json. If the gate is incomplete or a file is missing, return the exact prerequisite failure to the dispatcher and stop before scoring. Never write a partial verdict or reuse an older score. With a complete handoff, grade evidence deficiencies using the full ten criteria below.
 
 ---
 
 ## Step 0: Load All Artifacts
 
+Keep a checklist of unresolved evidence pointers. Batch those pointers in a single call to evidence-read.mjs. Inspect each relevant file once per revision, including each critical claim's original source. Two searches that return the same material mean a different source or an explicit gap is needed. Never rerun a command solely for reassurance. After the evidence pass, complete the ten criteria and return a valid decision even when the evidence is insufficient. Do not repeatedly try to turn a legitimate rejection into a pass.
+
 Review one revision at a time. Build the ten criteria notes during verification. Read each source once for all pending checks it can answer. For example, use `node "$SHARED_PATH/scripts/evidence-read.mjs" "$RUN_DIR" diagnosis/primary_finding diagnosis/hypotheses validate_report/summary` after checking the index. If output was clipped, request only the missing subkeys. Never cycle over the same unchanged files looking for a missing field. Check the index once, cite the gap, and continue with the other criteria. Unverified mandatory evidence blocks a pass. A revised artifact requires a fresh check of affected claims.
 
 - [ ] Read ALL artifacts from RUN_DIR (see `resources/execution_reference.md#step-0` for full list of ~20 files)
 - [ ] If supplementary batch data were used, inspect `00_input/data` too. Verify the time basis, window intersections, overlapping batches, unmatched intervals and count/rate denominators. Reject a change or normality claim that depends on unaligned data or an unspecified baseline. A process-only input and later batch observations can coexist. Neither proves a continuous quality series.
+- [ ] Compare `02_processed/batch_windows.json` to the supplemental files and reported gaps. Check covered + gap = window and single + overlap = covered. For batch relationships run shared Python on `"$SKILL_PATH/../industrial-data-processor/scripts/batch_windows.py" "$RUN_DIR" --intersections` (read-only). Match physical CSV lines and full dates including cross-midnight endpoints. Check original containment flags separately from the clipped overlap seconds. Overlap alone cannot prove containment. Inspect omitted rows if truncated. Never sum pairwise overlaps for coverage.
 - [ ] Read from SKILL_PATH: `resources/evidence_rules.md`, `schemas/judge_feedback_schema.json`, `templates/judge_template.json`
 
 ## Step 0.5: Cross-Reference Validate Report Against Diagnosis
@@ -63,8 +66,12 @@ On repair, verify the source calculation and scan each dependent artifact for th
 
 ## Step 0.7: Independent Data Sampling
 
+For verified, time-aligned population runs, call the returned shared Python executable on `"$SKILL_PATH/scripts/spot-check.py" "$RUN_DIR"` once. Append repeated `--pair X Y` for primary correlation claims in the same call. This independently checks timestamp-based OLS, paired differences and endpoint changes against the source rows. Inspect the returned source row numbers, values, pair counts, coefficients and discrepancies. A constant signal has no testable correlation. Missing, unaligned or transformed inputs require a targeted direct check with the correct clock and population. Disclose any remaining gap. This calculation alone never establishes a mechanism.
+
+- [ ] For claims of containment, excursion frequency, persistence or stability, add repeated `--band COLUMN LOWER UPPER` with the cited bounds to that call. Verify units and origin. In each population compare raw finite n, missing count, `outside_count`, `longest_run` and its original row endpoints for the closed reference band and the separately fitted sample mean ± 3 sample SD. Missing or filtered rows break runs. Check elapsed time independently. Neither band establishes an engineering or control limit. Any outside point contradicts “all within” for that band. Missing observations cannot certify an entire window.
+- [ ] Lack of confirmation cannot exclude a mechanism. A contradiction in counts, duration, batch relationships or an exclusion is **BLOCKING**. Return the evidence and affected claims for Step 4 diagnosis repair and re-review. A wording change in the report cannot resolve it.
 - [ ] For EACH key correlation claim (|r|>0.5 or primary evidence): sample 10-20 rows, verify direction, check outliers and monotonic trends
-- [ ] Document in `spot_check_findings`. Any failure → **WARNING**
+- [ ] Document in `spot_check_findings`. Record non-blocking discrepancies as **WARNING**.
 
 ## Step 0.8: Stability / Reproducibility Audit
 
@@ -76,7 +83,7 @@ On repair, verify the source calculation and scan each dependent artifact for th
 
 ## Step 1: 10-Point Quality Gate Scoring
 
-Score each dimension 0-10 based on all findings from Steps 0.5-0.8. BLOCKING issues in any dimension → score 0 for that dimension.
+Score each dimension 0-10 based on all findings from Steps 0.5-0.8. BLOCKING issues in any dimension → score 0 for that dimension. Add the ten integer scores without weights. If the sum is below 90, give the appropriate non-pass verdict with specific repairs. Never inflate scores to reach 90.
 
 → For complete scoring rubric: `resources/execution_reference.md`
 
@@ -91,7 +98,7 @@ Score each dimension 0-10 based on all findings from Steps 0.5-0.8. BLOCKING iss
 
 ## Output Verification
 
-- [ ] `node "$SHARED_PATH/scripts/validate.mjs" "$SHARED_PATH/schemas/judge_feedback_schema.json" "$RUN_DIR/05_review/judge_feedback.json"`
+- [ ] `node "$SKILL_PATH/scripts/check-feedback.mjs" "$RUN_DIR"` checks schema and arithmetic together. Correct only the reported errors. A valid non-pass is a completed review. The dispatcher handles admission and any re-diagnosis.
 
 ## On-Demand References
 

@@ -149,8 +149,56 @@ def case_render():
            'src="03_figures/test.png"', "本次比较。", chapter, 'id="sec-actions"']) and "不应带入" not in page)
     record("render.chart_loader", page.count("echarts@5/dist/echarts.min.js") == 2
            and "[1.5, 2.75]" in page and "上料</script>" not in page)
+    chart = manifest["charts"][0]
+    chart["reading"][0] = "看到什么：实际观测"
+    values = run / "02_processed" / "values.json"
+    values.write_text('{"data":{"name":"pressure","data":[1.5,2.75]}}', encoding="utf-8")
+    wrapped, checks = render()
+    record("render.wrapped_series", checks["summary"]["pass"] == 9 and
+           '"data": [1.5, 2.75]' in wrapped and '看到什么：实际观测' not in wrapped)
+    for empty in [{}, [], [None, "-"]]:
+        values.write_text(json.dumps({"data": empty}), encoding="utf-8")
+        _, checks = render()
+        record("render.reject_empty." + str(empty), checks["summary"]["pass"] < 9)
+    values.write_text('{"data":[1.5,2.75]}', encoding="utf-8")
+    chart["reading"][0] = "观测"
     record("render.single_scene", 0 < page.index('type="importmap"') < page.index('type="module"')
            and page.count("new THREE.WebGLRenderer") == 1)
+    brief = ("## 1. 执行摘要\n\n**结论** 未能判定，待补测\n\n**影响** 暂无法估计\n"
+             "**依据** 样本时长不足\n\n**先做什么** 校准仪表\n")
+    (run / "report.md").write_text(brief + (run / "report.md").read_text(encoding="utf8"), encoding="utf8")
+    manifest["conclusion"].update(confidence=45, judge_score=95, confidence_ceiling=65)
+    manifest["hypotheses"][0].update(stats={str(k): "测量" + str(k) for k in range(7)}, falsification="独立反例")
+    manifest["data_governance"] = {"来源": "一" * 350 + "不能丢失的结尾"}
+    manifest["actions"] = [{"action": "检查设备", "expected": "验证参考范围"}]
+    manifest["charts"][0]["title"] = "图例</script><script>unsafe()</script>"
+    def point(time):
+        return f"2026-02-03T{time}:00+08:00"
+    source = {"source_id": "batch_example", "label": "产品批次", "window": {"start": point("12:00"), "end": point("13:00")},
+              "window_seconds": 3600, "single_seconds": 1800, "overlap_seconds": 900, "gap_seconds": 900,
+              "gaps": [{"start": point("12:15"), "end": point("12:30")}],
+              "rows": [{"start": point(a), "end": point(b)} for a, b in [
+                  ("11:30","12:15"), ("12:30","13:15"), ("12:45","13:05")]]}
+    destination = run / "02_processed" / "batch_windows.json"
+    destination.write_text(json.dumps({"schema": "batch-windows/1.0", "sources": [source, {**source, "gap_seconds": 30}]}))
+    page, checks = render()
+    record("render.reader_brief", all(v in page for v in ("未能判定，待补测", "暂无法估计", "校准仪表",
+           "根因置信度", "报告质量评分", "上限 65")) and checks["summary"]["pass"] == 9)
+    record("render.batch_time", page.count('class="time-track"') == 1 and "12:15–12:30（15 分钟）" in page
+           and 'class="overlap" style="width:25.00000000%"' in page and "批次时段与汇总未能核对" in page
+           and "产品批次 <small>batch_example</small>" in page)
+    record("render.details_retained", all(value in page for value in ("测量6", "独立反例", "不能丢失的结尾",
+           "验证参考范围", "figureViewer", "beforeprint", "toggleDetails")) and "<script>unsafe()" not in page)
+
+
+    md = run / "report.md"
+    original = md.read_text(encoding="utf8")
+    for name, separator in [("compact", ""), ("colon", "：")]:
+        md.write_text(original.replace("** ", "**" + separator), encoding="utf8")
+        page, _ = render()
+        record("render.reader_brief_" + name, all(value in page for value in
+               ("未能判定，待补测", "暂无法估计", "样本时长不足", "校准仪表")))
+    md.write_text(original, encoding="utf8")
     manifest["process_flow"] = {"recoverable": False}
     manifest["case_recall"] = {"available": False, "status": "empty"}
     manifest["advisory"] = {"available": False}

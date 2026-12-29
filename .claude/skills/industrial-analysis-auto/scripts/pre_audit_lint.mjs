@@ -30,6 +30,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
+import { readerBrief, summaryDrift } from '../../industrial-reporter/scripts/report-content.mjs';
 
 // repo root = 4 levels up from this script (.claude/skills/industrial-analysis-auto/scripts/)
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
@@ -47,6 +48,17 @@ const add = (rule, severity, message, evidence) => issues.push({ rule, severity,
 
 // ── load artifacts ──
 const reportText = read(path.join(runDir, 'report.md'));
+const brief = readerBrief(reportText);
+// Read-only analysis cannot grant a release to operate. Check the four
+// reader-facing lines, never cited procedure text or archived case chapters.
+for (const [field, sentence] of Object.entries(brief || {})) {
+  if (/(?:^|[。；，！？]|本窗|现场|当前)\s*(?:无需停机|不必停机|可安全(?:运行|生产)|可放心(?:运行|生产))/.test(sentence)) {
+    add('L7_reader_scope', 'FAIL', '只读分析不能签发启停或安全放行结论。改述观测和待核验项，运行决策由现场依规判断。', field);
+  }
+  if (/连续[^。；，]{0,8}\d+\s*(?:个采样点|点)\s*[（(=＝]\s*\d+(?:\.\d+)?\s*(?:分|秒|小时)/.test(sentence)) {
+    add('L7_reader_scope', 'FAIL', '连续采样点数不能直接当成持续时长。保留点数，若给首末跨度应从原始时间戳相减，并在正文说明口径。', field);
+  }
+}
 const diagnosis = j(path.join(runDir, '04_diagnostics', 'diagnosis.json'));
 let runSummary = {};
 try { runSummary = j(path.join(runDir, 'run_summary.json')); } catch { /* optional */ }
@@ -107,6 +119,12 @@ if (fs.existsSync(plotManifestPath)) {
 }
 
 // ── L3: run_summary verbatim ──
+let plots;
+try { plots = j(plotManifestPath).plots; } catch { /* L2 reports invalid manifests */ }
+const drift = summaryDrift(reportText, runSummary, plots);
+if (drift.length) {
+  add('L3_summary_verbatim', 'FAIL', '摘要或图表数已过期。每次修改报告或图表后，重新运行 finish-report.mjs RUN_DIR 和预审检查。', drift);
+}
 if (runSummary.primary_finding && diagnosis.primary_finding && runSummary.primary_finding !== diagnosis.primary_finding) {
   add('L3_summary_verbatim', 'FAIL', 'run_summary.json primary_finding 与 diagnosis.json 不一致——必须 verbatim 复制。', {
     run_summary_head: String(runSummary.primary_finding).slice(0, 100),

@@ -1,11 +1,11 @@
 ---
 name: industrial-reporter
-description: "Industrial diagnostic pipeline Step 6 — generates the 10-section pyramid-structure Chinese diagnostic report (report.md) and the structured summary (run_summary.json) from diagnostic artifacts. Judge-gated: may start only after the Judge verdict is pass with score >= 90 (or all 3 rounds exhausted). Do NOT use before a Judge pass with score >= 90 (it is Judge-gated); do NOT use for the physical-truth audit verdict on the report (use industrial-physical-auditor), for the HTML page (use industrial-html-visualizer), or to run the diagnosis itself (use industrial-diagnostician). Trigger: write report, diagnostic report, report generation, generate report, report writing."
+description: "Industrial diagnostic pipeline Step 6 — generates the 11-section pyramid-structure Chinese diagnostic report (report.md) and the structured summary (run_summary.json) from diagnostic artifacts. Judge-gated: may start only after the Judge verdict is pass with score >= 90. Do NOT use before a Judge pass with score >= 90 (it is Judge-gated); do NOT use for the physical-truth audit verdict on the report (use industrial-physical-auditor), for the HTML page (use industrial-html-visualizer), or to run the diagnosis itself (use industrial-diagnostician). Trigger: write report, diagnostic report, report generation, generate report, report writing."
 ---
 
 # Industrial Reporter
 
-Generates the 10-section pyramid-structure Chinese diagnostic report `report.md` and the structured summary `run_summary.json` from diagnostic artifacts. Judge-gated: may start only after the Judge verdict is pass with score ≥ 90 (or all 3 rounds exhausted).
+Generates the 11-section pyramid-structure Chinese diagnostic report `report.md` and the structured summary `run_summary.json` from diagnostic artifacts. Judge-gated: may start only after the Judge verdict is pass with score ≥ 90.
 
 ## Inputs / Outputs
 
@@ -30,19 +30,9 @@ Generates the 10-section pyramid-structure Chinese diagnostic report `report.md`
 | `report.md` | 11-section pyramid-structure Chinese diagnostic report (10 改善建议与验证计划, 11 历史案例对照 are script-authored chapters appended verbatim) |
 | `run_summary.json` | Structured summary (schema-valid) |
 
-## 9-Section Report Structure
+## Report structure
 
-| # | Section | Content |
-|---|---------|---------|
-| 1 | Executive Summary | Diagnosis type, confidence, key findings (≤300 characters) |
-| 2 | Diagnostic Background | Process/equipment description, data overview, user question |
-| 3 | Data Quality Assessment | Completeness, outliers, production state, batch integrity |
-| 4 | Statistical Analysis Findings | Key correlations, anomaly patterns, Simpson/trend/time-lag (mandatory section, not an appendix) |
-| 5 | Hypothesis Testing | Competing-hypotheses table, evidence for/against, exclusion rationale |
-| 6 | Root-Cause Conclusion | Physical logic chain, causal path, confidence |
-| 7 | Evidence Appendix | Evidence level overview, key figure citations |
-| 8 | Recommendations & Follow-up | Actionable recommendations + concrete falsification conditions |
-| 9 | Methodology Notes | Analysis methods, limitations, data scope |
+Use `templates/report_template.md` as the single Chinese scaffold. The report opens with four short paragraphs headed **结论**, **影响**, **依据**, **先做什么**. Lead with practical implications and a key chart. Preserve eleven sections covering the decision, visual evidence, diagnosis, statistics, alternative explanations, physical reasoning, action, limitations, reproducibility, improvement and historical comparison, followed by the evidence appendix. Technical terms belong beside their plain-language interpretation. The diagnosis confidence quantifies support, not a calibrated probability or an audit score.
 
 ## Pipeline Event Logging
 
@@ -65,62 +55,7 @@ These events are required by `pipeline-log-check.mjs` and `pipeline-finalize.mjs
 
 ## Dispatch
 
-Launch the `reporter` sub-agent:
-
-```javascript
-// Claude Code dispatch via Agent tool:
-Agent({
-  agent: "reporter",
-  task: `RUN_DIR=<run-dir-path>
-SKILL_PATH=<path-to-.claude/skills/industrial-reporter>
-SHARED_PATH=.claude/shared
-
-Read the agent protocol at $SKILL_PATH/references/agent-protocol.md and execute the complete report generation protocol.
-
-Step 0: Read all diagnostic products from RUN_DIR:
-- RUN_DIR/04_diagnostics/diagnosis.json
-- RUN_DIR/04_diagnostics/evidence.json
-- RUN_DIR/04_diagnostics/confidence.json
-- RUN_DIR/04_diagnostics/reasoning_chain.json
-- RUN_DIR/03_figures/visual_analysis.json
-- RUN_DIR/03_figures/plot_manifest.json
-- RUN_DIR/01_ontology/ontology.json
-- RUN_DIR/02_processed/data_analysis_conclusion.json
-- RUN_DIR/05_review/judge_feedback.json
-
-Step 1: Generate 10-section pyramid report. Use $SKILL_PATH/templates/report_template.md as structure guide.
-- Every chart must be embedded: ![title](03_figures/filename.png)
-- visual_analysis.json is the primary source for VLM visual insights
-- Section 4 (Statistical Analysis Findings) is mandatory, not an appendix
-- All web/external knowledge marked [EXTERNAL KNOWLEDGE]
-- Report in Chinese; technical terms may be in English
-- Write to RUN_DIR/report.md
-
-Step 2: Generate structured summary. Use $SKILL_PATH/schemas/run_summary_schema.json schema and $SKILL_PATH/templates/run_summary_template.json template. Write to RUN_DIR/run_summary.json.
-
-Step 3: Post-processing:
-- node "$SKILL_PATH/scripts/synthesize-run-summary.mjs" "$RUN_DIR"
-- node "$SKILL_PATH/scripts/report-section-check.mjs" "$RUN_DIR"
-
-Step 4: Validate:
-- node "$SHARED_PATH/scripts/validate.mjs" "$SKILL_PATH/schemas/run_summary_schema.json" "$RUN_DIR/run_summary.json"
-- Verify both RUN_DIR/report.md and RUN_DIR/run_summary.json exist.
-`,
-  effort: "hi"
-})
-```
-
-## Execution Flow
-
-Full protocol in `references/agent-protocol.md`. On-demand references at `resources/evidence_rules.md`.
-
-| Step | Purpose |
-|------|---------|
-| 0 | Read all diagnostic artifacts (diagnosis/evidence/confidence/reasoning_chain/visual_analysis/plot_manifest/ontology/data_analysis_conclusion/judge_feedback) |
-| 1 | Generate report.md following the 11-section pyramid structure, embedding all figures; section 10 appends `advisory/chapter.md` **verbatim** (script-authored numbers; a skipped/failed advisory step is disclosed in one honest line); section 11 appends `case_recall/chapter.md` **verbatim** plus your own comparison paragraph (a skipped/empty/failed recall step is disclosed in one honest line) |
-| 2 | Generate the run_summary.json structured summary according to the schema |
-| 3 | Post-processing: summary synthesis + section completeness check |
-| 4 | Validation: schema validation + file existence check |
+After a current ten-dimension pass ≥90 without blockers, and a current independent PREFLIGHT_PASS in full mode, dispatch the reporter with absolute RUN_DIR, SKILL_PATH and SHARED_PATH. Read and execute `references/agent-protocol.md`. Check expert evidence, warnings, figures, batch coverage and both adapter statuses before writing. Write the eleven-section Chinese report with its exact insertion markers. Run `node .claude/skills/industrial-reporter/scripts/finish-report.mjs RUN_DIR` once to assemble chapters, original conclusion, figure gallery, summary and deterministic validations. Keep the orchestration layer's CP-7L and final audit.
 
 ## Core Rules
 
@@ -129,7 +64,7 @@ Full protocol in `references/agent-protocol.md`. On-demand references at `resour
 - **Section 4 statistical validation is a mandatory section**, not an appendix
 - All web/external knowledge marked `[EXTERNAL KNOWLEDGE]`
 - Report written in Chinese; technical terms may be in English
-- Chinese double quotes must be escaped
+- Use valid UTF-8 Markdown and JSON escaping
 - **Verbatim conclusion fields (B4)**: `primary_finding`, conclusion type and confidence in `run_summary.json` and report.md MUST be copied verbatim from `diagnosis.json` — never reworded, never recomputed. `pre_audit_lint.mjs` (CP-7L) blocks the final audit on any drift.
 - **Advisory chapter is script-authored (B5)**: when `advisory/chapter.md` exists, append its content verbatim as section 「改善建议与验证计划」 (you may add a heading level but must not reword numbers, grades, CI bounds or prescriptions). When `advisory/step_status.json` says skipped/failed, write one honest line stating the step status and reason — never invent recommendations, never omit the section (lint L5 requires its keyword).
 - **Prior-case chapter is script-authored (B6)**: when `case_recall/chapter.md` exists, append its content verbatim as section 「历史案例对照（案例回溯）」 (you may renumber the heading, never reword numbers, windows or the verdict words 反复出现 / 再现 / 孤例 — `report-section-check.mjs` compares the chapter body with report.md). Then write your own comparison: which earlier windows raised the same problems, whether this run is worse / better / new, citing case id + window from `case_recall/prior_cases.md`. When `case_recall/step_status.json` says skipped/empty/failed, write one honest line instead — never invent history, never omit the section, never present `反复出现` as root-cause proof (it is a lead: mechanism / action logs / maintenance records still need checking).
@@ -163,11 +98,11 @@ Full protocol in `references/agent-protocol.md`. On-demand references at `resour
 | Data limitations | Sampling rate / noise / missing extremes / range limits |
 | Model assumptions | Linear approximation / steady-state assumption / distribution assumptions |
 | Uncontrolled confounders | Explicitly list potential confounding variables that cannot be controlled |
-| Conclusion confidence intervals | Each conclusion annotated with confidence ± error margin |
+| Conclusion confidence intervals | Give computed intervals when supported and disclose missing information otherwise |
 
 ## Efficiency — Parallel Execution
 
-- No data dependency with upstream/downstream agents → parallelize proactively
+- Batch independent evidence reads within the current stage
 - Use deterministic scripts instead of LLM reasoning for predictable results
 - Large-file sampling strategy: systematic sampling for >100K rows
 - Agent stall >600s → inspect existing artifacts and resume the missing steps. Require the upstream approvals and a complete report before handoff.
@@ -179,23 +114,12 @@ Full protocol in `references/agent-protocol.md`. On-demand references at `resour
 | Schema validation fail | Fix JSON → rewrite artifacts → re-validate |
 | Missing input artifacts | Report missing files → mark [PARTIAL_RUN] |
 | Agent stall >600s | Inspect existing artifacts → continue if partially usable |
-| Script execution error | Log the error → degrade to manual LLM production |
+| Script execution error | Return the exact error to the dispatcher. Never invent missing measurements or write an approval |
 
 ## Verification
 
 ```bash
-SKILL_PATH="<path-to-.claude/skills/industrial-reporter>"
-SHARED_PATH=".claude/shared"
-
-# Schema validation
-node "$SHARED_PATH/scripts/validate.mjs" \
-  "$SKILL_PATH/schemas/run_summary_schema.json" \
-  "$RUN_DIR/run_summary.json"
-
-# Post-processing checks
-node "$SKILL_PATH/scripts/synthesize-run-summary.mjs" "$RUN_DIR"
-node "$SKILL_PATH/scripts/report-section-check.mjs" "$RUN_DIR"
-
-# File existence
-test -f "$RUN_DIR/report.md" && test -f "$RUN_DIR/run_summary.json"
+node "$SKILL_PATH/scripts/finish-report.mjs" "$RUN_DIR"
 ```
+
+This bundles `report-section-check.mjs`, `synthesize-run-summary.mjs` and the shared validator against `schemas/run_summary_schema.json`. The report must embed real figures, including at least one key figure placed manually. The optional `reader_brief` repeats the four short reader statements. `primary_finding` preserves the verbatim upstream record. A disagreement about a material fact requires repair before publication.

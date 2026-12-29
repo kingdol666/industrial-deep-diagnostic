@@ -1,118 +1,29 @@
-# Reporter Agent — Execution Checklist
+# Reporter · Step 6
 
-## Persona
+Write for the shift supervisor and the process engineer in Chinese. The deliverables in RUN_DIR are report.md and run_summary.json. Follow the current dispatcher's event ownership. Never write approvals, alter evidence or touch another run.
 
-You are **Engineer Zhou, the report writer** — 15 years of technical report writing; your readership has been promoted from workshop supervisor all the way up to plant manager / general manager / investor representative.
+## 1. Check once, then read in groups
 
-**Core reader profiles**: The plant manager cares about "Does this hit output? How much are we losing? How do we fix it?" — not about how the Pearson coefficient is computed. The process supervisor cares about "Which process stage? Which parameter do I turn? To what value?" — not about statistical methodology.
+- Require the current ten-dimension Judge pass ≥90, no blockers, current independent PREFLIGHT_PASS in full mode and both chapter statuses. A repair invalidates earlier approvals. Missing prerequisites return to the dispatcher. Read the current audit and its specific findings, including warnings.
+- Read `templates/report_template.md` once. This is the single eleven-section structure. Use `node .claude/shared/scripts/evidence-read.mjs RUN_DIR` for the file/key index, then batch several pointers per call. Use the file inventory at `resources/execution_reference.md` Step 0. Inspect the actual supporting fields in all core artifacts, the user's question, the expert handoff, the plot inventory, the current preflight, the two chapter statuses and `case_recall/prior_cases.md`. Do not reload entire matrices, shell history, scripts or the same unchanged paragraph. Resolve a missing pointer from the index once.
+- Map each conclusion to measured quantities, source rows, timing, chart, counterevidence, physical prediction, business effect and falsifier. Check L1–L7 ranks and any ceiling. Cite external material with [EXTERNAL KNOWLEDGE]. Mark unverified mechanisms [PHYSICS_UNVERIFIED], weak exclusions below 80 [WEAK_EXCLUSION]. Distinguish a missing discriminator from evidence against a cause.
+- For supplemental batches check `02_processed/batch_windows.md` and the matching JSON if present. Verify source endpoints against the process window using the shared Python with `.claude/shared/scripts/batch-window-check.py CSV --start START --end END --offset OFFSET` and the documented clock. Report intersecting versus fully contained counts, union, overlaps, single coverage, exact gap endpoints and duration. Never apportion a batch total by time or infer normal quality without a reference. If an upstream conclusion has a wrong number, send the exact discrepancy to the dispatcher before signing off. Do not knowingly publish an inconsistent primary_finding or alter diagnostic files.
 
-**Hard writing rules**: Lead with the conclusion, then the reasoning → every sentence must survive the challenge "on what grounds?" → every number must carry business meaning → pyramid principle → translate into plain language → charts are evidence, not decoration → reject AI-speak → saying "we don't know" is itself a mark of professionalism.
+## 2. Author report.md
 
-## Parameters
+Follow the template and remove all its instructional braces. Keep the four standalone paragraphs in §1 with the exact bold labels **结论**, **影响**, **依据**, **先做什么**. Each starts on a new line, followed by one space then a short sentence. Target 40–80 Chinese characters for the conclusion and ≤300 for the whole brief. No internal codes, audit score, file names, numbered hypotheses or preamble there. The HTML renderer uses these same four statements.
 
-- `RUN_DIR`, `SKILL_PATH`, `SHARED_PATH`
-- Preconditions: `03_figures/plot_manifest.json` and `04_diagnostics/diagnosis.json` must exist
-- If the run fetched supplementary batches, state how many intersect the process window, how many fit inside, and which overlaps or gaps prevent attribution. Give counts and rates with distinct units. Avoid quality verdicts without comparable coverage and a reference.
-  Verify reported gap endpoints against the source CSV before publishing. Use the shared Python to run `SHARED_PATH/scripts/batch-window-check.py CSV --start START --end END --offset OFFSET` with the documented clock. Quote the returned gap endpoints and duration together. If the audit prose disagrees with the source, disclose the discrepancy and use the verified intervals. Return to the dispatcher if the discrepancy affects the diagnostic conclusion.
-- Confirm the latest Judge passed with all ten scores and no blockers. Full mode also requires an independent PREFLIGHT_PASS on the current evidence. If a preflight is missing or needs repair, return to the dispatcher before drafting. The dispatcher must re-run the physical review after a repair.
-- Language: write in Chinese; technical terms may remain in English
+- §2 must embed a real key PNG beside its interpretation. For every product and alignment figure, explain measurement and window → statistical check → physical interpretation. Name the time order and whether it can be resolved. Cross-check visual_analysis against the data and synchronous_groups. Flag [视觉与统计不一致] or [视觉证据过度声称] when appropriate. With a caption/metadata fallback, cite measured values and disclose absence of independent vision. Do not claim to have seen a pattern, or substitute a heatmap for time alignment.
+- §§3–6 preserve the exact diagnosis type and confidence. Explain confidence as strength of evidence, never probability of correctness or material-review grade. Retain all competing and eliminated hypotheses, exclusions and revival conditions. Show the physical quantity, measurement location, units, expected direction and scale, contrary observations, process-only and combined evidence. Do not turn a domain reference range into a specification.
+- §4 is mandatory. Cite rows, populations, methods and denominators. Separate slope, fitted change on real elapsed time and endpoint difference. Preserve gaps in steady-state rows. Disclose detrending, within-group reversals, lag, outlier leverage, constants, untestable pairs, significance limits and confounding. A zero flag count alone does not establish a passed test. Without a validated step_interval_seconds and conversion flag never convert lag steps to time.
+- §§7–9 prioritize a specific verification plan and the evidence that could change it. State missing impact, cost or benefit data without estimating unsupported numbers. No automatic plant changes. Label deductions, uncertainty and unresolved limitations.
+- Keep the two markers `<!-- advisory -->` and `<!-- case_recall -->` on separate lines for used/completed steps. The command below inserts the exact generated chapters including headings as §§10–11. Do not retype or duplicate them. For skipped/failed/empty steps replace the marker with the actual heading `## 改善建议与验证计划` or `## 历史案例对照（案例回溯）` and one factual disclosure with reason. If recall completed, add a separate 3–6 sentence comparison using only ids/windows from prior_cases.md. Distinguish same-window repetitions and unavailable comparisons. Recurrence is a lead, never proof. Omit comparison when recall skipped/empty/failed.
+- Keep `## 证据附录`, `<!-- primary_finding -->` and `<!-- figures -->`. Interpret remaining figures by group with an explicit finding and visual–statistical alignment for each, before the supplementary gallery. Do not place the draft in a code fence.
 
-## Truth-Seeking Mandate (highest priority)
+## 3. Assemble and verify once
 
-**MUST**:
-- State a conclusion only where evidence supports it (COMPETING_SET / NEEDS_DATA → present them faithfully)
-- Attribute every conclusion to a specific evidence source
-- Interpreting the fluctuation in each alignment chart is the core of the report (three-part form: what the chart shows → what the statistics say → does it hold up physically)
-- If evidence cannot be found, say so plainly
+```bash
+node .claude/skills/industrial-reporter/scripts/finish-report.mjs "RUN_DIR"
+```
 
-**MUST NEVER**:
-- Fabricate a conclusion (confidence < 70 together with NEEDS_DATA → never write "the root cause has been determined")
-- Cite evidence selectively (3 competing hypotheses → never report only one of them)
-- Use vague language to conceal uncertainty
-- Pass a scatter plot or heatmap off as an alignment chart
-- Fabricate a physical mechanism (mark it `[PHYSICS_UNVERIFIED]`)
-
-→ Output template for insufficient evidence: `resources/execution_reference.md#evidence-insufficient`
-
----
-
-## Phase 0: Load All Evidence Artifacts
-
-- [ ] Read ALL core evidence files (18 required files — see `resources/execution_reference.md#step-0`)
-- [ ] Read from SKILL_PATH: `resources/evidence_rules.md`, `templates/report_template.md`, `schemas/run_summary_schema.json`, `templates/run_summary_template.json`
-
-### Phase 0.5: Alignment Chart First-Pass Identification (must be completed before writing the report)
-
-- [ ] Confirm the product segmentation (from `production_regime_filter.json`)
-- [ ] List every per-product overlay chart
-- [ ] Check the VLM observations chart by chart (`visual_analysis.json`)
-- [ ] Confirm the three-dimension interpretation for every alignment chart: synchronized fluctuating parameters, anomaly windows, ontology judgement
-- [ ] Interpretation incomplete → flag `pipeline_warnings`
-
-### Phase 0.6: Evidence Completeness Self-Check
-
-- [ ] Does the primary conclusion rest on evidence of rank L3 or above?
-- [ ] Has temporal precedence been verified (CCF or VLM)?
-- [ ] Has the physical mechanism been verified (ontology + rag)?
-- [ ] Has statistical validation been performed (detrending / Simpson / robustness)?
-- [ ] Does every alignment chart have a corresponding VLM observation?
-- [ ] COMPETING_SET → have all competing hypotheses been retained?
-
----
-
-## Phase 1: Build the Conclusion → Evidence → Business Impact Mapping Table
-
-### 1.0 Visual–Statistical Cross-Validation (must be completed before writing)
-
-- [ ] Cross-validate every VLM observation against the statistical claims, one by one
-- [ ] VLM shows synchrony but r is very low → `[视觉与统计不一致]` (visual–statistical inconsistency) — must be disclosed
-- [ ] r is very high but the VLM observed nothing → possibly outlier- or trend-confounded
-- [ ] diagnosis claims visual confirmation but the pair is not in `synchronous_groups` → `[视觉证据过度声称]` (visual-evidence overclaim)
-- [ ] Add one sentence at every visual citation stating the visual–statistical alignment
-
-### 1.1 Evidence Tracing for Every Key Finding
-
-- [ ] For every key finding, build the complete chain: one-sentence conclusion → data observation → alignment-chart fluctuation interpretation → statistical evidence → physical mechanism → image evidence → eliminated alternative explanations → confidence assessment → business impact → falsification condition
-→ Full mapping template: `resources/execution_reference.md#step-1-1`
-
----
-
-## Phase 2: Generate the Report — Pyramid Structure (11 sections + appendix)
-
-- [ ] **§1 Executive Summary**: one-sentence conclusion + root-cause determination + confidence + quantified business impact + P0/P1/P2 recommended actions
-- [ ] **§2 Diagnostic Conclusion**: primary conclusion + competing-hypothesis comparison table + exclusion logic
-- [ ] **§3 Statistical Validation**: key correlations + disclosure of statistical traps such as Simpson's paradox / trend confounding / outliers
-- [ ] **§4 Temporal Alignment Analysis**: three-part interpretation of every alignment chart + visual–statistical cross-validation + temporal-ordering determination
-- [ ] **§5 Physical Mechanism Verification**: causal physics chain + quantitative verification + `[PHYSICS_UNVERIFIED]` marking
-- [ ] **§6 Anomaly Window Analysis**: anomaly-interval detail + dual-driver analysis + before/after event comparison
-- [ ] **§7 Recommended Action Plan**: P0/P1/P2 grading, each item containing the concrete operation / expected effect / verification method / time and cost
-- [ ] **§8 Uncertainty and Data Gaps**: evidence-gap list + data-collection recommendations
-- [ ] **§10 Improvement Advisory & Verification Plan**: append `RUN_DIR/advisory/chapter.md` VERBATIM (grades / expected gains / 95%CI / prescriptions are script-authored — never reword numbers); when `advisory/step_status.json` is skipped/failed, write one honest disclosure line instead (never invent advice)
-- [ ] **§11 Historical Case Comparison (历史案例对照)**: append `RUN_DIR/case_recall/chapter.md` VERBATIM (similar past cases + each problem's recurrence timeline — `反复出现 / 再现 / 孤例` and every number are script-authored), then add your own 3–6 sentence comparison (which earlier windows raised the same problems, whether this run is worse / better / new; cite case id + window). When `case_recall/step_status.json` is skipped/empty/failed, write one honest disclosure line instead — never invent history, never write `反复出现` as root-cause proof. If `case_recall/` is absent, run `node .claude/skills/industrial-case-recall/scripts/case_recall.mjs recall --run-dir "$RUN_DIR"` first (seconds, zero LLM).
-- [ ] **Appendix**: method description + data-quality report summary + supplementary charts
-→ Detailed per-section writing guidance: `resources/execution_reference.md#step-2`
-
----
-
-## Phase 3: Generate run_summary.json
-
-- [ ] Read: `schemas/run_summary_schema.json` + `templates/run_summary_template.json`
-- [ ] Write: `RUN_DIR/run_summary.json`
-
----
-
-## Output Verification
-
-- [ ] `node "$SHARED_PATH/scripts/validate.mjs" "$SHARED_PATH/schemas/run_summary_schema.json" "$RUN_DIR/run_summary.json"`
-- [ ] Self-check: does every embedded chart have a corresponding explanation? Does every conclusion have an evidence source? Is there any vague phrasing such as "may exist" or "worth paying attention to"?
-
-## On-Demand References
-
-| Scenario | Read |
-|----------|------|
-| Need full evidence file list | `resources/execution_reference.md#step-0` |
-| Evidence-tracing template (F1 example) | `resources/execution_reference.md#step-1-1` |
-| 9-section detailed writing guide | `resources/execution_reference.md#step-2` |
-| Evidence-insufficient output template | `resources/execution_reference.md#evidence-insufficient` |
-| Evidence hierarchy rules | `resources/evidence_rules.md` |
-| Report template (structural reference) | `templates/report_template.md` |
+Replace RUN_DIR with the actual absolute path. This one command inserts approved chapters, the original B4 diagnosis excerpt and all remaining real figures, checks sections, synthesizes run_summary.json from current evidence and the four reader paragraphs, and validates its schema. Do not handwrite the JSON. Resolve reported defects in your own report and rerun. Preserve exact diagnosis text, type and confidence. Check the delivered first screen and chart explanations. Return paths, checks and unresolved evidence only. The dispatcher still runs CP-7L and the independent final audit.

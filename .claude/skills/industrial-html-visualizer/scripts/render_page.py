@@ -90,18 +90,39 @@ def resolve_data_source(run_dir, ref):
     return cur
 
 
-def resolve_option(value, run_dir):
+def resolve_option(value, run_dir, field=None):
     """Insert exact series/axis values from the current run without LLM transcription."""
     if isinstance(value, dict):
         if set(value) == {"$ref"}:
             data = resolve_data_source(run_dir, value["$ref"])
+            # Some producers point at a complete series instead of its array.
+            # Only unwrap at a data slot. Whole-series references retain style.
+            if field == "data" and isinstance(data, dict):
+                data = data.get("data")
+            if field == "data" and not isinstance(data, list):
+                raise ValueError("chart data must resolve to an array")
             if data is None:
                 raise ValueError("unresolved chart reference")
             return data
-        return {k: resolve_option(v, run_dir) for k, v in value.items()}
+        return {k: resolve_option(v, run_dir, k) for k, v in value.items()}
     if isinstance(value, list):
         return [resolve_option(v, run_dir) for v in value]
     return value
+
+
+def chart_has_data(option):
+    if not isinstance(option, dict) or not option.get("series"):
+        return False
+    series = option["series"]
+    for s in series if isinstance(series, list) else [series]:
+        if not isinstance(s, dict):
+            return False
+        if "data" not in s and (option.get("dataset") or s.get("nodes") or s.get("source")):
+            continue
+        values = s.get("data")
+        if not isinstance(values, list) or not any(v is not None and v != "-" for v in values):
+            return False
+    return True
 
 
 def fallback_option(chart, run_dir):
@@ -138,81 +159,240 @@ def section(no, sec_id, title, body, note=""):
             f'<div class="rpt-content">{body}</div></section>')
 
 
-def build_masthead(m):
-    c = m.get("conclusion") or {}
-    scope = m.get("scope") or {}
-    ctype = c.get("type") or "NEEDS_DATA"
+def reader_brief(run_dir):
+    """Use only the four signed-off reading lines at the start of the executive summary."""
+    md = run_dir / "report.md"
+    if not md.is_file():
+        return {}
+    text = md.read_text(encoding="utf-8")
+    # Keep section boundaries and label punctuation in sync with report-content.mjs readerBrief.
+    sections = re.split(r"(?m)^##\s+", text)[1:]
+    section = next((s for s in sections if "执行摘要" in s.partition("\n")[0]), "")
+    brief = {}
+    for line in section.splitlines():
+        match = re.fullmatch(r"(?:[-*]\s+)?\*\*(结论|影响|依据|先做什么)[：:]?\*\*[：:]?\s*(.+)", line.strip())
+        if match:
+            field, value = match.groups()
+            if field in brief or not value.strip():
+                return {}
+            brief[field] = value.strip()
+    return brief if len(brief) == 4 else {}
+
+
+def score_box(title, raw, note, kind):
+    if raw is None or raw == "":
+        return ""
+    # A decimal fraction is ambiguous. Never convert it to a percentage.
+    s = str(raw).strip()
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(/100|%)?\s*([（(].*?[）)])?", s)
+    track = ""
+    if match and 0 <= float(match[1]) <= 100 and (match[2] or float(match[1]) > 1):
+        track = f'<div class="scale"><i style="width:{match[1]}%"></i></div>'
+    return (f'<div class="score {kind}"><span>{title}</span>'
+            f'<strong class="rpt-seal-num">{esc(s)}</strong>{track}<small>{esc(note)}</small></div>')
+
+
+def build_masthead(m, run_dir):
+    c, scope = m.get("conclusion") or {}, m.get("scope") or {}
+    ctype = c.get("type") or ""
+    name = {"NEEDS_DATA": "证据不足，需补充数据", "COMPETING_SET": "多个原因仍需区分",
+            "DETERMINED": "已判定根因"}.get(ctype, ctype or "诊断类型未报告")
     layers = m.get("evidence_layers") or {}
-    stat = layers.get("statistical") or {}
-    physics = layers.get("physics") or {}
+    stat, physics = layers.get("statistical") or {}, layers.get("physics") or {}
     action = next(iter(m.get("actions") or []), "")
+    first = action.get("action") if isinstance(action, dict) else action
     excluded = [h for h in m.get("hypotheses") or [] if h.get("status") == "excluded"]
-    cells = ""
-    for label, value, detail in [
-        ("统计证据", stat.get("strongest_signal") or stat.get("summary") or "未报告定量信号", stat.get("note")),
-        ("已排除", "、".join(h.get("name") or h.get("id", "") for h in excluded) or "未排除候选",
-         excluded[0].get("exclusion_reason") if excluded else ""),
-        ("物理机制", physics.get("summary") or physics.get("chain_steps") or "尚待验证", physics.get("spatial_consistency")),
-        ("推荐动作", (action.get("action") if isinstance(action, dict) else action) or "未提出操作建议",
-         action.get("expected") if isinstance(action, dict) else ""),
-    ]:
-        cells += (f'<div class="key-cell"><div class="kl">{label}</div><div class="kv">{esc(display(value))}</div>'
-                  f'<div class="kd">{esc(display(detail))}</div></div>')
     finding = c.get("primary_finding") or c.get("statement") or c.get("summary")
-    score = c.get("judge_score", (m.get("_meta") or {}).get("judge_score"))
+    brief = reader_brief(run_dir)
+    plain = c.get("plain_language") or c.get("plain") or ""
+    lead = brief.get("结论") or plain or finding
     cap = c.get("confidence_ceiling")
-    plain = c.get("plain") or c.get("plain_language") or ""
+    confidence_note = "现有证据对根因的支持程度" + (f" · 上限 {cap}" if cap is not None else "")
+    seal = (score_box("根因置信度", c.get("confidence"), confidence_note, "confidence") +
+            score_box("报告质量评分", c.get("judge_score", (m.get("_meta") or {}).get("judge_score")),
+                      "评估材料质量，不能当作确诊概率", "judge"))
+    impact = brief.get("影响") or c.get("impact")
+    signal = brief.get("依据") or stat.get("strongest_signal")
+    prompt = brief.get("先做什么") or first
+    rows = "".join(f'<div class="brief-line"><b>{k}</b><span>{esc(display(v))}</span></div>'
+                   for k, v in [("影响", impact), ("依据", signal), ("先做什么", prompt)] if v and v != lead)
+    details = "".join(f'<p class="{cls}">{esc(display(v))}</p>' for cls, v in [
+        ("hero-statement", finding), ("hero-plain", plain), ("rpt-seal-cap", c.get("confidence_ceiling_reason"))
+    ] if v and v != lead)
+    cells = ""
+    for label, value in [
+        ("统计证据", stat.get("strongest_signal") or stat.get("summary") or "未报告定量信号"),
+        ("已排除", "、".join(h.get("name") or h.get("id", "") for h in excluded) or "未排除候选"),
+        ("物理机制", physics.get("summary") or physics.get("chain_steps") or "尚待验证"),
+        ("推荐动作", first or "未提出操作建议")]:
+        cells += f'<div class="key-cell"><div class="kl">{label}</div><div class="kv">{esc(display(value))}</div></div>'
+    title = c.get("title") or m.get("scene") or scope.get("line") or "诊断报告"
+    meta = "".join(f'<span>{k} <b>{esc(display(v))}</b></span>' for k, v in (
+        ("数据窗", scope.get("window")), ("产品", scope.get("product")), ("样本", scope.get("sample_size"))) if v)
     return (f'<header class="rpt-masthead" id="hero" data-manifest="conclusion">'
-            f'<p class="rpt-kicker">Industrial Deep Diagnostic · 根因诊断 · {esc(ctype)}</p>'
-            f'<h1>{esc(c.get("title") or m.get("scene") or scope.get("line") or "诊断报告")}</h1>'
-            f'<div class="rpt-meta" data-manifest="scope"><span>诊断类型 <b>{esc(ctype)}</b></span>'
-            + "".join(f'<span>{k} <b>{esc(v)}</b></span>' for k, v in (
-                ("Judge", score), ("样本", scope.get("sample_size")), ("产品", scope.get("product")),
-                ("异常位置", scope.get("anomaly_stage")), ("数据窗", scope.get("window"))) if v is not None)
-            + f'<span>Run <b>{esc(m.get("run_id"))}</b></span></div>'
-            + f'<div class="rpt-verdict"><blockquote><strong class="hero-statement">{esc(finding)}</strong>'
-            + (f'<div class="hero-plain">{esc(plain)}</div>' if plain else "")
-            + f'</blockquote><div class="rpt-seal"><div class="rpt-seal-in"><div class="rpt-seal-num">{esc(c.get("confidence"))}</div>'
-            + f'<div class="rpt-seal-grade">{esc(ctype)}</div>'
-            + (f'<div class="rpt-seal-cap">置信度上限 {esc(cap)}</div>' if cap is not None else "")
-            + f'</div></div></div><div class="key-findings">{cells}</div>'
-            + '<p class="caption">依次查看异常位置、候选原因、证据链和验证建议。</p></header>')
+            f'<div class="hero-bar"><span class="rpt-kicker">工业诊断报告</span><span>{esc(ctype)}</span></div>'
+            f'<h1 class="display">{esc(title)}</h1>'
+            f'<div class="rpt-meta" data-manifest="scope">{meta}</div>'
+            f'<div class="rpt-verdict"><div class="hero-lede">'
+            f'<div class="rpt-seal-grade">{esc(name)}</div>'
+            f'<p class="hero-plain">{esc(lead)}</p>{rows}</div>'
+            + (f'<aside class="rpt-seal" aria-label="两类评分">{seal}</aside>' if seal else "")
+            + '</div><details class="basis"><summary>查看完整判据与排除理由</summary>'
+            + details + f'<div class="key-findings">{cells}</div></details>'
+            + '<div class="caption"><a href="#where">定位工序</a><a href="#how">比较原因</a>'
+              '<a href="#evidence">查看证据</a>' +
+            ('<a href="#checks">现场核查清单</a>' if m.get("actions") else "") + '</div></header>')
+
+
+def process_chain(steps):
+    """Keep the mechanism sequence and distinguish measured from inferred steps in the original text."""
+    if not isinstance(steps, list):
+        return f'<p>{esc(display(steps))}</p>' if steps else ""
+    cells = ""
+    for step in steps:
+        if isinstance(step, dict):
+            body = "".join(f'<div>{esc(display(value))}</div>' for value in step.values() if value is not None)
+        else:
+            body = esc(display(step))
+        cells += f'<li>{body}</li>'
+    return f'<ol class="mechanism">{cells}</ol>' if cells else ""
+
+
+def coverage_track(source):
+    """Sweep clipped half-open intervals. Never infer a timeline from duration ratios."""
+    def instant(value):
+        point = datetime.fromisoformat(value)
+        if point.utcoffset() is None:
+            raise ValueError("explicit timezone required")
+        return point
+
+    def duration(seconds):
+        return f"{seconds / 60:g} 分钟" if seconds % 60 == 0 else f"{seconds:g} 秒"
+
+    start = instant(source["window"]["start"])
+    end = instant(source["window"]["end"])
+    seconds = (end - start).total_seconds()
+    if seconds <= 0 or seconds != source["window_seconds"] or start.utcoffset() != end.utcoffset():
+        raise ValueError("inconsistent window")
+    changes = {start: 0, end: 0}
+    for item in source["rows"]:
+        if item.get("status") in ("invalid", "outside"):
+            continue
+        a, b = max(start, instant(item["start"])), min(end, instant(item["end"]))
+        if a >= b:
+            continue
+        changes[a] = changes.get(a, 0) + 1
+        changes[b] = changes.get(b, 0) - 1
+    tags = ("gap", "single", "overlap")
+    names = {"gap": "空档", "single": "单条记录", "overlap": "多条重叠"}
+    totals = {tag: 0 for tag in tags}
+    spans, active, last = [], 0, start
+    for t, delta in sorted(changes.items()):
+        if last < t:
+            tag = tags[min(active, 2)]
+            totals[tag] += (t - last).total_seconds()
+            if spans and spans[-1][0] == tag:
+                spans[-1] = (tag, spans[-1][1], t)
+            else:
+                spans.append((tag, last, t))
+        last, active = t, active + delta
+    gaps = [(a, b) for tag, a, b in spans if tag == "gap"]
+    if any(totals[tag] != source[tag + "_seconds"] for tag in tags) or (
+            not source.get("gaps_truncated") and "gaps" in source and
+            gaps != [(instant(g["start"]), instant(g["end"])) for g in source["gaps"]]):
+        raise ValueError("inconsistent coverage totals or gaps")
+
+    def clock(point):
+        point = point.astimezone(start.tzinfo)
+        fmt = ("%m-%d " if start.date() != end.date() else "") + ("%H:%M:%S" if point.second else "%H:%M")
+        return point.strftime(fmt)
+
+    def label(a, b):
+        return f"{clock(a)}–{clock(b)}（{duration((b - a).total_seconds())}）"
+
+    track = "".join(f'<i class="{tag}" style="width:{100*(b-a).total_seconds()/seconds:.8f}%" '
+                    f'title="{names[tag]} {label(a, b)}"></i>' for tag, a, b in spans)
+    legend = "".join(f'<span><i class="{tag}"></i>{names[tag]} <b>{duration(totals[tag])}</b></span>'
+                     for tag in ("single", "overlap", "gap"))
+    missing = "空档 " + "、".join(label(a, b) for a, b in gaps) if gaps else "时段覆盖完整"
+    ident = source.get("source_id") or source.get("file") or "批次记录"
+    label = source.get("label")
+    heading = f'{esc(label)} <small>{esc(ident)}</small>' if label and label != ident else esc(ident)
+    return (f'<div class="batch-source"><div class="batch-name"><span>{heading}</span>'
+            f'<strong>{missing}</strong></div><div class="time-track" role="img" aria-label="{missing}">{track}</div>'
+            f'<div class="time-ticks"><span>{start.date()}　{clock(start)}</span><span>{clock(end)}　UTC{start.isoformat()[-6:]}</span></div>'
+            f'<div class="time-legend">{legend}</div></div>')
+
+
+def batch_coverage(run_dir):
+    path = run_dir / "02_processed" / "batch_windows.json"
+    data = load_json(path)
+    if not isinstance(data, dict) or data.get("schema") != "batch-windows/1.0" or not data.get("sources"):
+        return ""
+    tracks = ""
+    for source in data["sources"]:
+        try:
+            tracks += coverage_track(source)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            ident = source.get("source_id") if isinstance(source, dict) else ""
+            tracks += f'<p>{esc(ident)} 批次时段与汇总未能核对，暂不绘制，请复核源记录。</p>'
+    return ('<section class="coverage" aria-label="批次记录覆盖"><h2>批次记录覆盖</h2>'
+            '<p>逐表核对时间范围。重叠时段只计一次，各表时长不相加。空档表示缺少批次记录，不能据此判断停机。</p>'
+            + tracks + '<p class="sources">依据　02_processed/batch_windows.json</p></section>')
 
 
 def build_how(m):
     parts = []
+    names = {"surviving": "保留核查", "excluded": "已排除", "weakened": "证据减弱",
+             "competing": "待区分", "determined": "已判定", "unknown": "待判别"}
     for h in m.get("hypotheses") or []:
         status = h.get("status") or "unknown"
-        conf = h.get("confidence")
-        ceiling = h.get("confidence_ceiling")
+        conf, ceiling = h.get("confidence"), h.get("confidence_ceiling")
         stats = h.get("stats") or {}
-        stats_lines = "".join(f'<div class="ea-stat"><b>{esc(k)}</b> {esc(str(v)[:240])}</div>' for k, v in list(stats.items())[:4])
+        stats_lines = "".join(f'<dt>{esc(k)}</dt><dd>{esc(display(v))}</dd>' for k, v in stats.items()) if isinstance(stats, dict) else ""
+        detail = process_chain(h.get("physics_chain"))
+        if stats_lines:
+            detail += f'<dl class="metric-list">{stats_lines}</dl>'
+        if h.get("falsification"):
+            detail += f'<p><b>如何证伪</b> {esc(display(h["falsification"]))}</p>'
+        if h.get("chain_quality"):
+            detail += f'<code>{esc(h["chain_quality"])}</code>'
+        label = "排除把握" if status == "excluded" else "置信度"
         parts.append(
-            f'<article class="evidence-article">'
-            f'<div class="ea-type {"primary" if status == "surviving" else ""}">{esc(h.get("chain_quality") or status)} · {esc(status)}</div>'
-            f'<h4>{esc(h.get("id"))} {esc(h.get("name"))}</h4>'
-            f'<div class="ea-body">{esc(h.get("summary") or "")}</div>'
-            + (f'<div class="physics-chain">{esc(display(h["physics_chain"]))}</div>' if h.get("physics_chain") else "")
-            + (f'<p>判别依据 · {esc(h["exclusion_reason"])}</p>' if h.get("exclusion_reason") else "")
-            + stats_lines
-            + (f'<div class="ea-conf">置信度 {esc(conf)}{f"（上限 {esc(ceiling)}）" if ceiling is not None else ""}</div>' if conf is not None else "")
-            + '</article>')
+            '<article class="evidence-article">'
+            f'<div class="reason-row"><span class="reason-tag" data-status="{esc(status)}">{esc(names.get(status, status))}</span>'
+            f'<b>{esc(h.get("id"))}</b>'
+            + (f'<span>{label} {esc(conf)}{f"（上限 {esc(ceiling)}）" if ceiling is not None else ""}</span>' if conf is not None else "")
+            + f'</div><h3>{esc(h.get("name"))}</h3>'
+            + (f'<p>{esc(display(h.get("summary")))}</p>' if h.get("summary") else "")
+            + (f'<p><b>判别依据</b> {esc(display(h["exclusion_reason"]))}</p>' if h.get("exclusion_reason") else "")
+            + (f'<details><summary>核对机理与数据</summary>{detail}</details>' if detail else "") + '</article>')
     return "".join(parts) or '<div class="rpt-empty">本次无假设条目。</div>'
 
 
 def build_evidence(m, run_dir, selfcheck):
     layers = m.get("evidence_layers") or {}
     layer_html = ""
+    labels = {"statistical": "数据支持什么", "physics": "机理是否吻合", "exclusion": "为何排除其他原因"}
     for key, layer in layers.items():
         if not isinstance(layer, dict):
             continue
         available = layer.get("available")
-        body = esc(display(layer.get("summary") or layer.get("note") or layer.get("strongest_signal")
-                           or layer.get("chain_steps") or layer.get("excluded_or_weakened")))
-        refs = "".join(f'<code>{esc(r)}</code> ' for r in (layer.get("refs") or layer.get("sources") or layer.get("files") or [])[:6])
+        values = [display(layer.get(field)) for field in ("summary", "strongest_signal", "note", "spatial_consistency", "excluded_or_weakened")]
+        text = [v for v in dict.fromkeys(values) if v]
+        sources = layer.get("refs") or layer.get("sources") or layer.get("files") or []
+        refs = "".join(f'<code>{esc(r)}</code> ' for r in (sources if isinstance(sources, list) else [sources]))
+        detail = "".join(f'<p>{esc(v)}</p>' for v in text[1:]) + process_chain(layer.get("chain_steps"))
+        label = layer.get("label") or labels.get(key, key)
+        score = layer.get("score")
+        if score is not None:
+            detail += f'<p>证据评分 {esc(score)}</p>'
+        if refs:
+            detail += f'<div class="sources">{refs}</div>'
         layer_html += (f'<div class="{"evidence-layer" if available else "evidence-missing"}">'
-                       f'<b>{esc(layer.get("label") or key)}</b> · {esc("可用" if available else "缺失")}'
-                       f'<div>{body}</div>{refs}</div>')
+                       f'<h3>{esc(label)} <small>{esc("有记录" if available else "缺失")}</small></h3>'
+                       + (f'<p>{esc(text[0])}</p>' if text else "")
+                       + (f'<details><summary>依据与来源</summary>{detail}</details>' if detail else "") + '</div>')
     charts_html = ""
     options_js = {}
     charts = m.get("charts") or []
@@ -223,7 +403,7 @@ def build_evidence(m, run_dir, selfcheck):
             option = resolve_option(option, run_dir) if option is not None else fallback_option(ch, run_dir)
         except ValueError:
             option = None
-        if not isinstance(option, dict) or not option.get("series") or cid in options_js:
+        if not chart_has_data(option) or cid in options_js:
             selfcheck["chart_initialized"] = (False, f"{cid} 无 echarts_option 且 data_source 无法解析")
             charts_html += (f'<div class="chart-panel"><div class="chart-panel-header"><span class="cp-num">图 {i}</span>'
                             f'<strong>{esc(ch.get("title"))}</strong></div>'
@@ -231,40 +411,55 @@ def build_evidence(m, run_dir, selfcheck):
             continue
         options_js[cid] = option
         reading = ch.get("reading") or []
+        if not isinstance(reading, list):
+            reading = [display(reading)]
         r_html = ""
-        labels = ["看到什么", "说明什么", "为什么重要"]
-        for j, line in enumerate(reading[:3]):
-            r_html += f'<span class="cr-label">{labels[j] if j < 3 else ""}</span><span class="cr-text">{esc(line)}</span>'
+        for label, line in zip(["看到什么", "说明什么", "为什么重要"], reading):
+            text = re.sub(r"^\s*" + label + r"\s*[:：]\s*", "", display(line))
+            r_html += f'<span class="cr-label">{label}</span><span class="cr-text">{esc(text)}</span>'
+        src = f'<p class="sources">来源　{esc(ch["data_source"])}</p>' if ch.get("data_source") else ""
+        title = esc(ch.get("title") or cid)
         charts_html += (f'<div class="chart-panel"><div class="chart-panel-header"><span class="cp-num">图 {i}</span>'
-                        f'<strong>{esc(ch.get("title"))}</strong></div>'
-                        f'<div class="chart-canvas" id="{esc(cid)}"></div>'
-                        f'<div class="chart-reading">{r_html}</div></div>')
-    actions = m.get("actions") or []
-    actions_html = '<ul class="rpt-actions">' + "".join(
-        f'<li>{esc(a.get("action") if isinstance(a, dict) else a)}</li>' for a in actions) + '</ul>' if actions else ""
-    # Reuse original plots for static evidence (including offline viewing).
-    figures = []
+                        f'<strong>{title}</strong></div>'
+                        f'<div class="chart-canvas" id="{esc(cid)}" role="img" aria-label="{title}"></div>'
+                        f'<div class="chart-reading">{r_html}</div>{src}</div>')
+    actions_html = ""
+    for a in m.get("actions") or []:
+        item = a if isinstance(a, dict) else {"action": a}
+        actions_html += ('<li>' + (f'<b>{esc(item["priority"])}</b> ' if item.get("priority") else "")
+                         + esc(display(item.get("action") or item))
+                         + (f'<p>{esc(display(item["expected"]))}</p>' if item.get("expected") else "") + '</li>')
+    actions_html = f'<ol class="rpt-actions">{actions_html}</ol>' if actions_html else ""
+    figures = {}
     for item in m.get("available_pngs") or []:
         entry = item if isinstance(item, dict) else {"path": item}
         path = str(entry.get("path") or "").replace("\\", "/")
         if not path.startswith("03_figures/") or not (run_dir / path).resolve().is_relative_to(run_dir):
             continue
         purpose = entry.get("purpose") or Path(path).stem
-        figures.append(f'<figure><img loading="lazy" style="max-width:100%" src="{esc(path)}" alt="{esc(purpose)}" '
-                       f'onerror="this.alt=\'原图不可用，请核对附件\'"><figcaption>{esc(purpose)}</figcaption></figure>')
-    layer_html += '<div data-manifest="available_pngs">' + "".join(figures) + '</div>'
-    return layer_html, charts_html, actions_html, options_js
+        layer = labels.get(entry.get("suggested_layer"), "补充图证")
+        figures.setdefault(layer, []).append(f'<figure><button type="button" class="zoom-figure" aria-label="放大 · {esc(purpose)}">'
+            f'<img loading="lazy" src="{esc(path)}" alt="{esc(purpose)}" '
+            f'onerror="this.alt=\'原图不可用，请核对附件\'"></button><figcaption>{esc(purpose)}</figcaption></figure>')
+    gallery = "".join(f'<details class="image-group"><summary>{esc(k)} · {len(items)} 张原图</summary>'
+                      f'<div class="plots">{"".join(items)}</div></details>' for k, items in figures.items())
+    if gallery:
+        gallery = '<div data-manifest="available_pngs"><h3 class="rpt-h3">原始图证</h3>' + gallery + '</div>'
+    return layer_html, charts_html, actions_html, options_js, gallery
 
 
 def build_flow(m, template):
     flow = m.get("process_flow") or {}
     stages = flow.get("stages") or []
+    def stage_color(value):
+        return value if isinstance(value, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", value) else "#5a7d9a"
+
     cards = "".join(
-        f'<div class="flow-stage" style="border-top:3px solid {esc(s.get("zone_color") or "#5a7d9a")}">'
+        f'<div class="flow-stage" style="border-top:3px solid {stage_color(s.get("zone_color"))}">'
         f'<b>{esc(s.get("name"))}</b>'
         f'<div class="fs-equip">{esc(display(s.get("equipment") or s.get("equipment_range")))}</div>'
         f'<div class="fs-role">{esc(s.get("role"))}</div>'
-        f'<div class="fs-cols">{esc(display(s.get("columns")))}</div></div>'
+        + (f'<details><summary>测点</summary><div class="fs-cols">{esc(display(s.get("columns")))}</div></details>' if s.get("columns") else "") + "</div>"
         for s in stages)
     if not flow.get("recoverable") or not stages:
         return cards, '<div class="rpt-empty">设备布局信息不足，仅展示已有工序信息。</div>'
@@ -275,21 +470,37 @@ def build_flow(m, template):
     geometry = """
 const STAGES=__STAGES__;
 const spacing=3.6, offset=(STAGES.length-1)*spacing/2;
-const radius=Math.max(10, (offset+2)*2.45/Math.max(camera.aspect,0.1));
+const radius=Math.max(7.5, (offset+2)*2.55/Math.max(camera.aspect,0.1));
+scene.remove(grid);scene.remove(ground);
 scene.fog=null;controls.maxDistance=radius*3;camera.far=radius*4;
-camera.position.set(0,3,radius);camera.updateProjectionMatrix();controls.update();
+camera.position.set(radius*.04,radius*.38,radius);camera.updateProjectionMatrix();controls.update();
 STAGES.forEach((s,i)=>{
   const x=i*spacing-offset;
-  const mesh=new THREE.Mesh(new THREE.BoxGeometry(2.5,1.4,1.6),
-    new THREE.MeshLambertMaterial({color:s.zone_color||'#5a7d9a'}));
-  mesh.position.set(x,0,0);scene.add(mesh);
+  const role=JSON.stringify([s.equipment,s.role,s.name]);
+  const roll=/辊|滚筒|卷轴|roller|drum/i.test(role);
+  const vessel=/罐|反应釜|tank|reactor/i.test(role);
+  const tint=/^#[a-f0-9]{6}$/i.test(s.zone_color||"")?s.zone_color:'#5a7d9a';
+  const platform=new THREE.Mesh(new THREE.BoxGeometry(2.78,.16,2.2),
+    new THREE.MeshStandardMaterial({color:'#b7cdd8',roughness:.76}));
+  platform.position.set(x,-.83,0);platform.receiveShadow=true;scene.add(platform);
+  const mesh=new THREE.Mesh(roll || vessel ? new THREE.CylinderGeometry(.64,.64,roll ? 2.12:1.56,48) :
+    new THREE.BoxGeometry(2.15,1.4,1.6),
+    new THREE.MeshStandardMaterial({color:tint,metalness:.3,roughness:.5}));
+  if(roll) mesh.rotation.z=Math.PI/2;
+  const edges=new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry),new THREE.LineBasicMaterial({color:0x416276,transparent:true,opacity:.55}));
+  mesh.add(edges);mesh.castShadow=true;mesh.position.set(x,0,0);scene.add(mesh);
+  if(roll){
+    const axle=new THREE.Mesh(new THREE.CylinderGeometry(.2,.2,2.68,32),
+      new THREE.MeshStandardMaterial({color:0x45677c,metalness:.55,roughness:.45}));
+    mesh.add(axle);
+  }
   const cv=document.createElement('canvas');cv.width=512;cv.height=128;
   const cx=cv.getContext('2d');cx.fillStyle='#20303c';cx.font='600 36px sans-serif';
   cx.textAlign='center';cx.fillText(String(s.name||''),256,76,500);
   const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(cv)}));
   sp.scale.set(3.5,0.88,1);sp.position.set(x,1.4,0);scene.add(sp);
   if(i+1<STAGES.length)scene.add(new THREE.ArrowHelper(new THREE.Vector3(1,0,0),
-    new THREE.Vector3(x+1.25,0,0),1.1,0x8fa3b0));
+    new THREE.Vector3(x+1.25,0,0),1.1,0x006d70,.42,.32));
 });
 """
     module = module[:start] + geometry + module[end:]
@@ -301,7 +512,14 @@ catch { try { THREE=await import('https://unpkg.com/three@0.160.0/build/three.mo
           if(['dotThree','dot3D','dotOrbit'].includes(el.id)){el.classList.replace('loading','fail');}
         });fallback3D(); } }
 """).replace("ok(d3);\nimport(", "if(THREE){ok(d3);\nimport(").replace("\nfunction init(OrbitControls)", "\n}\nfunction init(OrbitControls)")
-    return cards, '<div class="threejs-stage" id="threejsContainer"></div>' + module.replace("__STAGES__", json_script(stages))
+    module = module.replace("#ecebe6", "#f5f9fb").replace("#e0ded8", "#dce9ed")
+    module = module.replace("function animate(){requestAnimationFrame(animate);controls.update();renderer.render(scene,camera);}", """
+let visible=true;
+const io=new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;});
+io.observe(el);
+function animate(){requestAnimationFrame(animate);if(visible){controls.update();renderer.render(scene,camera);}}
+""")
+    return cards, '<div class="threejs-stage" id="threejsContainer"></div><div class="scene-caption">每个图形代表一道工序，按流程顺序排列。设备数量和尺寸以现场资料为准。拖动旋转，滚轮缩放。</div>' + module.replace("__STAGES__", json_script(stages))
 
 
 def build_chart_loader(template, options):
@@ -316,13 +534,52 @@ def build_chart_loader(template, options):
     if(!dom)continue;
     try{
       const chart=echarts.getInstanceByDom(dom)||echarts.init(dom);
+      if(!option.color) option.color=['#1e3a54','#2d7d4f','#c2673a','#c4433b','#8a6d3b'];
+      if(!option.textStyle) option.textStyle={fontFamily:'Microsoft YaHei, PingFang SC, sans-serif',color:'#37566a'};
+      if(option.tooltip && !Array.isArray(option.tooltip)){
+        option.tooltip.confine=true;
+        option.tooltip.renderMode='richText';
+      }
+      if(option.legend && !Array.isArray(option.legend) && option.legend.show!==false){
+        option.legend.type='scroll';option.legend.left=4;option.legend.right=4;
+        option.legend.textStyle={...option.legend.textStyle,overflow:'truncate',width:Math.max(90,dom.clientWidth-146)};
+      }
+      if(option.xAxis && option.yAxis && ![option.grid,option.xAxis].some(Array.isArray)){
+        const g=option.grid || (option.grid={});
+        if(!option.title && !option.dataZoom){
+          const axes=[].concat(option.yAxis);
+          const series=[].concat(option.series);
+          // An unused right-hand axis can falsely suggest a separate scale.
+          if(axes.length===2 && series.length===2 && series.every(s=>s.yAxisIndex===undefined) &&
+             axes.every((a,i)=>a.name && a.name===series[i].name))series[1].yAxisIndex=1;
+          g.containLabel=true;g.left=10;g.right=18;
+          g.top=option.legend && option.legend.show!==false ? 75 : 44;
+          g.bottom=option.xAxis.name ? 55 : 24;
+          if(option.xAxis.name){option.xAxis.nameLocation='middle';option.xAxis.nameGap=35;}
+          axes.forEach((axis,i)=>{
+            axis.nameTextStyle={...axis.nameTextStyle,align:i===0?'left':'right',
+              width:Math.max(90,dom.clientWidth/axes.length-40),overflow:'truncate'};
+          });
+          option.xAxis.axisLabel={...option.xAxis.axisLabel,hideOverlap:true};
+          if(dom.clientWidth<580 && option.xAxis.type==='category' && option.xAxis.data?.length<=8){
+            Object.assign(option.xAxis.axisLabel,{rotate:38,interval:0,fontSize:10});
+          }
+          if(dom.clientWidth<580) for(const s of series){
+            if(s.markLine) s.markLine.label={...s.markLine.label,width:Math.max(100,dom.clientWidth-90),overflow:'truncate',fontSize:10};
+            if(s.label?.show) s.label.fontSize=10;
+          }
+        }
+      }
+      option.animation=false;
       chart.setOption(option);
-      if(echarts.getInstanceByDom(dom))n++;
+      const models=chart.getModel().getSeries();
+      if(!models.length || models.some(s=>!s.getData().count()))throw Error('No chart points');
+      n++;
       window.addEventListener('resize',()=>chart.resize());
     }catch{dom.textContent='交互图不可用，请参看原图和图解。';}
   }
   m('dotChart',n>0 && n===Object.keys(options).length);
-  if(!n)document.getElementById('chartFallback').hidden=false;
+  if(n!==Object.keys(options).length)document.getElementById('chartFallback').hidden=false;
 }
 """
     loader = loader[:loader.index("  /*", loader.index("function renderCharts"))] + callback + loader[loader.index("tryLoad(0);"):]
@@ -395,52 +652,69 @@ def build_page(run_dir: Path, out_path: Path):
     head = re.sub(r'<link rel="stylesheet"[^>]+>', lambda _: '<style>' + STYLE.read_text(encoding='utf-8') + '</style>', head)
     head = re.sub(r"<title>.*?</title>", lambda _: f"<title>{esc(manifest.get('scene') or '诊断报告')}</title>", head, flags=re.S)
 
+    head += '<style>' + (TEMPLATE.parent / "report-reading.css").read_text(encoding="utf-8") + '</style>\n'
     selfcheck = {k: None for k in SELFCHECK_ITEMS}
     gov = manifest.get("data_governance") or {}
-    gov_rows = "".join(f'<tr><td>{esc(k)}</td><td>{esc(str(v)[:300])}</td></tr>' for k, v in gov.items())
+    gov_rows = "".join(f'<tr><td>{esc(k)}</td><td>{esc(display(v))}</td></tr>' for k, v in gov.items())
     limitations = manifest.get("limitations") or []
     if isinstance(limitations, str):
         limitations = [limitations]
     lims = "".join(f'<li>{esc(l if isinstance(l, str) else json.dumps(l, ensure_ascii=False))}</li>' for l in limitations)
-    layers_html, charts_html, actions_html, options_js = build_evidence(manifest, run_dir, selfcheck)
+    layers_html, charts_html, actions_html, options_js, gallery = build_evidence(manifest, run_dir, selfcheck)
     flow_cards, flow_three = build_flow(manifest, template)
     if not (manifest.get("process_flow") or {}).get("recoverable") or not flow_cards:
         loader = re.sub(r'class="dot loading" id="dot(Three|Orbit|3D)"', r'class="dot" title="未启用" id="dot\1"', loader)
     chapters, chapters_ok = build_chapters(manifest, run_dir)
-    rail_links = ('<a href="#hero" class="is-on"><b>★</b>结论</a>'
-                  '<a href="#where"><b>01</b>位置</a><a href="#how"><b>02</b>推理</a>'
-                  '<a href="#evidence"><b>03</b>证据链</a><a href="#governance"><b>04</b>治理</a>'
+    rail_links = ('<a href="#hero" class="is-on" aria-current="location"><b>00</b>诊断结论</a>'
+                  '<a href="#where"><b>01</b>工艺位置</a><a href="#how"><b>02</b>原因对照</a>'
+                  '<a href="#evidence"><b>03</b>证据与图表</a><a href="#governance"><b>04</b>数据与局限</a>'
                   '<a href="#advisory"><b>05</b>改善建议</a><a href="#case-recall"><b>↺</b>历史案例</a>')
     scope = manifest.get("scope") or {}
-    where_body = (f'<div class="kv-grid">'
-                  + "".join(f'<div class="kv"><span class="kv-k">{esc(k)}</span><span class="kv-v">{esc(str(v)[:300])}</span></div>'
-                            for k, v in scope.items())
-                  + '</div>'
-                  + (f'<h3 class="rpt-h3">工艺流程（分段 · 列归属）</h3><div class="flow-grid" data-manifest="process_flow">{flow_cards}</div>' + flow_three))
+    labels = {"line": "产线", "defect": "核查对象", "window": "分析时段", "product": "产品",
+              "sample_size": "样本量", "batch_coverage": "批次覆盖", "anomaly_stage": "异常位置"}
+    flow = manifest.get("process_flow") or {}
+    where_body = (f'<dl class="metric-list hero-meta">'
+                  + "".join(f'<dt>{esc(labels.get(k, k))}</dt><dd>{esc(display(v))}</dd>'
+                            for k, v in scope.items() if v not in (None, ""))
+                  + '</dl><h3 class="rpt-h3">工艺路线</h3>'
+                  + f'<div class="flow-grid" data-manifest="process_flow">{flow_cards}</div>' + flow_three
+                  + (f'<p>{esc(flow["anomaly_note"])}</p>' if flow.get("anomaly_note") else ""))
     how_body = f'<div data-manifest="hypotheses">{build_how(manifest)}</div>'
-    evidence_body = (f'<h3 class="rpt-h3">三层证据</h3><div class="evidence-layers" data-manifest="evidence_layers">{layers_html}</div>'
-                     + (f'<h3 class="rpt-h3">关键图表</h3><div data-manifest="charts">{charts_html}</div>' if charts_html else '')
-                     + (f'<h3 class="rpt-h3">行动清单（证据可核，非猜测）</h3><div data-manifest="actions">{actions_html}</div>' if actions_html else ''))
+    evidence_body = (f'<div class="evidence-layers" data-manifest="evidence_layers">{layers_html}</div>'
+                     + (f'<div id="charts" data-manifest="charts">{charts_html}</div>' if charts_html else '')
+                     + (f'<h3 id="checks" class="rpt-h3">现场核查清单</h3><div data-manifest="actions">{actions_html}</div>' if actions_html else '')
+                     + gallery)
     gov_body = (f'<table class="rpt-table" data-manifest="data_governance">{gov_rows}</table>'
-                + (f'<h3 class="rpt-h3">局限（如实）</h3><ul class="rpt-lims" data-manifest="limitations">{lims}</ul>' if lims else ''))
+                + (f'<h3 class="rpt-h3">判断边界</h3><ul class="rpt-lims" data-manifest="limitations">{lims}</ul>' if lims else ''))
     meta = manifest.get("_meta") or {}
     footer = (f'<footer class="rpt-footer" data-manifest="fallbacks_triggered">作业 {esc(manifest.get("run_id"))}'
               + (f' · 审核 {esc(meta.get("audit"))}' if meta.get("audit") else "")
               + f' · 降级项 {esc(display(manifest.get("fallbacks_triggered")) or "无")}</footer>')
 
     body = (head + "</head>\n" + body_open + "\n" + loader + f"\n<!-- {RENDERER_MARK} -->\n"
-            + f'<div class="rpt-page"><aside class="rpt-rail"><div class="rpt-brand">IDD<span>根因诊断</span></div>'
-            + f'<nav class="rpt-nav">{rail_links}</nav>'
+            + '<a class="skip-link" href="#hero">跳至诊断结论</a>'
+            + '<p id="chartFallback" role="status" hidden>交互图未完全加载，请查看图解及原始图证。</p>'
+            + '<div class="rpt-page"><aside class="rpt-rail"><div class="rpt-brand">'
+              '<svg width="40" height="38" viewBox="0 0 40 38" fill="none" aria-hidden="true">'
+              '<path d="M2 8h36M2 30h36" stroke="currentColor" stroke-width="3"/>'
+              '<path d="M1 20h9l5-8 7 14 5-9 3 3h9" stroke="var(--teal)" stroke-width="3"/></svg>'
+              '<div>IDD<span>深度诊断</span></div></div>'
+            + f'<nav class="rpt-nav" aria-label="报告目录">{rail_links}</nav>'
+            + '<div class="tools"><button type="button" id="toggleDetails" aria-expanded="false">展开全部</button>'
+              '<button type="button" id="print">打印报告</button></div>'
             + f'<div class="rpt-rail-foot">本次诊断记录<br><code>{esc(manifest.get("run_id"))}</code></div></aside>'
-            + '<main class="rpt-main">' + build_masthead(manifest)
-            + section("01", "where", "位置与工艺", where_body, "分析范围和异常位置")
-            + section("02", "how", "推理过程", how_body, "候选原因与判别依据")
-            + section("03", "evidence", "证据链", evidence_body, "三层证据 + 图表 + 行动")
-            + section("04", "governance", "数据治理与局限", gov_body, "如实披露")
+            + '<main class="rpt-main">' + build_masthead(manifest, run_dir) + batch_coverage(run_dir)
+            + section("01", "where", "分析覆盖了哪些工序？", where_body)
+            + section("02", "how", "哪些原因值得追查？", how_body)
+            + section("03", "evidence", "判断依据是什么？", evidence_body)
+            + section("04", "governance", "数据能说明什么？", gov_body)
             + chapters + footer + '</main></div>'
-            + '<p id="chartFallback" role="status" hidden>交互图加载失败，请参看原图和图解。</p>'
+            + '<dialog id="figureViewer" aria-label="原图"><form method="dialog"><button>关闭</button></form>'
+              '<img alt=""><p></p></dialog>'
+            + '<script>' + (TEMPLATE.parent / "report-reading.js").read_text(encoding="utf-8") + '</script>'
             + build_chart_loader(template, options_js)
             + "\n</body>\n</html>\n")
+
 
     out_path.write_text(body, encoding="utf-8")
     # ── selfcheck（脚本计算，9 项如实） ──

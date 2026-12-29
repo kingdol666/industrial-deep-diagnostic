@@ -27,7 +27,7 @@ The point of this skill is not "laying the JSON on a page", but translating diag
 1. First the conclusion (Hero first screen): the user knows the answer within 10 seconds
 2. Then the location (3D production-line model): the user knows where the problem is within 30 seconds
 3. Then the process (diagnostic reasoning): the user knows how the conclusion was reached within 1 minute
-4. Finally the evidence (three-layer closed chain): the user builds trust within 2 minutes — **statistics prove correlation + physics proves causation + exclusion logic proves uniqueness**
+4. Finally the evidence (three-layer closed chain): the user builds trust within 2 minutes — **statistical patterns, plausible mechanisms and tests against alternative explanations**
 
 If the directory already contains images, charts, 3D data, or visualization summaries, reuse them first; if not, reorganize the most critical ECharts charts from the real diagnostic JSONs and, when necessary, draw a simplified 3D production-line model with Three.js.
 
@@ -479,13 +479,37 @@ The following covers the complete fallback chain for 8 common failure scenarios.
 
 > **The builder agent must read this section before writing the page.** What is defined here is not "suggestions for reference" but the mandatory visual grammar of the page design. Fallback rules are in the next section; consult them when something breaks.
 
+### Reading order for the deep-diagnosis renderer
+
+The deterministic renderer inlines the shared stylesheet and the deep-report layer
+`references/report-reading.css` and `references/report-reading.js` from this skill.
+Keep the shared multi-source loaders and five visible readiness indicators. The reading
+layer takes precedence over the legacy standalone typography and masthead examples below.
+Use light blue-gray #eff4f7, white panels, #1e3a54 ink, #006d70 navigation, sans headings and
+body, monospaced numbers, and orange for genuine gaps. Two separate scales communicate
+diagnosis confidence and material review score. Neither represents failure probability.
+
+- The opening reads the four approved lines in report.md under 执行摘要, labelled 结论、影响、
+  依据、先做什么. Keep them short. If absent, use conclusion.plain_language, optional
+  conclusion.impact, the strongest recorded signal and first action. Describe impact only
+  to the extent supported by evidence. Preserve the technical wording under 完整判据.
+- Use original conclusions and limitations. Present references, comparison logic and
+  mechanism steps within expandable details. All graph counts and approved chapters stay
+  intact. The current scope is shown in full in the location section.
+- Optional `02_processed/batch_windows.json` supplies a separate time track per source.
+  Intersect the rows with the half-open window and verify gap boundaries and durations
+  against the file. On mismatch disclose the issue. Never infer a timeline from counts or
+  sum overlapping records. Missing batch data cannot establish a production stoppage.
+- Check that charts initialize even when original plots start folded. Verify navigation,
+  captions, full-size originals, small-screen table layout and printable output.
+
 ### Default: Evidence Ledger (A skeleton)
 
-**`references/report-template.html` is this Skill's sole style baseline.** The page is an auditable technical dossier, not a dashboard: left chapter rail, numbered sections, three-column body (number / content / margin note), seal-style score.
+The template and deep-report reading layer define the visual baseline. The page is an auditable technical dossier, not a dashboard: left chapter rail, numbered sections, three-column body (number / content / margin note), seal-style score.
 
 The stylesheet is the shared design system: `.claude/shared/report-design/report.css` (same tokens as the stability / advisory / DOE reports). The template links it for preview; **the builder MUST inline it into `<style>…</style>` in the final single-file report** (no external requests).
 
-### Design principles
+### Standalone base design principles
 
 1. **Warm paper background** — `#fafaf8` + `#fffefb` panels
 2. **Single ink color throughout** — `#1e3a54` as the only accent color (ink blue)
@@ -517,7 +541,7 @@ The stylesheet is the shared design system: `.claude/shared/report-design/report
 ### Masthead specification
 
 - `.rpt-masthead`: kicker + h1 + `.rpt-meta` row + `.rpt-verdict` (statement + seal)
-- `.rpt-seal`: 2px double frame, serif number = confidence, grade line = conclusion type, cap = Judge score
+- `.rpt-seal`: 2px double frame, serif number = confidence, grade line = conclusion type, cap = confidence ceiling. Display Judge score separately
 - `.key-findings`: 4 cells, 1px split frame, hairline top/bottom; each cell `kl + kv + kd`
 - Bottom caption reading guide
 

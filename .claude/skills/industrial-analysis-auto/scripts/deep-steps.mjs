@@ -7,7 +7,9 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fastReuse, findMatch } from '../../../../.claude/shared/scripts/ontology_store.mjs';
 import { preflightPassed } from './stage-validation.mjs';
+import { visualProvenanceIssue } from './visual-provenance.mjs';
 import { validateFiles } from '../../../../.claude/shared/scripts/validate.mjs';
+import { checkReviewCycle, REVIEW_POLICY } from '../../../../.claude/shared/scripts/review-cycle.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const shared = resolve(here, '../../../../.claude/shared/scripts');
@@ -100,13 +102,60 @@ async function prepare() {
     next:reused?'data-processor':'context-builder'};
 }
 
-function chapters(run) {
+// Inspect only the handoff. A premature OMP task must return to the caller
+// without polling, writing events, or starting competing hypotheses.
+function diagnoseReady(run) {
+  const log = readFileSync(join(run, '.pipeline_events.jsonl'), 'utf8').split(/\r?\n/).filter(s => s.trim()).map(JSON.parse);
+  const strict = log.find(e => e.event === 'run_initialized')?.review_policy === REVIEW_POLICY;
+  const lifecycle = (agent, step) => log.findLastIndex(e => e.step === step &&
+    ((e.agent === agent && ['agent_start','agent_complete'].includes(e.event)) ||
+      (!strict && e.agent === 'main-agent' && ['step_start','step_complete'].includes(e.event))));
+  const processed = lifecycle('data-processor', 'data_processor');
+  const manifest = read(join(run,'run_manifest.json'));
+  const status = step => manifest.steps.find(s => s.step === step)?.status;
+  if (processed < 0 || !['agent_complete','step_complete'].includes(log[processed].event) || log[processed].errors ||
+      status('data_processor') !== 'completed') throw Error('BLOCKED: wait for data-processor completion');
+  const started = lifecycle('diagnostician','diagnostician');
+  if (strict && (started <= Math.max(processed,log.findLastIndex(e => e.event === 'repair_spawn')) ||
+      log[started].event !== 'agent_start' || status('diagnostician') !== 'in_progress')) {
+    throw Error('BLOCKED: dispatcher must record a fresh diagnostician start after CP-4');
+  }
+  const plots = read(join(run,'03_figures/plot_manifest.json'))?.plots;
+  const visual = join(run,'03_figures/visual_analysis.json');
+  if (strict && existsSync(visual)) {
+    const issue = visualProvenanceIssue(read(visual));
+    if (issue) throw Error('BLOCKED: ' + issue);
+  }
+  const handoff = read(join(run,'02_processed/data_analysis_conclusion.json'));
+  if (!Array.isArray(plots) || !plots.length || !handoff || !Object.keys(handoff).length) {
+    throw Error('BLOCKED: missing CP-4 handoff or plots');
+  }
+  return {ready:true, checkpoint:'CP-4', plots:plots.length};
+}
+
+function review(run) {
   const feedback = join(run, '05_review/judge_feedback.json');
   const validation = validateFiles(join(here,'../schemas/judge_feedback_schema.json'), feedback);
   if (!validation.valid) throw Error('CP-6: judge schema ' + JSON.stringify(validation.errors.slice(0,4)));
-  invoke(process.execPath, [join(skills,'industrial-judge/scripts/judge-gate-check.mjs'),run,'--skip-summary']);
-  if (read(join(run,'00_input/run_config.json')).run_mode !== 'fast' && !preflightPassed(run))
-    throw Error('CP-6: await PREFLIGHT_PASS in 05_review/optimizer_preflight.md. If this file combines conflicting rounds, have the independent report-reviewer archive it and issue a single current audit after verification. Never edit a reviewer verdict yourself.');
+  const issues = checkReviewCycle(run);
+  if (issues.length) throw Error('CP-6: ' + issues.join(' | '));
+  const gate = invoke(process.execPath,[join(skills,'industrial-judge/scripts/judge-gate-check.mjs'),run,'--skip-summary'],true);
+  const {overall_score, verdict, blocking_issues, repair_scope} = read(feedback);
+  const preflight = read(join(run,'00_input/run_config.json')).run_mode === 'fast' ? 'not_required'
+    : preflightPassed(run) ? 'PREFLIGHT_PASS' : 'missing_or_blocked';
+  // Surface the exact finding that case recall will ingest. A new hypothesis
+  // body or repair history alone does not update this field.
+  const file = join(run,'04_diagnostics/diagnosis.json');
+  const primary = existsSync(file) ? read(file)?.primary_finding : null;
+  return {ready:gate.status === 0 && preflight !== 'missing_or_blocked',
+    primary_finding: typeof primary === 'string' ? primary : null,
+    overall_score, verdict, preflight, issues:JSON.parse(gate.stdout).issues, blockers:blocking_issues.length,
+    repair_scope:repair_scope || []};
+}
+
+function chapters(run) {
+  const current = review(run);
+  if (!current.ready) throw Error('CP-6: ' + JSON.stringify(current).slice(0,1400));
   const results = {};
   for (const [step, command] of [
     ['advisory', () => invoke(python(), [join(skills,'industrial-improvement-advisor/scripts/integrated_advisory.py'), '--run-dir',run,'--origin','diagnosis'], true)],
@@ -157,11 +206,16 @@ function finish(run) {
 try {
   let result;
   if (action === 'prepare') result = await prepare();
+  else if (action === 'diagnose-ready') result = diagnoseReady(resolve(args[0]));
+  else if (action === 'review') {
+    result = review(resolve(args[0]));
+    if (!result.ready) process.exitCode = 1;
+  }
   else if (action === 'chapters') result = chapters(resolve(args[0]));
   else if (action === 'finish') result = finish(resolve(args[0]));
-  else throw Error('Usage: deep-steps.mjs prepare|chapters|finish ...');
+  else throw Error('Usage: deep-steps.mjs prepare|diagnose-ready|review|chapters|finish ...');
   console.log(JSON.stringify(result));
 } catch (error) {
-  console.error(error.message);
+  console.error(action === 'diagnose-ready' && !error.message.startsWith('BLOCKED') ? 'BLOCKED: ' + error.message : error.message);
   process.exitCode = 1;
 }

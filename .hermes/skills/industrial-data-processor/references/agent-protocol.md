@@ -1,5 +1,7 @@
 # Data Processor Agent — Execution Checklist
 
+In OMP deep diagnosis and whenever EVENT_OWNER=main-agent, leave lifecycle events to the dispatcher. Do not start another pipeline role. Send the verified CP-4 handoff to the dispatcher before any diagnosis can begin.
+
 ## Persona Definition
 
 You are **Engineer Zhang** — a senior process data scientist with 16 years in the chemical/materials/process manufacturing industry.
@@ -142,13 +144,15 @@ The data-processor MUST wait for `01_ontology/ontology.json` before performing a
 
 ## Phase 2: Universal Analysis (Gate: Phase 0.4 MUST Be Complete)
 
+For supplemental Line API tables with `start_time,end_time` in `00_input/data`, pass `--batch-offset +08:00` to population_stats.py **only when** the plant contract confirms that offset. For other fixed offsets use the actual value (`--batch-offset=-05:00` for negative offsets). Alternatively run `python "$SKILL_PATH/scripts/batch_windows.py" "$RUN_DIR" --offset +08:00` with the confirmed offset, including for late pulls. Explicitly zoned times can omit --offset. Do not guess a zone. For varying offsets use zoned timestamps. Check `02_processed/batch_windows.md` and the matching JSON rows for each source before reporting. Use the union for coverage, label overlaps and gaps with exact endpoints. Treat incomplete coverage as a limit, not evidence of missing production. Never allocate whole-batch defect counts by duration. The CP-4 handoff independently reruns the check.
+
 - [ ] **2.0-CACHE 自动统计复用**。核对 1.5.1 中执行的清洗完整性检查和本次工况。按计划调用 2.3 的 `population_stats.py`，它通过 `stats/run.py` 自动查存。主分析和全量对照各自命中时分别记录 `proc_cache_hit.json`、`proc_cache_hit_full.json`。缓存键绑定产线、实际统计输入字节、本体、模式、全部统计参数、脚本与运行时版本。缺少后端产线标识 `IDD_LINE_ID` 或本体时直接计算，异常或未命中自动重算，`IDD_PROC_CACHE=0` 可禁用。
   禁止直接恢复旧结论、跳过完整性校验或用历史报告代替本轮证据。继续执行异常检测、时滞分析、假设验证、绘图和审计。
 - [ ] **2.0** Check edge cases table before running scripts: no time col → skip CCF/lag; no group col → skip stratified; <50 rows → low confidence; process_only → no dual-drive; etc.
   → Full table: `resources/execution_reference.md#phase-2`
 - [ ] **2.1–2.2.5** Verify the `--prepare-stats` outputs from 1.5.1. Read `cleaning_integrity.json` for row count, types, range fidelity and batch identity. Verify `stats_inputs.json` and the source decision. Do not re-convert, re-sort or overwrite the prepared rows.
   → Implementation: `resources/execution_reference.md#phase-2.2.5`
-- [ ] **2.3** Statistical analysis — **plan-driven**. Read `analysis_parameter_selection.json` to build `--predictor-cols` / `--exclude-cols`. Each invocation replaces `validate_report.json`. Run one selected mode per input and output directory. Never chain modes against the same report. Use `full` once when the plan calls for correlation, anti-spurious validation and batch integrity together. Separate subgroup or sensitivity runs must have their own input and output directories.
+- [ ] **2.3** Statistical analysis — **plan-driven**. Read `analysis_parameter_selection.json` to build `--predictor-cols` / `--exclude-cols`. Each invocation replaces `validate_report.json`. Run one selected mode per input and output directory. Run `--population steady` ONCE when applicable. It already writes BOTH steady (`validate_report.json`) and full (`validate_report_full.json`) results. Never follow it with `--population all` in the same directory, which overwrites the steady results. A cache hit from this same run is a retry, not historical reuse. Never chain modes against the same report. Use `full` once when the plan calls for correlation, anti-spurious validation and batch integrity together. Separate subgroup or sensitivity runs must have their own input and output directories.
   ```bash
   # Example when only correlation was selected.
   uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/scripts/population_stats.py" --run-dir "$RUN_DIR" \
@@ -212,9 +216,9 @@ The data-processor MUST wait for `01_ontology/ontology.json` before performing a
 
 ---
 
-## Phase 5.5: VLM Visual Analysis — Dispatch vlm-visual-analyzer Agent
+## Phase 5.5: Visual analysis and provenance
 
-> **MUST dispatch via task() — do NOT run Python scripts directly for VLM analysis.**
+> Generate real plots and captions for every run. Dispatch via `task()` only when a vision model is reachable. Use the non-dispatch branch below otherwise. No script or text-only model can verify a PNG reading.
 
 ### Step 0: Generate VLM-Specialized Temporal Overlay Charts
 
@@ -256,12 +260,12 @@ PYTHON=$(node "$SHARED_PATH/scripts/uv_env_setup.mjs" 2>/dev/null | node -e "let
 
 ### Step 2: Write Metadata Skeleton (Fallback Base)
 
-- [ ] **5.5.1** Determine VLM availability: check `VLM_ENABLED` env/context.
-- [ ] **5.5.2** Write metadata skeleton as fallback base: `node "$SKILL_PATH/scripts/generate_captions.mjs" "$RUN_DIR"` creates image_captions.json with L4 text fallback. Write initial visual_analysis.json with `observation_mode: "skeleton_pre_vlm"`.
+- [ ] **5.5.1** Check the configured vision capability and `VLM_ENABLED`. Generate L4 captions with `node "$SKILL_PATH/scripts/generate_captions.mjs" "$RUN_DIR"`. A `skeleton_pre_vlm` file is temporary.
+- [ ] **5.5.2** If disabled or unavailable **before dispatch**, skip directly to 5.5.5. Do not spawn a VLM or record VLM agent events.
 
-### Step 3: Dispatch vlm-visual-analyzer Agent (with filtered images)
+### Step 3: Select the actual execution path
 
-- [ ] **5.5.3** **Dispatch vlm-visual-analyzer Agent** (OMP syntax: `task({agent: "vlm-visual-analyzer", ...})`, equivalent to the older `Agent({subagent_type: "vlm-visual-analyzer"})`). **CRITICAL: VLM MUST read vlm_input_manifest.json first, NOT plot_manifest.json directly.** Only images listed in vlm_input_manifest with priority MANDATORY or SUPPLEMENTARY should be read.
+- [ ] **5.5.3** With vision available, dispatch `vlm-visual-analyzer` via OMP `task()` using the prompt below. The agent reads the filter manifest first.
 
   ```javascript
   Agent({
@@ -283,20 +287,18 @@ PYTHON=$(node "$SHARED_PATH/scripts/uv_env_setup.mjs" 2>/dev/null | node -e "let
   `
   })
   ```
-- [ ] **5.5.4** Wait for vlm-visual-analyzer to complete (agent result delivered via hub).
-- [ ] **5.5.5** **Anti-forgery verification**:
+- [ ] **5.5.4** Wait for the dispatched agent. For direct reads set top-level `vlm_dispatched: true`, `observation_mode: "direct_image_reading"`, and `vlm_chart_count` equal to the number of distinct `READ_SUCCESS` figures. Require `source_agent: "vlm-visual-analyzer"`, `stage: "final_vlm_output"`, `skeleton_overwritten: true`, real context and grounding, selected inputs, matching success lists and two grounded nested observations. Proceed to 5.5.6. If dispatch occurred but failed, preserve that agent, top-level `vlm_dispatched: true`, `vlm_failure_reason` and the actual attempt history. Report the failed verification to the dispatcher. Never switch it to non-dispatch.
+- [ ] **5.5.5** Only if **never dispatched**, use captions and verified statistics. Write a complete `03_figures/visual_analysis.json` per `industrial-analysis-auto/schemas/visual_analysis_schema.json`. Use these values alongside the required fields.
+  - Top level `observation_mode: "metadata_backed_inference"`, `vlm_dispatched: false`, `vlm_chart_count: 0`. The count refers to actual successful reads. Count neither selected charts nor generated files.
+  - Within `analysis_provenance` set `source_agent: "data-processor"`, `stage: "metadata_backed_inference"`, `skeleton_overwritten: false`, `figure_inputs_attempted: []`, `figure_inputs_read_successfully: []`. List real `context_files_read`, `grounding_sources` and a concrete `grounding_summary`. Add `vlm_fallback_chain` with an entry recording the actual ISO timestamp, `status: "not_dispatched"` and a specific `reason`.
+  - Inventory actual plot filenames in `chart_inventory[].figure`, with `purpose`, `read_status: "READ_FAILED"` and `read_failure_reason` explaining non-dispatch. Supply at least one `visual_observations[].observations[]` based explicitly on captions or numbers. Identify the statistical source and limits in the alignment summary and synthesis. Never claim visual confirmation.
+- [ ] **5.5.6** After writing the final file, check once. For a new OMP run with no VLM dispatched, the CP-4 `--handoff` command below performs this check and saves `03_figures/vlm_verification_report.json`. Read that result. For other cases run this standalone check:
+
   ```bash
   node "$SKILL_PATH/scripts/vlm-verification-check.mjs" "$RUN_DIR"
-  # Additional check: verify only selected images were read
-  uv run --project "$SHARED_PATH/scripts" python -c "import json; v=json.load(open('$RUN_DIR/03_figures/visual_analysis.json')); m=json.load(open('$RUN_DIR/03_figures/vlm_input_manifest.json')); vlm_files=[i['filename'] for i in m['vlm_images']]; read=[i['filename'] for i in v.get('chart_inventory',[]) if i.get('filename') in vlm_files]; excluded_read=[i['filename'] for i in v.get('chart_inventory',[]) if i.get('filename') not in vlm_files and not i.get('filename','').startswith('skeleton')]; print(f'Clean: {len(excluded_read)==0}, read={len(read)}/{len(vlm_files)}')"
   ```
-- [ ] **5.5.6** If VLM_ENABLED=false or agent dispatch fails: fall back to metadata-only skeleton. Write `observation_mode: "metadata_fallback"` with reason, and the provenance contract exactly:
-  - VLM never dispatched → `vlm_dispatched: false` + `analysis_provenance.source_agent: "data-processor"`;
-  - VLM dispatched but failed → `vlm_dispatched: true` + `vlm_failure_reason: "<why>"` + `analysis_provenance.source_agent: "vlm-visual-analyzer"` (the dispatch happened — do not relabel it as "not dispatched").
-- Gate: visual_analysis.json exists with valid analysis_provenance. chart_inventory only contains images from vlm_input_manifest.json. If VLM was used, skeleton was overwritten.
-  ⚠️ SCHEMA COMPLIANCE (visual_analysis.json per visual_analysis_schema.json):
-     - Required: "generated_at", "observation_mode", "time_alignment_applicable", "analysis_provenance", "chart_inventory", "visual_observations", "cross_parameter_temporal_alignment", "synthesis"
-     - For metadata_fallback mode: still fill all required fields with appropriate values/notes
+
+  Only `PASS` certifies direct image reading. `NOT_APPLICABLE` means no VLM ran and no visual evidence was verified. Both exit 0. Report the exact result in the handoff. On `FAIL` (exit 1), correct the underlying record from evidence or return the failure. Never invent attempts or successes to satisfy a gate.
 
 ---
 
@@ -304,8 +306,8 @@ PYTHON=$(node "$SHARED_PATH/scripts/uv_env_setup.mjs" 2>/dev/null | node -e "let
 
 - [ ] Generate/validate `image_captions.json`: use `generate_captions.mjs` unless VLM captions already exist. Each entry must have `key_observations` (3-5 bullets with ACTUAL NUMBERS) and `diagnostic_implication`.
 - [ ] Verify all output contract files exist — see full list in `resources/execution_reference.md#phase-6.2`
-- [ ] Append pipeline events: `agent_start` + `agent_complete` via `$SHARED_PATH/scripts/append-pipeline-event.mjs`
-- Gate: All mandatory output files exist and are non-empty. Pipeline events logged.
+- [ ] Run `node "$SKILL_PATH/scripts/data-processor-finalize.mjs" "$RUN_DIR" --handoff` after plots and captions. Return its actual CP-4 status and paths. If you own lifecycle events outside OMP, log only the completion matching your earlier start.
+- Gate: all mandatory output files exist, are non-empty, and have passed CP-4. The dispatcher records completion when it receives your handoff.
 
 ---
 

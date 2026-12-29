@@ -1187,9 +1187,11 @@ async function pullContractTool(input, tool, keyLine) {
       base = `${tool.tool_id}-${compactNow(now)}`;
     }
 
+    const sha256 = createHash('sha256').update(dataset.csv).digest('hex');
     const manifest = {
       ...(dataset.manifest || {}),
       schema_version: '1.0', tool_id: tool.tool_id, line_id: lineId, call_id: callId, kind: material.kind,
+      ...(dataset.profile === 'table' ? { tool_name: tool.name, sha256, rows: dataset.rows } : {}),
       profile: dataset.profile, encoding: material.encoding, delimiter: material.delimiter,
       http_status: exchange.status, source_url: request.redacted.url, final_url: material.finalUrl,
       request: request.redacted, fetched_at: fetchedAt,
@@ -1224,8 +1226,7 @@ async function pullContractTool(input, tool, keyLine) {
       incrementalMeta.new_rows = incrementalMeta.duplicate ? 0 : countRowsAfter(dataset.csv, dataset.timestampColumn, incrementalMeta.previous_last_ts);
       incrementalMeta.window = { from: dataset.start, to: dataset.end };
       if (!incrementalMeta.duplicate) {
-        const sha = createHash('sha256').update(dataset.csv).digest('hex');
-        const advanced = await wmStore.advance(tool.tool_id, incrementalMeta.line_id, { lastTs: dataset.end, sha256: sha, at: fetchedAt });
+        const advanced = await wmStore.advance(tool.tool_id, incrementalMeta.line_id, { lastTs: dataset.end, sha256, at: fetchedAt });
         incrementalMeta.advanced = Boolean(advanced);
         incrementalMeta.last_ts = advanced?.last_ts ?? dataset.end;
       } else {
@@ -1233,7 +1234,6 @@ async function pullContractTool(input, tool, keyLine) {
       }
     }
 
-    const sha256 = createHash('sha256').update(dataset.csv).digest('hex');
     const stale = Boolean(contract.dataset.staleAfterS && dataset.end
       && (now - Date.parse(dataset.end)) / 1000 > contract.dataset.staleAfterS);
     const warnings = [...(dataset.validation.warnings || []), ...(stale ? ['data is older than dataset.stale_after_s'] : [])];

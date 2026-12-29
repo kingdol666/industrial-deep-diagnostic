@@ -86,68 +86,13 @@ If no clear relationship is visible in the alignment charts, state it plainly, u
 "未观察到任何工艺参数与检测指标之间的清晰同步波动模式"
 ("no clear synchronous fluctuation pattern was observed between any process parameter and any inspection metric.")
 
-## Step 2: Generate the Report — Pyramid Structure
+## Step 2: Generate the Report
 
-The report body is written in Chinese (see the `Language` parameter in `references/agent-protocol.md`). The fenced block below is the section skeleton `report.md` must follow, so its section titles are retained verbatim in Chinese; the authoritative numbered scaffold is `templates/report_template.md`. The English equivalents of the sections are listed in `references/agent-protocol.md` → Phase 2.
-
-```markdown
-# [场景名称] 工业诊断报告
-
-## 1. 执行摘要 (Executive Summary)
-- 一句话结论
-- 根因判定（置信度 + 证据等级）
-- 业务影响量化
-- 建议行动（P0/P1/P2优先级）
-
-## 2. 诊断结论
-- 主结论 + 置信度分解
-- 竞争假设对比表
-- 排除逻辑说明
-
-## 3. 证据详解 — 统计验证
-- 关键相关性（含去趋势/Simpson/CCF结果）
-- 统计陷阱披露（Simpson's Paradox、趋势混淆等）
-- 稳健性验证
-
-## 4. 证据详解 — 时间对齐分析
-- 每张对齐图的三段式解读
-- 视觉-统计交叉验证
-- 时序先后判定
-
-## 5. 证据详解 — 物理机制验证
-- 因果物理链
-- 定量验算
-- [PHYSICS_UNVERIFIED] 标注
-
-## 6. 异常窗口深度分析
-- 异常区间详情
-- 双驱动分析
-- 事件前后对比
-
-## 7. 建议行动计划
-- P0/P1/P2 分级
-- 每项含: 具体操作、预期效果、验证方法、时间/成本
-
-## 8. 不确定性与数据缺口
-- 证据缺口清单
-- 置信度天花板说明
-- 下一步数据采集建议
-
-## 改善建议与验证计划
-- `advisory/chapter.md` 逐字并入（skipped/failed → 一行诚实披露）
-
-## 历史案例对照（案例回溯）
-- `case_recall/chapter.md` 逐字并入 + 3–6 句对照解读（skipped/empty/failed → 一行诚实披露）
-
-## 附录
-- 方法说明
-- 数据质量报告摘要
-- 补充图表
-```
+Use only `templates/report_template.md` for section order and `references/agent-protocol.md` for content rules. Include the actual time zone, product scope and measurement units. Show a key figure next to the decision and put secondary images in the appendix. Preserve both generated chapters and the separate historical comparison.
 
 ## Step 3: Generate run_summary.json
 
-Read `schemas/run_summary_schema.json` and `templates/run_summary_template.json`, and generate according to the template.
+Use the single assembly command in the execution protocol. The brief comes from §1. The archived primary finding, diagnostic type and confidence come from the diagnostic artifacts.
 
 ## Hard Writing Rules
 
@@ -176,20 +121,10 @@ The banned forms and their replacements are Chinese report prose, so the report-
 
 ## Output Template for Insufficient Evidence
 
-When the diagnosis cannot determine a root cause, Section 2 uses the following literal Chinese skeleton:
-
-```markdown
-## 2. 诊断结论: 证据不足以确定单一根因
-### 2.1 当前可以确定的
-### 2.2 当前无法区分的竞争假设
-### 2.3 为什么无法确定
-### 2.4 建议的下一步
-```
-
-*(EN: "2. Diagnostic Conclusion: Evidence Is Insufficient to Determine a Single Root Cause" → 2.1 What Can Be Determined Now / 2.2 Competing Hypotheses That Currently Cannot Be Distinguished / 2.3 Why It Cannot Be Determined / 2.4 Recommended Next Steps)*
+In §3 distinguish what the measurements establish, what they cannot separate, and which additional observations would change the conclusion. In §5 retain the corresponding competing hypotheses and all relevant counterevidence. In §7 request the discriminating observations first. Never convert a confidence score into a frequency.
 
 ## Output Verification
 
 ```bash
-node "$SHARED_PATH/scripts/validate.mjs" "$SHARED_PATH/schemas/run_summary_schema.json" "$RUN_DIR/run_summary.json"
+node "$SKILL_PATH/scripts/finish-report.mjs" "$RUN_DIR"
 ```

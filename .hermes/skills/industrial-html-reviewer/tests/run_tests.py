@@ -146,7 +146,14 @@ def case_schema_agreement():
            ["verdict", "overall_score", "blocking_issues", "warnings", "checks"], str(schema["required"]))
 
 
-CASES = {"valid": case_valid, "absent": case_absent, "corrupt": case_corrupt, "schema_agreement": case_schema_agreement}
+def case_page_evidence():
+    result = subprocess.run([sys.executable, "-B", str(HERE / "test_page_evidence.py")],
+                            capture_output=True, text=True)
+    record("page_evidence", result.returncode == 0, result.stderr)
+
+
+CASES = {"valid": case_valid, "absent": case_absent, "corrupt": case_corrupt,
+         "schema_agreement": case_schema_agreement, "page_evidence": case_page_evidence}
 
 
 def main():

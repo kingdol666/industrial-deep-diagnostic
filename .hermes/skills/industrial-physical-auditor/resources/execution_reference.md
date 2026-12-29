@@ -19,7 +19,7 @@ if [ -z "$PYTHON" ] || ! "$PYTHON" -c "import matplotlib, numpy, pandas" 2>/dev/
 fi
 ```
 
-If Python is NOT available (`$PYTHON` is empty), skip Step 2 (Independent Statistical Checks) but continue with all other steps.
+If the shared environment is unavailable, document what could not be verified and block any decision dependent on that evidence.
 
 ## Step 0.5: Load Resources
 
@@ -203,7 +203,4 @@ Document Simpson's Paradox, trend confounding, sorting issues, outlier-driven co
 
 ## Output
 
-- Final mode: `RUN_DIR/optimizer.md` with verdict ENDORSED/CONDITIONAL/REJECTED
-- Pre-report mode: `RUN_DIR/05_review/optimizer_preflight.md` with verdict PREFLIGHT_PASS/NEEDS_REPAIR/BLOCKED
-
-Include concrete `repair_instruction` items when repair is needed.
+Use the PRE or FINAL template and checks in `references/agent-protocol.md` Step 5. Keep one current verdict and specific repair instructions when needed.

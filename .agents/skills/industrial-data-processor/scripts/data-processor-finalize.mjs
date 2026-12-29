@@ -11,6 +11,8 @@ import { join, basename, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { runSchemaValidation } from '../../industrial-analysis-auto/scripts/stage-validation.mjs';
+import { visualProvenanceIssue } from '../../industrial-analysis-auto/scripts/visual-provenance.mjs';
+import { REVIEW_POLICY } from '../../../../.claude/shared/scripts/review-cycle.mjs';
 import { normalizeCausalEvidenceMap, normalizeValidationReport } from './validation_report.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -1084,6 +1086,11 @@ function writeEvidencePack(runDir) {
     ontology_roles: flatSignals.slice(0, 10).map(s => ({ column: s.column, role: s.role, meaning: String(s.physical_meaning || '').slice(0, 90) })),
     plots: (pm.plots || []).map(x => ({ file: x.filename || x.file, type: x.plot_type || x.figure_type, status: x.status || 'ok' })),
     physics_checks: j('02_processed/physics_check.json')?.summary ?? null,
+    batch_windows: j('02_processed/batch_windows.json')?.sources?.map(s => ({
+      source: '02_processed/batch_windows.json', source_id: s.source_id, counts: s.counts,
+      covered_seconds: s.covered_seconds, overlap_seconds: s.overlap_seconds,
+      single_seconds: s.single_seconds, gap_seconds: s.gap_seconds, gap_count: s.gap_count, first_gap: s.gaps[0] ?? null,
+    })),
   };
   const out = join(runDir, '02_processed', 'evidence_pack.json');
   let json = JSON.stringify(pack, null, 1);
@@ -1124,6 +1131,51 @@ const defects = atHandoff ? runSchemaValidation(runDir, resolve(scriptDir, '../.
   { processingOnly: true }).details.filter(row => row.critical && row.status !== 'VALID') : [];
 if (atHandoff && !readJson(join(runDir, '03_figures/plot_manifest.json'), {})?.plots?.length) {
   defects.push({ path: '03_figures/plot_manifest.json', status: 'No plots' });
+}
+if (atHandoff && readJson(join(runDir,'00_input/run_config.json'))?.review_policy === REVIEW_POLICY) {
+  const python = join(REPO_ROOT, '.claude/shared/scripts/.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  try {
+    execFileSync(python,[join(scriptDir,'plot_verification.py'),runDir],{
+      env:{...process.env,PYTHONUTF8:'1'}, stdio:'pipe', windowsHide:true, timeout:60000,
+    });
+  } catch (error) {
+    defects.push({path:'03_figures/plot_manifest.json',
+      status:'Correct chart paths and blank renders before diagnosis. ' + String(error.stderr || error.message).slice(0,1600)});
+  }
+  const path = '03_figures/visual_analysis.json';
+  const visual = readJson(join(runDir, path));
+  const status = visualProvenanceIssue(visual);
+  if (status) defects.push({path, status});
+  if (visual?.observation_mode === 'metadata_backed_inference' && visual.vlm_dispatched === false) {
+    const verify = join(scriptDir, 'vlm-verification-check.mjs');
+    let result;
+    try {
+      result = JSON.parse(execFileSync(process.execPath, [verify,runDir], {encoding:'utf8'}));
+    } catch (error) {
+      try { result = JSON.parse(error.stdout); } catch { /* an unreadable check always blocks */ }
+    }
+    if (result) writeJson(join(runDir,'03_figures/vlm_verification_report.json'), result);
+    if (result?.status !== 'NOT_APPLICABLE') {
+      defects.push({path, status:'Verify non-dispatch without claiming image evidence',
+        checks: result?.checks?.filter(c => c.status === 'fail')});
+    }
+  }
+}
+// Supplementary batch observations never belong in the time-series cache.
+// Recheck their actual intersections at handoff, including late API returns.
+const supplemental = join(runDir, '00_input', 'data');
+if (atHandoff && (fs.existsSync(join(runDir, '02_processed/batch_windows.json')) ||
+    (fs.existsSync(supplemental) && fs.readdirSync(supplemental).some(f => f.endsWith('.manifest.json')
+      && readJson(join(supplemental, f), {})?.profile === 'table')))) {
+  const py = join(REPO_ROOT, '.claude/shared/scripts/.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  try {
+    execFileSync(py, [join(scriptDir, 'batch_windows.py'), runDir, '--verify'], {
+      env: { ...process.env, PYTHONUTF8: '1' }, stdio: 'pipe', windowsHide: true, timeout: 60000,
+    });
+  } catch (e) {
+    defects.push({ path: '02_processed/batch_windows.json',
+      status: 'Recheck batch_windows.py RUN_DIR --offset <confirmed offset>. ' + String(e.stderr || e.message).slice(-380) });
+  }
 }
 console.log(JSON.stringify({ ok: defects.length === 0, steps: ['normalize', 'synthesize', 'stage_digest', 'downstream_readiness'],
   ...(atHandoff ? { checkpoint: 'CP-4', defects } : {}) }, null, 2));

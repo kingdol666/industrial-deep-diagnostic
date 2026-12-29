@@ -142,7 +142,7 @@ Document in `judge_feedback.json` under `spot_check_findings`. Any failure → *
 
 ## Step 1: 10-Point Quality Gate Scoring
 
-Score each of the 10 dimensions 0-10, compute overall. Each check with BLOCKING issues in Steps 0.5-0.8 automatically reduces the relevant dimension score.
+Score each of the 10 dimensions with an integer 0–10. A dimension with a BLOCKING issue receives 0. Add all ten scores without weights to obtain overall_score.
 
 ## Output
 

@@ -6,6 +6,8 @@
 
 import fs from 'fs';
 import { join } from 'path';
+import { visualProvenanceIssue } from './visual-provenance.mjs';
+import { REVIEW_POLICY } from '../../../../.claude/shared/scripts/review-cycle.mjs';
 
 const args = process.argv.slice(2);
 const runDir = args[0];
@@ -430,6 +432,10 @@ if (exists('03_figures/visual_analysis.json')) {
     // vlm_dispatched:true + vlm_failure_reason, authored by vlm-visual-analyzer.
     const dispatchedFallback = metadataBacked && visualAnalysis.vlm_dispatched === true && failureReason.length > 0;
     if (metadataBacked) {
+      if (events.some(e => e.event === 'run_initialized' && e.review_policy === REVIEW_POLICY)) {
+        const issue = visualProvenanceIssue(visualAnalysis);
+        if (issue) issues.push({ severity: 'critical', code: 'VLM_METADATA_CONFLICT', message: issue });
+      }
       if (visualAnalysis.vlm_dispatched === true && failureReason.length === 0) {
         issues.push({
           severity: 'critical',

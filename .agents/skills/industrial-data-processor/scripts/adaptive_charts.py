@@ -178,29 +178,6 @@ def plot_contour(ax, df, x_col, y_col, v_col):
     return method
 
 
-def append_plot_manifest(safe_path, safe_open, entries):
-    manifest = {}
-    if safe_path("03_figures/plot_manifest.json").is_file():
-        with safe_open("03_figures/plot_manifest.json", "r", encoding="utf-8") as fh:
-            try:
-                manifest = json.load(fh)
-            except json.JSONDecodeError:
-                manifest = {}
-    plots = manifest.get("plots")
-    if not isinstance(plots, list):
-        plots = []
-    by_name = {p.get("filename"): i for i, p in enumerate(plots) if isinstance(p, dict)}
-    for e in entries:
-        if e["filename"] in by_name:
-            plots[by_name[e["filename"]]] = e  # refresh (priority/type may evolve)
-        else:
-            plots.append(e)
-            by_name[e["filename"]] = len(plots) - 1
-    manifest["plots"] = plots
-    with safe_open("03_figures/plot_manifest.json", "w", encoding="utf-8") as fh:
-        json.dump(manifest, fh, ensure_ascii=False, indent=1)
-
-
 # -- hetero time-x-position profile heatmaps (07_hetero/features/PROF-*.csv) --
 HETERO_FEATURES_DIR = "07_hetero/features"
 HETERO_CONTRACT_PATH = "07_hetero/column_contract.json"
@@ -393,14 +370,8 @@ def render_hetero_profile_heatmaps(safe_path, fig_dir, max_charts=12):
     return result
 
 
-def append_hetero_manifest_entries(safe_path, safe_open, entries):
-    """Schema-compliant append for hetero chart entries.
-
-    Same merge semantics as append_plot_manifest, plus: guarantees the
-    top-level `metadata` block required by plot_manifest_schema.json
-    (generated_by / total_plots / generation_timestamp). Only called when
-    hetero heatmaps were actually rendered — a run without 07_hetero never
-    touches the manifest through this path."""
+def append_plot_manifest(safe_path, safe_open, entries):
+    """Refresh plots by name, keeping the bare standard manifest until VLM selection."""
     manifest = {}
     if safe_path("03_figures/plot_manifest.json").is_file():
         with safe_open("03_figures/plot_manifest.json", "r", encoding="utf-8") as fh:
@@ -413,18 +384,27 @@ def append_hetero_manifest_entries(safe_path, safe_open, entries):
         plots = []
     by_name = {p.get("filename"): i for i, p in enumerate(plots) if isinstance(p, dict)}
     for e in entries:
+        e.setdefault('path', '03_figures/' + e['filename'])
+        e.setdefault('figure_type', {'line': 'trend', 'temporal_overlay': 'temporal_overlay'}.get(e.get('chart_type'), 'other'))
+        e.setdefault('priority', 1 if e.get('vlm_priority') == 'MANDATORY' else 2)
         if e["filename"] in by_name:
             plots[by_name[e["filename"]]] = e  # refresh on rerun
         else:
             plots.append(e)
+            by_name[e["filename"]] = len(plots) - 1
     manifest["plots"] = plots
+    if "total_plots" in manifest:
+        manifest["total_plots"] = len(plots)
     metadata = manifest.get("metadata")
-    if not isinstance(metadata, dict):
-        metadata = {}
-    metadata.setdefault("generated_by", "adaptive_charts.py")
-    metadata["total_plots"] = len(plots)
-    metadata["generation_timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    manifest["metadata"] = metadata
+    # Standalone profile heatmaps must be schema-ready even without a main
+    # data frame. Standard adaptive charts alone only supply plot entries.
+    if isinstance(metadata, dict) or any(e.get("chart_type") == "profile_heatmap" for e in entries):
+        if not isinstance(metadata, dict):
+            metadata = {}
+        metadata.setdefault("generated_by", "adaptive_charts.py")
+        metadata["total_plots"] = len(plots)
+        metadata["generation_timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        manifest["metadata"] = metadata
     with safe_open("03_figures/plot_manifest.json", "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, ensure_ascii=False, indent=1)
 
@@ -473,7 +453,7 @@ def main():
     if df is None:
         if het["files"]:
             _write_hetero_only_plan(safe_open, het)
-            append_hetero_manifest_entries(safe_path, safe_open, het["entries"])
+            append_plot_manifest(safe_path, safe_open, het["entries"])
             log("[adaptive] wrote %d hetero profile heatmap(s) (hetero-only: no anchor frame data)"
                 % len(het["files"]))
             sys.exit(0)
@@ -564,10 +544,8 @@ def main():
         plan["hetero_profile_heatmaps"] = het["decisions"]
     with safe_open("03_figures/adaptive_chart_plan.json", "w", encoding="utf-8") as fh:
         json.dump(plan, fh, ensure_ascii=False, indent=1)
-    if manifest_entries:
-        append_plot_manifest(safe_path, safe_open, manifest_entries)
-    if het["entries"]:
-        append_hetero_manifest_entries(safe_path, safe_open, het["entries"])
+    if manifest_entries or het["entries"]:
+        append_plot_manifest(safe_path, safe_open, manifest_entries + het["entries"])
     if not files and not het["files"]:
         log("[adaptive] NOT_APPLICABLE: no mappable data shape (no 2D field, no numeric series)")
         sys.exit(2)

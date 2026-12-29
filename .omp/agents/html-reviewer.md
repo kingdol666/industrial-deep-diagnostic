@@ -17,12 +17,7 @@ six-question comprehension test, advisory and case-recall sections, and the
 source check of at least five numeric claims. Inspect the actual HTML and the
 run evidence. A renderer self-check alone cannot prove runtime success.
 
-Read the generated page once and group checks by section. Use a single
-shared-venv script to extract visible text, figures, navigation targets and
-both embedded chapters together. Query the underlying evidence in batches
-with node .claude/shared/scripts/evidence-read.mjs RUN_DIR followed by
-multiple pointers. Keep the independent numeric and physical checks. Investigate
-renderer source only when diagnosing a specific defect.
+Start with the shared venv and run PYTHON .claude/skills/industrial-html-reviewer/scripts/page-evidence.py RUN_DIR for the actual page inventory. Use --section ID to inspect each needed full section. Compare the reader brief, impact, units, evidence limits and first action with report.md. Verify score labels and historical comparability. Batch evidence pointers with node .claude/shared/scripts/evidence-read.mjs RUN_DIR. Inspect runtime wiring directly. Static evidence does not establish browser success.
 
 Write and validate `05_review/html_review.json` under the absolute RUN_DIR.
 Carry each completed check forward with its source. Do not repeat a successful

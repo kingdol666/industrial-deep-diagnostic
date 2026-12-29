@@ -52,7 +52,7 @@ Default: FULL-AUTO — baseline Steps 0-9 run continuously; optional deep enhanc
 | # | Cut in fast | Rationale | Scope |
 |---|-------------|-----------|:-----:|
 | 1 | Data-processor performs the pre-profile in Step 3 | A separate Step 2P is used only in full mode for >20K rows | fast only |
-| 2 | Step 3.5 VLM: only CRITICAL-priority plots, cap 4; skip entirely if no vision model | VLM is L4 evidence, judge discounts it anyway | fast only |
+| 2 | Step 3.5 VLM: only plots with `vlm_priority=MANDATORY`, cap 4; skip entirely if no vision model | VLM is L4 evidence, judge discounts it anyway | fast only |
 | 3 | Step 5b pre-report audit SKIPPED — CP-8 final audit remains the sole physical gate | pre-audit + final audit overlap heavily on small runs | fast only |
 | 4 | Plot budget ≤8 (trend overlay / dual-axis compensation / stratified scatter / CCF window / correlation robustness / causal evidence + 2 free) | 18 plots burned 12 min; 6 carry the reasoning | fast only |
 | 5 | Reuse verified statistics for the exact population, units, lag and scope, with source paths | Compute missing discriminators and independently check material claims | both modes |
@@ -80,7 +80,7 @@ Step 0-1: Setup + Inspect (main agent)
 Step 2+2.5: [industrial-ontology-builder] → CP-2, CP-3
     ↓
 Step 3+3.3: [industrial-data-processor] → CP-4
-    ├─ fast: ≤8 plots; VLM ≤4 CRITICAL plots or caption fallback; no separate 2P agent
+    ├─ fast: ≤8 plots; VLM ≤4 MANDATORY plots or caption fallback; no separate 2P agent
     └─ full: profile pre-pass eligible >20K rows; full plot/VLM policy
     ↓
 Step 4: [diagnostician] → CP-5
@@ -124,6 +124,8 @@ Step 9: Finalize; only then record run_completed
 
 ## Dispatch
 
+**Mandatory OMP dispatch order**. Main owns lifecycle events and passes EVENT_OWNER=main-agent to each task. Append each agent_start serially and wait for success before launching the task in a separate call. Do not schedule a task if the event failed. The data processor and diagnostician must always be dispatched in separate rounds. Wait for the full CP-4 handoff and successful processor completion before recording the diagnostician start. A task dependency or polling loop does not satisfy this rule.
+
 Each sub-step dispatches its corresponding sub-agent via the Claude Code `Agent` tool.
 
 **Before dispatch, read the schema-validated `00_input/run_config.json` and use `run_mode` as the mode authority.** For each conditional stage that is skipped, append a matching `artifact_check_complete` event with `--data '{"skipped_stage":"<stage>","reason":"<reason>"}'` and append the same `{stage, reason, event:"artifact_check_complete"}` record to `run_manifest.execution_policy.audit.skipped_stages`. The finalizer rejects a declared skip without a matching log event. Do not add skip records for stages that actually ran.
@@ -137,7 +139,7 @@ SINGLE_READ: the essentials are already inlined here — read SKILL.md at most o
 REUSE_MANDATE: cite verified statistics as [reused] with source and population. Independently verify decisive values during review and recalculate disputed or changed inputs.
 ```
 
-**Event-log proof is mandatory**. Assign one writer per dispatch. With the single-CSV dispatch card the orchestrator logs the actual start and completion and passes `EVENT_OWNER=main-agent` to the specialist. Otherwise put these two commands in the specialist prompt. A missing start cannot be backdated. For preflight, include --data '{"audit_mode":"pre_report"}' on both start and completion and list only 05_review/optimizer_preflight.md. Final audit lists only optimizer.md. Only the orchestrator logs `repair_spawn`, once per real re-diagnosis dispatch.
+**Event-log proof is mandatory**. Assign one writer per dispatch. For OMP or the single-CSV dispatch card the orchestrator logs the actual start and completion and passes `EVENT_OWNER=main-agent` to the specialist. Otherwise put these two commands in the specialist prompt. A missing start cannot be backdated. For preflight, include --data '{"audit_mode":"pre_report"}' on both start and completion and list only 05_review/optimizer_preflight.md. Final audit lists only optimizer.md. Only the orchestrator logs `repair_spawn`, once per real re-diagnosis dispatch.
 
 ```
 FIRST: node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" --event agent_start --agent <agent> --step <step>
@@ -386,7 +388,7 @@ The event helper mirrors `{stage, reason, event}` into `run_manifest.execution_p
 
 Read `skill://industrial-data-processor` and dispatch via `Agent({subagent_type: "data-processor", ...})`. **ontology_first** — read ontology before any statistical work. If `02_processed/pre_profile.json` exists (Step 2P artifact), resume from its conclusions and skip duplicate probing.
 
-**VLM early-dispatch rule (A4)**: VLM depends on `plot_manifest.json` + `vlm_input_manifest.json`; when dispatched, start as soon as those files exist and overlap with remaining data processing. In `fast` mode dispatch only if a vision-capable model is reachable and there are CRITICAL plots, capped at 4; otherwise require `image_captions.json` L4 fallback and record the skip:
+**VLM early-dispatch rule (A4)**: Only the orchestrator may assign one writer for visual results. Require both `plot_manifest.json` and `vlm_input_manifest.json`, the listed PNGs, ontology, scenario_classification and feature_summary to be finalized. For OMP wait for the data processor to return before dispatch. Never overwrite completed visual evidence. In `fast` mode dispatch only if a vision-capable model is reachable and there are MANDATORY plots, capped at 4; otherwise require `image_captions.json` L4 fallback and record the skip:
 
 ```bash
 node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" \
@@ -396,24 +398,24 @@ node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" \
 
 The logger mirrors the skip into execution_policy for finalizer verification. In `full` mode, VLM is attempted when the vision model is reachable; unavailable VLM requires the same caption fallback and a recorded skip. The large-data regime detector is vectorized (numpy path above 20K rows).
 
-Post-processing after agent completes:
+Require the data processor to run this handoff once. The dispatcher waits for a successful CP-4 result. Do not launch a diagnostician in the same batch.
 ```bash
 SKILL_PATH_DATA_PROCESSOR="$PROJECT_ROOT/.claude/skills/industrial-data-processor"
 node "$SKILL_PATH_DATA_PROCESSOR/scripts/data-processor-finalize.mjs" "$RUN_DIR" --handoff
 ```
 
-Event proof (deterministic remediation to guard against OMP sub-agents omitting execution events — idempotent and harmless if the sub-agent already emitted them):
+OMP dispatcher only, after actual completion. Never repeat an already logged event.
 ```bash
 node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" \
   --event agent_complete --agent data-processor --step data_processor \
   --files 02_processed/data_analysis_conclusion.json,03_figures/plot_manifest.json
-node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" \
-  --event step_complete --agent main-agent --step data_processor
 ```
 
 **CP-4**: `data_analysis_conclusion.json` exists + `plot_manifest.json` has plots > 0
 
 ### Step 4: Diagnostician
+
+In OMP require successful data-processor agent_complete before appending diagnostician agent_start. Wait for the start command to succeed, then call task with only the diagnostician. A premature task returns BLOCKED without analysis or events.
 
 Read `skill://industrial-diagnostician` and dispatch via `Agent({subagent_type: "diagnostician", ...})`. Fuses data + ontology + physics + VLM + time-lag → diagnosis/evidence/confidence/reasoning_chain.
 
@@ -422,6 +424,8 @@ For repair loops, pass `REPAIR_INSTRUCTIONS=<instructions>`; for rounds 2/3 also
 **CP-5**: All 4 diagnosis outputs schema-valid + quality-check passes
 
 ### Step 5a: Judge
+
+For the current round, each of the ten named criteria contributes an integer 0–10. The raw sum is overall_score. Judge must check its own submission using industrial-judge/scripts/check-feedback.mjs before return. Only an independent reviewer can fix incorrect arithmetic. Freeze all four diagnostic artifacts while reviews are in progress.
 
 Read `skill://industrial-judge` and dispatch via `Agent({subagent_type: "judge", ...})`. 10-item quality gate → `judge_feedback.json`. The feedback must contain a **structured repair scope** `repair_scope: [{dimension, files, instructions}]` (Step 4 repair rounds recompute in a targeted way based on it, avoiding full recomputation of the 4 diagnosis JSONs). In rounds 2/3 the Judge re-reviews only in-scope dimensions plus previous-round blocking re-checks; already-pass dimensions reference previous-round conclusions.
 
@@ -445,9 +449,12 @@ This is a skip of a redundant pre-report pass only; it never skips the final phy
 After Step 4, keep the current outputs and both reviews together per round.
 For each review cycle:
   Dispatch Judge and, in full mode, the physical pre-audit in parallel.
-  Proceed only if score >= 90, verdict = pass, no blockers and preflight passed where required.
+  Wait for BOTH results in full mode. Record both completions, including --data '{"audit_mode":"pre_report"}' on preflight start and completion.
+  Run node "$SKILL_PATH/scripts/deep-steps.mjs" review "$RUN_DIR". Resolve missing or stale review events before repair.
+  Proceed only if ready=true, score >= 90, verdict = pass, no blockers and preflight passed where required.
   Stop on the configured repair cap or oscillation. Keep failed results as drafts.
-  Preserve review records before the next attempt. Combine both sets of repair instructions.
+  Archive copies of both decisions and all four diagnostic files under a round-specific path. Do not move or overwrite the current files before repair_spawn.
+  Combine both sets of repair instructions. Require diagnosis.repair_history with the changes and their evidence.
   Log --event repair_spawn --agent main-agent --step diagnostician once and dispatch one focused repair.
   Never use repair_spawn for scoring, physical audits or HTML work. Update the source and all affected claims.
   Recheck CP-5 and repeat both reviews on the revised evidence.
@@ -520,7 +527,7 @@ diagnosis, never a superseded round.
 
 Read `skill://industrial-reporter` and dispatch via `Agent({subagent_type: "reporter", ...})`. **Judge-gated**: proceed only on pass with overall_score ≥90, no blockers and, in full mode, PREFLIGHT_PASS. Exhausting repairs leaves a failed draft.
 
-**Section contract (inline into the dispatch prompt — lint L5 enforces it)**: report.md MUST contain 11 keyword sections — 执行摘要 / 核心证据(对齐图) / 诊断结论 / 证据全景 / 竞争假设(排除逻辑) / 详细推导(推理过程) / 推理链 / 统计(数据统计) / 行动方案(局限) / **改善建议与验证计划** (= the verbatim content of `advisory/chapter.md`; when the step was skipped/failed, a one-line honest disclosure instead) / **历史案例对照（案例回溯）** (= the verbatim content of `case_recall/chapter.md` + the Reporter's own comparison paragraph; when the step was skipped/failed, a one-line honest disclosure instead). Fast mode additionally caps: ≤250 lines, ≤6 embedded figures.
+**Section contract (inline into the dispatch prompt — lint L5 enforces it)**: report.md MUST contain 11 keyword sections — 执行摘要 / 核心证据(对齐图) / 诊断结论 / 证据全景 / 竞争假设(排除逻辑) / 详细推导(推理过程) / 推理链 / 统计(数据统计) / 行动方案(局限) / **改善建议与验证计划** (= the verbatim content of `advisory/chapter.md`; when the step was skipped/failed, a one-line honest disclosure instead) / **历史案例对照（案例回溯）** (= the verbatim content of `case_recall/chapter.md` + the Reporter's own comparison paragraph; when the step was skipped/failed, a one-line honest disclosure instead). Fast mode additionally caps: ≤250 lines, ≤8 embedded figures (limit the plot manifest upstream, retain every listed figure).
 
 **CP-7**: `report.md` + `run_summary.json` exist
 
@@ -610,7 +617,7 @@ Read the `## Enhancement Directive` (ENHANCEMENT_POLICY / ENHANCEMENT_INTENT_HIT
 
 | ENHANCEMENT_POLICY | Action |
 |--------------------|--------|
-| `on` (explicit user request or intent hit) | After baseline Step 9 completes, execute the enhancement chain in the **same run directory**: `node "$PROJECT_ROOT/.claude/skills/industrial-analysis-enhance-auto/scripts/enhance_orchestrator.mjs" --run-dir "$RUN_DIR"`. E0-E1-E6 are all deterministic scripts with zero LLM; reuse the ontology, **never rebuild the baseline**. If E0 reports BLOCKED (baseline artifacts incomplete) → write enhancement_status.json{status:blocked} and close out gracefully, **do not mark the run as failed**. On completion, append-pipeline-event `--event step_complete --step enhance`, and append one line to the end of report.md: "Deep enhancement analysis generated: enhancement/enhanced_analysis.md" |
+| `on` (explicit user request or intent hit) | After baseline Step 9 completes, execute the enhancement chain in the **same run directory**: `node "$PROJECT_ROOT/.claude/skills/industrial-analysis-enhance-auto/scripts/enhance_orchestrator.mjs" --run-dir "$RUN_DIR"`. E0-E1-E6 are all deterministic scripts with zero LLM; reuse the ontology, **never rebuild the baseline**. If E0 reports BLOCKED (baseline artifacts incomplete) → write enhancement_status.json{status:blocked} and close out gracefully, **do not mark the run as failed**. On completion, append-pipeline-event `--event step_complete --step enhance`, and link `enhancement/enhanced_analysis.md` in the final handoff only. Never modify the audited baseline report or its hashes. |
 | `off` | Skip. append-pipeline-event `--event enhance_skipped --data '{"reason":"policy_off"}'` |
 | `auto` no intent hit | Skip. `--event enhance_skipped --data '{"reason":"no_intent"}'`; at the end of the summary, tell the user: "If you need deep enhanced diagnosis (conditional analysis / physics bridging / correlation graph), it can be launched for this run with one click" |
 

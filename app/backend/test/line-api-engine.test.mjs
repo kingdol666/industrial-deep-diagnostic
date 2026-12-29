@@ -369,6 +369,22 @@ test("per-line isolation: a non-member cannot pull or list another line's tool",
   assert.equal(listDataSources().length, 2, 'without a viewer the merged view lists everything');
 });
 
+test('supplementary tables bind the tool label and the exact landed CSV bytes', async (t) => {
+  const api = await listen((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/csv' });
+    res.end('start_time,end_time,code\n2026-06-01 11:10:00,2026-06-01 12:10:00,A\n');
+  });
+  t.after(() => api.close());
+  useSources(t, {
+    batch_times: trendTool(api.url, { name: '批次记录', dataset: { profile: 'table', timezone: 'Asia/Shanghai' }, time_range: null, params: [] }),
+  });
+  const out = await pull({ sourceId: 'batch_times', lineId: LINE });
+  const manifest = JSON.parse(readFileSync(join(PROJECT_ROOT, out.manifest_path), 'utf8'));
+  assert.equal(manifest.tool_name, '批次记录');
+  assert.equal(manifest.rows, 1);
+  assert.equal(manifest.sha256, createHash('sha256').update(readFileSync(join(PROJECT_ROOT, out.data_path))).digest('hex'));
+});
+
 test('incremental: full default window every tick; the watermark only decides duplicates and empty windows', async (t) => {
   const bodies = [];
   let mode = 'steady';

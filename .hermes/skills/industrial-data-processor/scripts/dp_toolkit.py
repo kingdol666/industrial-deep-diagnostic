@@ -11,6 +11,8 @@ This replaces the 3 per-scenario scripts that the data-processor previously wrot
 All column names are passed via CLI — no hardcoded values.
 """
 import json, csv, sys, os, math, argparse
+from datetime import datetime, timezone
+from pathlib import Path
 from statistics import mean, stdev
 
 
@@ -498,6 +500,43 @@ def cmd_anomaly(args):
 
 
 # ── VISUALIZE ──
+def _tested_edges(run, rows):
+    """Only graph tested pairs from this run's primary statistics population."""
+    out = run / '02_processed'
+    edges = json.loads((out / 'causal_evidence_map.json').read_bytes()).get('edges')
+    if not isinstance(edges, list) or not edges:
+        raise ValueError('No tested edges in causal_evidence_map.json')
+    from population_stats import verified_rows, _encode, _sha
+    report = json.loads((out / 'validate_report.json').read_bytes())
+    info = report['statistics_input']
+    population = info['population']
+    if population not in ('raw', 'all', 'steady'):
+        raise ValueError('Unknown statistics population')
+    _, raw, full, selected, _ = verified_rows(run, population)
+    if (rows != full or info['sample_size'] != len(selected or full)
+            or info['input_sha256'] != _sha(_encode(selected) if selected else raw)):
+        raise ValueError('Plot data and current verified statistics do not match')
+    tests = report['correlation']['target_analysis']
+    matched = {}
+    for edge in edges:
+        if not isinstance(edge, dict):
+            continue
+        a, b, method = (edge.get(k) for k in ('from', 'to', 'method'))
+        if (method not in ('pearson', 'spearman') or not isinstance(a, str) or not isinstance(b, str)
+                or a == b or a not in rows[0] or b not in rows[0]
+                or edge.get('population', population) != population):
+            continue
+        pair = tests.get(b, {}).get(method + '_correlations', {}).get(a, {})
+        r, p, n = pair.get('r'), pair.get('p'), pair.get('n')
+        if (pair.get('valid') is not False and type(n) is int and 3 <= n <= info['sample_size'] and edge.get('n', n) == n
+                and all(type(v) in (float, int) for v in (r, p, edge.get('r'), edge.get('p_value')))
+                and -1 <= r <= 1 and 0 <= p <= 1 and edge['r'] == r and edge['p_value'] == p):
+            matched[a, b, method] = (a, b, method, r, p, n)
+    if not matched:
+        raise ValueError('No Pearson or Spearman edges match current target tests and p-values')
+    return population, sorted(matched.values(), key=lambda row: -abs(row[3]))
+
+
 def cmd_visualize(args):
     _check_file(args.data_json, "Data JSON")
     _check_file(args.feature_summary, "Feature Summary")
@@ -513,6 +552,7 @@ def cmd_visualize(args):
 
     os.makedirs(args.output_dir, exist_ok=True)
     plot_records = []
+    skipped = []
 
     # Detect columns from data
     time_col = _detect_time_col(list(rows[0].keys()))
@@ -735,19 +775,37 @@ def cmd_visualize(args):
                         "description": "比较不同产品组内关键工艺参数波动程度，识别是否存在产品特异的大幅度波动异常"
                     })
 
-        # Fig 5: Causal evidence map (simple text-based)
-        fig, ax = plt.subplots(figsize=(10, 6))
-        ax.set_xlim(0, 10); ax.set_ylim(0, 10); ax.axis('off')
-        ax.set_title('Causal Evidence Map', fontsize=12, fontweight='bold')
-        plt.savefig(os.path.join(args.output_dir, 'fig6_causal_evidence_map.png'), dpi=100)
-        plt.close()
-        plot_records.append({
-            "filename": "fig6_causal_evidence_map.png",
-            "file": "fig6_causal_evidence_map.png",
-            "title": "Causal Evidence Map",
-            "plot_type": "physical_cascade",
-            "description": "汇总工艺参数波动、检测指标异常与潜在因果传递链，作为双驱动诊断的结构化入口"
-        })
+        # Fig 6: show measured associations without inferring a causal arrow.
+        name = 'fig6_causal_evidence_map.png'
+        try:
+            population, tested = _tested_edges(Path(args.output_dir).resolve().parent, rows)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            skipped.append(dict(filename=name, reason=str(exc)))
+            print(f'SKIPPED {name}: {exc}')
+        else:
+            shown = tested[:12]
+            fig, ax = plt.subplots(figsize=(11, 2.5 + .52 * len(shown)), layout='constrained')
+            coeffs = [edge[3] for edge in shown]
+            ax.barh(range(len(shown)), coeffs, height=.52,
+                    color=['#146b74' if r >= 0 else '#b75322' for r in coeffs])
+            ax.set_yticks(range(len(shown)), [f'{a} / {b}   ({m})' for a, b, m, *_ in shown])
+            for i, (_, _, _, r, p, n) in enumerate(shown):
+                p_label = f'p={p:.4g}' if p else 'p<0.0001'
+                ax.text(1.02, i, f'{r:+.4f}    {p_label}    n={n}', transform=ax.get_yaxis_transform(), va='center')
+            ax.set_ylim(len(shown) - .25, -.75)
+            ax.set_xlim(-1, 1)
+            ax.set_axisbelow(True)
+            ax.grid(axis='x', color='#d4dce5', lw=.7)
+            ax.spines[['left', 'right', 'top']].set_visible(False)
+            ax.axvline(0, color='#36455a', lw=1)
+            ax.set_xlabel('Correlation coefficient   /   Associations alone cannot establish causality')
+            ax.set_title(f'Tested pairs   |   {population}   |   {len(shown)} of {len(tested)} by absolute coefficient')
+            fig.savefig(os.path.join(args.output_dir, name), dpi=120)
+            plt.close(fig)
+            plot_records.append(dict(filename=name, file=name, title='已检验的参数关联',
+                                     plot_type='top_correlation_bar', figure_type='causal_evidence_map',
+                                     population=population, params=list(dict.fromkeys(v for e in shown for v in e[:2])),
+                                     description='按相关系数绝对值展示已检验的参数对。相关方向无法证明因果方向。'))
 
     except ImportError:
         print("matplotlib not available — skipping visualizations")
@@ -755,13 +813,20 @@ def cmd_visualize(args):
     # plot_verification.py requires a `path` per record (relative to run_dir);
     # output_dir in the pipeline is <run_dir>/03_figures, so basename yields
     # "03_figures/<filename>". Works for any output_dir name.
-    for _p in plot_records:
-        _p.setdefault("path", os.path.join(os.path.basename(args.output_dir), _p["file"]))
-    manifest = {"generated_at": "auto", "total_plots": len(plot_records), "plots": plot_records}
-    with open(os.path.join(args.output_dir, "plot_manifest.json"), 'w') as f:
+    figure_types = {'product_defect_scatter': 'scatter', 'scatter_plot': 'scatter',
+                    'param_defect_aligned': 'temporal_overlay', 'product_timeseries': 'temporal_overlay',
+                    'process_health_timeline': 'trend', 'process_health_stability': 'temporal_overlay'}
+    for priority, plot in enumerate(plot_records, 1):
+        plot['path'] = f"{Path(args.output_dir).resolve().name}/{plot['filename']}"
+        plot['priority'] = priority
+        plot.setdefault('figure_type', figure_types.get(plot['plot_type'], 'other'))
+    stamp = datetime.now(timezone.utc).isoformat()
+    manifest = dict(generated_at=stamp, total_plots=len(plot_records), plots=plot_records, skipped_plots=skipped,
+                    metadata=dict(generated_by='dp_toolkit.py', total_plots=len(plot_records), generation_timestamp=stamp))
+    with open(os.path.join(args.output_dir, "plot_manifest.json"), 'w', encoding='utf-8') as f:
         json.dump(manifest, f, indent=2, ensure_ascii=False)
     captions = {p["file"]: {"title": p["title"], "key_observations": [], "diagnostic_implication": ""} for p in plot_records}
-    with open(os.path.join(args.output_dir, "image_captions.json"), 'w') as f:
+    with open(os.path.join(args.output_dir, "image_captions.json"), 'w', encoding='utf-8') as f:
         json.dump(captions, f, indent=2, ensure_ascii=False)
     print(f"Visualizations: {len(plot_records)} plots → {args.output_dir}")
 

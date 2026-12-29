@@ -4,6 +4,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { REVIEW_POLICY } from '../../../../.claude/shared/scripts/review-cycle.mjs';
 
 const args = process.argv.slice(2);
 const nameIdx = args.indexOf('--name');
@@ -62,6 +63,7 @@ const defaultRunConfig = {
   data_path: '',
   interaction_mode: 'auto',
   run_mode: runMode,
+  review_policy: REVIEW_POLICY,
   ontology: { mode: 'auto', source: null },
   enhancement: { policy: 'auto', intent_hit: false },
   process_description: '',
@@ -144,6 +146,8 @@ fs.writeFileSync(path.join(runDir, '00_input', 'run_config.json'), JSON.stringif
 const logPath = path.join(runDir, '.pipeline_events.jsonl');
 const initEvent = {
   event: 'run_initialized',
+  review_policy: REVIEW_POLICY,
+  run_mode: runMode,
   step: 'setup',
   agent: 'main-agent',
   timestamp: new Date().toISOString(),

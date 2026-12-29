@@ -25,6 +25,7 @@ import { join, resolve, basename } from 'path';
 import { createHash } from 'node:crypto';
 import { currentPreflightPassed, hasFinalEndorsement } from './audit-verdict.mjs';
 import { validateFiles } from './validate.mjs';
+import { checkReviewCycle } from './review-cycle.mjs';
 
 const args = process.argv.slice(2);
 const runDir = args[0];
@@ -459,6 +460,7 @@ function judgeGateIssues() {
   const schema = join(import.meta.dirname, '../schemas/judge_feedback_schema.json');
   const validation = validateFiles(schema, judgePath);
   if (!validation.valid) issues.push('judge schema: ' + JSON.stringify(validation.errors.slice(0,3)));
+  issues.push(...checkReviewCycle(runDir));
   const mode = readJson(join(runDir, '00_input/run_config.json'))?.run_mode;
   if (mode !== 'fast' || manifest.execution_policy?.run_mode === 'full') {
     if (!currentPreflightPassed(runDir)) {
@@ -804,6 +806,11 @@ if (status) {
 }
 
 enforceStepPrerequisites(manifest, inferredStep, eventName, agent, extraData);
+const reviewIssues = checkReviewCycle(runDir, event);
+if (reviewIssues.length) {
+  console.error(JSON.stringify({ok:false, error:'REVIEW_CYCLE_INVALID', issues:reviewIssues}));
+  process.exit(1);
+}
 enforceReporterJudgeGate(inferredStep, eventName, agent);
 enforceCompletionJudgeGate(inferredStep, eventName, status);
 enforceReportRepair();
@@ -910,12 +917,21 @@ if (eventName === 'artifact_check_complete') {
   }
 }
 
+let priorCompletion;
 if (eventName === 'run_completed') {
+  // The finalizer and the dispatcher may retry with different step names.
+  // Only reuse a receipt after all current delivery gates have passed.
+  if (manifest.status === 'completed' && agent === 'main-agent' && !event.errors && (!event.status || event.status === 'PASS')) {
+    const { events, corruptLines } = readEventsFile(logPath);
+    const last = events.findLast(e => ['run_initialized','repair_spawn','report_repair','run_failed','run_completed'].includes(e.event));
+    if (!corruptLines && last?.event === 'run_completed' && last.agent === agent && last.timestamp &&
+        !last.errors && (!last.status || last.status === 'PASS')) priorCompletion = last;
+  }
   manifest.status = 'completed';
   const presentStep = getStepRecord(manifest, 'present');
   if (presentStep) {
     presentStep.status = 'completed';
-    presentStep.completed_at = event.timestamp;
+    presentStep.completed_at = priorCompletion?.timestamp || event.timestamp;
     presentStep.last_event = eventName;
   }
 }
@@ -934,8 +950,11 @@ if (eventName.startsWith('clarification_')) {
   }
 }
 
-manifest.updated_at = event.timestamp;
-fs.appendFileSync(logPath, `${JSON.stringify(event)}\n`);
+if (!priorCompletion) {
+  manifest.updated_at = event.timestamp;
+  fs.appendFileSync(logPath, `${JSON.stringify(event)}\n`);
+}
 writeJson(manifestPath, manifest);
 
-console.log(JSON.stringify({ ok: true, log_path: logPath, manifest_path: manifestPath, event }, null, 2));
+console.log(JSON.stringify({ ok: true, log_path: logPath, manifest_path: manifestPath,
+  event: priorCompletion || event, ...(priorCompletion ? { duplicate: true } : {}) }, null, 2));

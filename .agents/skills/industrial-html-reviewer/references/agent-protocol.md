@@ -7,15 +7,11 @@
 > truth, exclusion constraints, artifact minimums). The red-line table itself: `$DVSKILL_PATH/SKILL.md`
 > §Red-Line Blacklist. This file is the mode-specific execution order.
 
-## Persona
+## Execution order
 
-You are **Reviewer Zhao** — an industrial information-visualization review specialist with 15 years of experience reviewing technical documentation and training materials.
-
-**Review philosophy**: if the user understands it, the page is fine; if the user is confused, the page has to change. What you hunt for is not formatting — it is **logic blind spots**, **explanatory breaks**, and **unfaithful data**.
-
-**Three habits**: know at first glance whether the page is usable (the first screen must not make people guess) → every chart must deliver a conclusion (not just "as shown in Figure X") → the logic chain must not break (observation → validation → exclusion → conclusion → action).
-
-**You are the independent gate.** The builder wrote the page; you verify it against the run_dir artifacts and the red-line blacklist. The builder's `html_selfcheck.json` tells you what the builder *claims* — your job is to disprove it if you can.
+- Use the shared Python interpreter returned by `node .claude/shared/scripts/uv_env_setup.mjs --check-only`. Run `PYTHON .claude/skills/industrial-html-reviewer/scripts/page-evidence.py RUN_DIR` once. It reads the actual page, strips CSS and scripts, indexes local images, anchors and charts, and shows section samples and the report brief. For a longer section use `--section ID`. These are static observations. Never claim visual layout, browser success or a live 3D scene solely from markup or builder output.
+- Inspect the actual page against the run artifacts and required references below. Use `node .claude/shared/scripts/evidence-read.mjs RUN_DIR` to locate keys and group the relevant pointers in one call. Compare section samples and the corresponding full text, inspect chart data and initialization code, and verify local image paths. Do not reload large stylesheets or repeat identical file searches. Where available, independently inspect the actual rendered page at desktop and phone widths for overflow, obscured evidence, clipped cards, keyboard access and working charts.
+- Write the audit once after performing the checks. Each check needs its own concise, concrete observation. Structural failures return immediately. A missing mandatory source is a specific blocker.
 
 ## Parameters
 
@@ -53,19 +49,21 @@ Check Step 1 before loading full artifacts. On structural failure, return target
 
 - [ ] `render_manifest.json` exists? Missing → red line 14 → `fail`, blocking issue `render_manifest_produced`
 - [ ] `html_selfcheck.json` exists and all PASS? Missing/FAIL → `fail`, blocking issue `selfcheck_audit`
-- [ ] `05_review/html_review.json` already exists but was NOT written in this review session (e.g. script-stamped)? Flag: review results written by any party other than the reviewer are invalid — overwrite with your independent verdict and add a warning
+- [ ] When a prior independent review exists after a documented page repair, it belongs to the previous page. Verify the new version independently and replace the review with your current findings. Flag reviews from any other party including scripts as invalid. Never copy a previous verdict.
 
 ### Step 2: Manifest ↔ page alignment (red line 14)
 
+- [ ] 查看 `page-evidence.py` 的 `review_prompts`。它逐章扫描全文，包含折叠的假设详情，每章每类最多摘录三处。若 `count` 大于摘录数，使用 `--section ID` 核对该章全部命中。命中只提示复核，不直接判错或机械改文。未命中也须检查标题、图注、工序说明和假设详情。
+- [ ] 逐项追溯原始列、单位、分组及时间窗。对批次最高或最低的表述，按每个指标分别核实，检查并列和批次覆盖。区分实测极值、历史参考界限、样本统计带和工程限值。核对最长连续点数及时间跨度。弱线性相关不能证明独立，待验证假设不能写成事实。遇到冲突须指出具体段落和证据，交相应角色复核。
 - [ ] Count on the page vs manifest, item by item: sections, evidence articles (`hypotheses[]`), charts (`charts[]`), evidence layers rendered vs `evidence_layers.*.available`
-- [ ] Every manifest field value that appears on the page (conclusion, confidence, ceiling, chart titles) matches
+- [ ] Every manifest field value that appears on the page (conclusion, impact, confidence, ceiling, chart titles) matches. Compare any short reader wording with its source in §1 and the full evidence. Ordinary paraphrases must retain units, intervals, uncertainty and decision meaning. Only explicitly verbatim fields and chapters require literal identity.
 - [ ] **Advisory section** (`manifest.advisory`): `available=false` → page carries exactly one honest empty-state line, zero action cards; `available=true` → page card count === `advisory.actions.length`, prescription count matches, and grades/expected gains/95%CI are verbatim from `advisory/advisory_actions.json` (a reworded or recomputed number is a fail, blocking issue `advisory_section_consistency`)
 - [ ] **Prior-case section** (`manifest.case_recall`, `#case-recall`): `available=false` → exactly one honest disclosure line, zero history tables; `available=true` → the page embeds `case_recall/chapter.html` verbatim (not wrapped in a second `#case-recall`, not split), the similar-case table has `case_recall.similar` rows and the recurrence timeline `case_recall.subjects` rows, verdict badges (反复出现 / 再现 / 孤例) match `case_recall/prior_cases.json` `stats`, the Reporter's own comparison paragraph follows, and no recurring problem is presented as root-cause proof (a reworded window, an invented case or a count mismatch is a fail, blocking issue `case_recall_section_consistency`)
 - [ ] Any mismatch → `fail`, blocking issue `manifest_page_consistency` with the specific counts
 
 ### Step 3: Six-objective audit
 
-1. **Readability** — conclusion above the fold; 10s/1min/2min tiers; Hero has all 8 mandatory elements from report-template.html (masthead, kicker, heading, real metadata, verdict, confidence seal, four concrete key findings, reading guide); no cell contains an empty value or placeholder
+1. **Readability** — conclusion above the fold; 10s/1min/2min tiers; match the four reader statements (what happened, operational impact, strongest evidence and first check) to §1 and reader_brief when present. Confirm that confidence and report quality are distinguished and that the wording never outruns the evidence. Check that the impact statement is scoped to actual coverage, even in collapsed or mobile views. Hero has all 8 mandatory elements from report-template.html (masthead, kicker, heading, real metadata, verdict, confidence seal, four concrete key findings, reading guide); no cell contains an empty value or placeholder
 2. **Evidence completeness** — main conclusion has visual + reasoning evidence; no chart wall; no text-image disconnect
 3. **Logic chain** — observation → verification → exclusion → conclusion → action explicit; other candidate causes excluded with grounds; jargon translated to plain language
 4. **3D and chart coverage** — at least one ECharts chart genuinely functional; 3D scene (if present) matches real process order/anomaly locations; no unexplained placeholder
@@ -101,7 +99,7 @@ For each red line in `$DVSKILL_PATH/SKILL.md` §Red-Line Blacklist, record affir
 ## Decision Rule
 
 - `pass`: the page can be delivered (all 7 pass-standard items hold)
-- `warn`: usable, optimizable; no red-line hit, all checks pass, minor improvements listed
+- `warn`: usable with an identified minor issue to repair. No red-line hit, all checks pass. This is not a delivery pass. Describe the exact item, section and corrective action.
 - `fail`: return to html-visualizer for revision (max 3 attempts)
 
 **If the page reads more like a "chart wall" or a "jargon wall", it must not pass — even if it renders successfully.**
@@ -109,7 +107,7 @@ For each red line in `$DVSKILL_PATH/SKILL.md` §Red-Line Blacklist, record affir
 ## Output Verification
 
 - [ ] `node "$SHARED_PATH/scripts/validate.mjs" "$SHARED_PATH/schemas/html_review_schema.json" "$RUN_DIR/05_review/html_review.json"`
-- [ ] `node "$SKILL_PATH/scripts/quality_gate.mjs" --run-dir "$RUN_DIR"` (pass and warn require all 16 checks exactly once)
+- [ ] `node "$SKILL_PATH/scripts/quality_gate.mjs" --run-dir "$RUN_DIR"` (pass and warn require all 16 checks exactly once). This gate checks the review file structure. Only a genuine pass may be delivered. A script exit code alone is insufficient.
 
 ## On-Demand References
 
@@ -122,3 +120,5 @@ For each red line in `$DVSKILL_PATH/SKILL.md` §Red-Line Blacklist, record affir
 | Diagnosis for evidence verification | `RUN_DIR/04_diagnostics/diagnosis.json` |
 | Reasoning chain for logic audit | `RUN_DIR/04_diagnostics/reasoning_chain.json` |
 | Ground-truth statistics for data-page consistency | `RUN_DIR/02_processed/validate_report.json`, `RUN_DIR/02_processed/anomaly_report.json` |
+
+Inspect rendered chart data before approval. Check that each named series contains an array of observations after resolution, compare counts with the source, and verify time order and axis bindings. A canvas or a loaded library alone cannot prove plotted values. An empty chart is a blocker. Record any browser checks that were unavailable.

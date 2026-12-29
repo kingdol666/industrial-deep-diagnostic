@@ -217,9 +217,13 @@ if __name__ == '__main__':
     parser.add_argument('--population', required=True, choices=['steady', 'all', 'raw'])
     parser.add_argument('--time-col')
     parser.add_argument('--group-col')
+    parser.add_argument('--batch-offset', help='Confirmed plant offset for supplemental start_time/end_time tables')
     parser.add_argument('--difference', nargs=2, action='append', default=[], metavar=('FROM', 'TO'))
     args, rest = parser.parse_known_args()
     try:
+        if args.batch_offset:
+            from batch_windows import publish
+            publish(args.run_dir.resolve(), args.batch_offset)
         run_population(args.run_dir.resolve(), args.population, rest, args.time_col, args.group_col, args.difference)
-    except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, csv.Error, OverflowError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))

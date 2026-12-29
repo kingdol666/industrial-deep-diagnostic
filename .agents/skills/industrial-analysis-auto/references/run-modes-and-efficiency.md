@@ -8,7 +8,7 @@
 | # | Cut in fast | Rationale | Scope |
 |---|-------------|-----------|:-----:|
 | 1 | Data-processor performs the pre-profile in Step 3 | A separate Step 2P is used only in full mode for >20K rows | fast only |
-| 2 | Step 3.5 VLM: only CRITICAL-priority plots, cap 4; skip entirely if no vision model | VLM is L4 evidence, judge discounts it anyway | fast only |
+| 2 | Step 3.5 VLM: only plots with `vlm_priority=MANDATORY`, cap 4; skip entirely if no vision model | VLM is L4 evidence, judge discounts it anyway | fast only |
 | 3 | Step 5b pre-report audit SKIPPED — CP-8 final audit remains the sole physical gate | pre-audit + final audit overlap heavily on small runs | fast only |
 | 4 | Plot budget ≤8 (trend overlay / dual-axis compensation / stratified scatter / CCF window / correlation robustness / causal evidence + 2 free) | 18 plots burned 12 min; 6 carry the reasoning | fast only |
 | 5 | Reuse verified statistics for the exact population, units, lag and scope, with source paths | Compute missing discriminators and independently check material claims | both modes |

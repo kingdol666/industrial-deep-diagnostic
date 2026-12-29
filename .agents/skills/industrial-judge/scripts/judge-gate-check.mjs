@@ -6,6 +6,7 @@
 
 import fs from 'fs';
 import { join } from 'path';
+import { scoreIssue, REVIEW_POLICY } from '../../../../.claude/shared/scripts/review-cycle.mjs';
 
 const args = process.argv.slice(2);
 const runDir = args[0];
@@ -63,6 +64,10 @@ if (!exists('05_review/judge_feedback.json')) {
     });
   } else {
     const score = asScore(judge.overall_score ?? judge.score ?? judge.judge_score);
+    if (exists('00_input/run_config.json') && readJson('00_input/run_config.json').review_policy === REVIEW_POLICY) {
+      const message = scoreIssue(judge);
+      if (message) issues.push({code:'JUDGE_SCORE_MISMATCH', severity:'critical', message});
+    }
     const verdict = typeof judge.verdict === 'object' ? judge.verdict?.verdict : judge.verdict;
     const blockingIssues = blockingCount(judge.blocking_issues);
     const reasoningBlocking = blockingCount(judge.reasoning_chain_audit?.blocking_issues);

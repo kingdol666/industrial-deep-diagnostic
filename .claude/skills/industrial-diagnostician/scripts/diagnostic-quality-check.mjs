@@ -7,6 +7,7 @@
 
 import fs from 'fs';
 import { join } from 'path';
+import { REVIEW_POLICY } from '../../../../.claude/shared/scripts/review-cycle.mjs';
 
 const runDir = process.argv[2];
 
@@ -51,6 +52,13 @@ const judge = readJson('05_review/judge_feedback.json', {});
 const ontology = readJson('01_ontology/ontology.json', {});
 
 const issues = [];
+if (readJson('00_input/run_config.json')?.review_policy === REVIEW_POLICY) {
+  const repairs = readJson('run_manifest.json')?.pipeline?.repair_spawn_count || 0;
+  if (repairs > 0 && !nonEmptyArray(diagnosis.repair_history)) {
+    addIssue(issues, 'critical', 'MISSING_REPAIR_HISTORY',
+      '返诊后必须在 diagnosis.repair_history 数组中保留返诊轮次、原问题、修订内容及证据路径。');
+  }
+}
 const surviving = diagnosis.hypotheses?.surviving || [];
 const eliminated = diagnosis.hypotheses?.eliminated || [];
 const dt = diagnosis.diagnosis_type || 'UNKNOWN';
@@ -142,8 +150,11 @@ if (cHypIds.length === 0) {
   for (const surv of surviving) {
     const hid = surv.id;
     if (hid && !cBreakdown[hid]) {
-      addIssue(issues, 'warning', `CONFIDENCE_H${hid}_MISSING`,
+      addIssue(issues, 'critical', `CONFIDENCE_H${hid}_MISSING`,
         `假设 ${hid} 在 diagnosis 中存活但 confidence_breakdown 中没有对应条目。`);
+    } else if (hid && surv.confidence !== cBreakdown[hid].confidence_score) {
+      addIssue(issues, 'critical', 'SURVIVING_CONFIDENCE_MISMATCH',
+        `假设 ${hid} 在 diagnosis 和 confidence 中的置信度不一致，请核对五因素及上限后同步。`);
     }
   }
   for (const [hid, entry] of Object.entries(cBreakdown)) {

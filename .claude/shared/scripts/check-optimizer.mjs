@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Read-only check of the final audit before starting HTML generation.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { summaryDrift } from '../../skills/industrial-reporter/scripts/report-content.mjs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hasFinalEndorsement } from './audit-verdict.mjs';
 
-// Finalize 5d checks content separately from the inventory's ENDORSED check.
+// Shared by CP-8 and finalization, including the report summary cross-check.
 export function checkOptimizerContent(markdown) {
   const content = markdown.toLowerCase();
   const patterns = [
@@ -37,7 +38,21 @@ export function checkOptimizerFile(runDir) {
   } catch (err) {
     return { ...checkOptimizer(''), reasons: [`optimizer.md: ${err.code || err.message}`] };
   }
-  return checkOptimizer(markdown);
+  const result = checkOptimizer(markdown);
+  const summary = join(runDir,'run_summary.json');
+  if (!existsSync(summary)) return result;
+  try {
+    const data = JSON.parse(readFileSync(summary,'utf8'));
+    if (data.reader_brief) {
+      const plots = JSON.parse(readFileSync(join(runDir,'03_figures/plot_manifest.json'),'utf8')).plots;
+      const drift = summaryDrift(readFileSync(join(runDir,'report.md'),'utf8'), data, plots);
+      if (drift.length) result.reasons.push('Stale run_summary.json (' + drift.join(', ') +
+        '). Return to reporter. Run finish-report.mjs RUN_DIR, pre_audit_lint.mjs and independent final audit again.');
+    }
+  } catch (err) {
+    result.reasons.push('Cannot verify report summary: ' + err.message);
+  }
+  return {...result,ok:result.reasons.length===0};
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

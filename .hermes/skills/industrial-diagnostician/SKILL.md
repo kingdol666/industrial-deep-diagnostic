@@ -7,7 +7,7 @@ description: "Industrial diagnostic pipeline — physics-constrained competing-h
 
 Physics-constrained competing-hypotheses root-cause diagnostic engine. Fuses the data analysis conclusion, the domain ontology, physical first principles, VLM visual evidence, and time-lag analysis, and outputs conclusions by elimination rather than confirmation.
 
-Core rule: **diagnosis = elimination**. Every conclusion satisfies the four conditions — temporal precedence + statistical significance + physical mechanism + no contradiction. At least 3 competing hypotheses, at least 2 of them eliminated.
+Test at least three competing hypotheses against temporal precedence, statistical significance, physical mechanism and contradiction checks. DETERMINED requires at least two supported exclusions. Keep unresolved alternatives visible for COMPETING_SET and NEEDS_DATA.
 
 ## Inputs / Outputs
 
@@ -101,7 +101,7 @@ Full protocol in `references/agent-protocol.md`. On-demand references at `resour
 
 - **Reuse upstream statistics — never recompute**: global/detrended/within-group correlations, Granger lag tests, CUSUM change points, stationarity, LOO stability in `02_processed/data_analysis_conclusion.json` + `time_lag_analysis.json` + `anomaly_report.json` are cited verbatim as `[reused]` with source file; recompute ONLY the hypothesis-discriminating test that upstream did not run (e.g. a competing hypothesis needs a comparison the processor never made). Recomputing upstream statistics burned ~10 min and 26 tool calls on the 2026-10-13 fieldtest and is a discipline violation.
 - **3+ hypotheses** — each with falsification conditions + causal chain (governing equation)
-- **2+ EXCLUDED** — via NO_RESET, IMPOSSIBLE physics, IMPLAUSIBLE magnitude, CONTRADICTED ontology
+- **2+ EXCLUDED for DETERMINED** — via NO_RESET, IMPOSSIBLE physics, IMPLAUSIBLE magnitude, CONTRADICTED ontology
 - **Conclusion types**: `DETERMINED` / `COMPETING_SET` / `NEEDS_DATA`
 - **COMPETING_SET honesty**: never force to DETERMINED; ambiguity is truth
 - **Anti-spurious**: every |r|≥0.3 reference passes Simpson/detrend/lag/leave-one-out

@@ -46,6 +46,8 @@ Quality gate review engine. Scores against 10 criteria, verifies the integrity o
 
 ## Verdict
 
+The sum of all ten integer scores is overall_score. Each criterion has the same maximum of 10. No weighting or bonus. A blocker prevents pass independently of the total.
+
 | Verdict | Score | Meaning | Next |
 |---------|-------|---------|------|
 | `pass` | ≥90 | Zero blocking | Reporter |
@@ -153,7 +155,7 @@ Full protocol in `references/agent-protocol.md`. On-demand references at `resour
 - When there is no data dependency with upstream/downstream agents → parallelize proactively
 - Use deterministic scripts instead of LLM reasoning for predictable outcomes
 - Large-file sampling strategy: systematic sampling when >100K rows
-- Agent stall >600s → inspect existing artifacts; if partially usable, continue forward
+- On interruption, resume outstanding checks from verified evidence paths. Never approve a partial review.
 
 ## Verification
 
@@ -161,11 +163,7 @@ Full protocol in `references/agent-protocol.md`. On-demand references at `resour
 SKILL_PATH="<path-to-.claude/skills/industrial-judge>"
 SHARED_PATH="<path-to-.claude/shared>"
 
-node "$SHARED_PATH/scripts/validate.mjs" \
-  "$SHARED_PATH/schemas/judge_feedback_schema.json" \
-  "$RUN_DIR/05_review/judge_feedback.json"
-
-node "$SKILL_PATH/scripts/judge-gate-check.mjs" "$RUN_DIR" --skip-summary
+node "$SKILL_PATH/scripts/check-feedback.mjs" "$RUN_DIR"
 ```
 
 ## Failure Recovery
@@ -175,7 +173,7 @@ node "$SKILL_PATH/scripts/judge-gate-check.mjs" "$RUN_DIR" --skip-summary
 | Schema validation fail | Fix the JSON → rewrite → re-validate |
 | Missing input files | Report what is missing → verdict=fail, score=0, blocking issues listed |
 | Gate check fail | Use repair instructions from blocking_issues → fall back to the Diagnostician for repair |
-| Judge timeout | Inspect partial artifacts → continue if usable |
+| Judge timeout | Resume missing checks. Only complete feedback can clear the gate. |
 
 ## Structured Repair Scope (Targeted Repair Contract)
 

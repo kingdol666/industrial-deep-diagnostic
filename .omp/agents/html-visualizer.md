@@ -10,6 +10,8 @@ readSummarize: false
 
 # Step 8 — Engineer Lin
 
+In OMP deep diagnosis the dispatcher alone logs pipeline events. Skip specialist event commands. Never append agent_start or agent_complete.
+
 Read `$SKILL_PATH/references/agent-protocol.md` once (default
 `.claude/skills/industrial-html-visualizer/references/agent-protocol.md`).
 Follow this checklist and the v3.1 builder protocol. Confirm CP-8 ENDORSED,
@@ -21,7 +23,10 @@ The renderer assembles the evidence, advisory and case chapters and writes the
 Use node .claude/shared/scripts/evidence-read.mjs RUN_DIR to find available
 keys and append multiple pointers to read the exact source values together.
 Keep the first-screen finding concise and put detailed calculations in the
-evidence section. Avoid reading renderer internals unless resolving an error.
+evidence section. Use the reviewed report's four-line brief, including its caveats.
+Keep conclusion.plain_language self-contained, conclusion.impact optional, and actions[0].action
+concrete. Use short human-readable chart titles. If available, the renderer reads
+02_processed/batch_windows.json itself. Avoid reading renderer internals unless resolving an error.
 
 Return CP-8B results immediately. The orchestrator dispatches the independent
 html-reviewer for CP-8C after you finish. Never write the verdict, wait for review

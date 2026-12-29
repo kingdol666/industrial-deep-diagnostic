@@ -40,8 +40,8 @@
 - Can conclusion / location / action be known within 10 seconds?
 - Can the strongest evidence and the exclusion logic be known within 1 minute?
 - Can how the conclusion was reached be known within 2 minutes?
-- Hero has all 8 mandatory elements (`.hero-bar`, `.display`, `.hero-lede`, `.hero-meta` ≥5 items,
-  `.key-findings` 4 cells with concrete values, reading-guide caption); no empty value or placeholder.
+- Hero has all 8 mandatory elements (`.hero-bar`, `.display`, `.hero-lede`, the available scope in the location section,
+  `.key-findings` 4 cells with concrete values, reading-guide caption); no empty value or placeholder. In the deep renderer the reading guide links to each section and the four detailed key cells are under 完整判据. Check the concise four-line brief against report.md. Check the separate confidence and quality scores. Verify each optional batch timeline with its own source and ensure the labels retain any gaps.
 - Is every statistical term followed immediately by a plain-language translation?
 
 ### 2. Evidence completeness

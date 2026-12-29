@@ -128,7 +128,7 @@ Full protocol in `references/agent-protocol.md`. On-demand references at `resour
 | PRE | `PREFLIGHT_NEEDS_REPAIR` | Repairable issues | Repair the diagnosis with repair_instruction |
 | PRE | `PREFLIGHT_BLOCKED` | Physical logic defect | Trigger the repair loop |
 | FINAL | `ENDORSED` | Physical logic solid | Proceed to Step 8 (HTML) |
-| FINAL | `CONDITIONAL` | Repairable issues exist | Fix, then proceed to Step 8 |
+| FINAL | `CONDITIONAL` | Repairable issues exist | Correct and obtain a fresh ENDORSED before Step 8 |
 | FINAL | `REJECTED` | Fundamental defect | Trigger the repair loop (D→J→R→R) |
 
 ## Data Truth Mandate
@@ -158,29 +158,18 @@ Full protocol in `references/agent-protocol.md`. On-demand references at `resour
 |Data limitations|Sampling rate/noise/missing extremes/range restrictions|
 |Model assumptions|Linear approximation/steady-state assumption/distribution assumptions|
 |Uncontrolled confounders|Explicitly list potential confounding variables that cannot be controlled|
-|Conclusion confidence intervals|Label every conclusion with confidence ± error margin|
+|Conclusion confidence intervals|Separate confidence from uncertainty intervals. Report intervals only where supported.|
 
 ## Efficiency — Parallel Execution
 
-- When there is no data dependency with upstream/downstream agents → parallelize proactively
+- Only the PRE review runs in parallel with the Judge. Batch checks within one review.
 - Use deterministic scripts instead of LLM reasoning for predictable outcomes
 - Large-file sampling strategy: systematic sampling when >100K rows
 - Agent stall >600s → inspect existing artifacts; if partially usable, continue forward
 
 ## Verification
 
-```bash
-SKILL_PATH="<path-to-.claude/skills/industrial-physical-auditor>"
-SHARED_PATH="<path-to-.claude/shared>"
-
-# PRE_REPORT_AUDIT
-test -f "$RUN_DIR/05_review/optimizer_preflight.md"
-grep -Eq "PREFLIGHT_PASS|PREFLIGHT_NEEDS_REPAIR|PREFLIGHT_BLOCKED" "$RUN_DIR/05_review/optimizer_preflight.md"
-
-# FINAL_AUDIT
-test -f "$RUN_DIR/optimizer.md"
-grep -Eq "ENDORSED|CONDITIONAL|REJECTED" "$RUN_DIR/optimizer.md"
-```
+Use the exact PRE or FINAL layout in `references/agent-protocol.md` Step 5. Preserve an explicit physical verification section even for a corrected report. Before HTML, run `node .claude/shared/scripts/check-optimizer.mjs RUN_DIR`. A non-endorsement or missing evidence stops delivery.
 
 ## Quality gate
 

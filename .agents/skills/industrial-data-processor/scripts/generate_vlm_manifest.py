@@ -110,6 +110,9 @@ def main():
         import os as _os
         _fig_dir = os.path.join(run_dir, '03_figures')
         _known = {p.get('filename', p.get('file', '')) for p in pm.get('plots', [])}
+        # A rerun can leave an older PNG on disk. Never re-register a plot
+        # that its producer explicitly skipped for the current inputs.
+        _known.update(p['filename'] for p in pm.get('skipped_plots', []) if isinstance(p, dict) and 'filename' in p)
         for _png in sorted(_os.listdir(_fig_dir)):
             if _png.lower().endswith('.png') and _png not in _known:
                 pm.setdefault('plots', []).append({
@@ -122,6 +125,12 @@ def main():
         pass
     for plot in pm.get('plots', []):
         filename = plot.get('filename', plot.get('file', ''))
+        if filename and Path(filename).name == filename and (Path(fig_dir) / filename).is_file():
+            if not plot.get('path'):
+                plot['path'] = '03_figures/' + filename
+            plot.setdefault('filename', filename)
+            plot.setdefault('figure_type', 'temporal_overlay' if 'temporal_overlay' in filename else 'other')
+            plot.setdefault('priority', 2)
         title = plot.get('title', '')
         plot_type = plot.get('plot_type', plot.get('type', ''))
         params = plot.get('params', [])
@@ -180,6 +189,11 @@ def main():
     # Add timestamp
     from datetime import datetime, timezone
     vlm_manifest['generated_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    pm['total_plots'] = len(pm['plots'])
+    metadata = pm.setdefault('metadata', {})
+    metadata.setdefault('generated_by', 'generate_vlm_manifest.py')
+    metadata.setdefault('generation_timestamp', vlm_manifest['generated_at'])
+    metadata['total_plots'] = len(pm['plots'])
     
     # Write vlm_input_manifest.json
     manifest_path = os.path.join(fig_dir, 'vlm_input_manifest.json')
