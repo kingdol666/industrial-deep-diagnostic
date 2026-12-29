@@ -11,6 +11,7 @@
 | AC2 | Page absent → exit 2 `undetermined` (Step 8 has not run) | `run_tests.py absent` | 2/2 assertions PASS |
 | AC3 | Corrupt page → exit 3 `gate_fail`: no title, truncated <5120B, unbalanced `<script>` tags | `run_tests.py corrupt` | 3/3 assertions PASS |
 | AC4 | Bad invocation (no `--run-dir`/`--html`) → exit 1 `hard_error` | `run_tests.py hard_error` | 1/1 assertion PASS |
-| AC5 | Full battery | `run_tests.py` | `[TESTS] 8/8 passed — ALL GREEN` |
+| AC5 | Manifest rendering, isolated chart data, current chapters and fallback | `run_tests.py render` | 8/8 assertions PASS |
+| AC6 | Full battery | `run_tests.py` | `[TESTS] 16/16 passed — ALL GREEN` |
 
 Exit-code contract: `0 ok | 1 hard error | 2 undetermined (artifact absent) | 3 gate-fail`.

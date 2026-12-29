@@ -2,6 +2,7 @@
 // human review into the shared-capable experience assets, and scene→line
 // ownership for the ontology store fallback.
 import { randomUUID } from 'node:crypto';
+import { readIndex } from '../../../../.claude/shared/scripts/ontology_store.mjs';
 import { db } from '../db/database.mjs';
 import { requireLineAction } from './production-line.service.mjs';
 import { getReview } from './human-review.service.mjs';
@@ -51,16 +52,33 @@ export function registerSceneLine(actor, sceneKey, lineId, source = 'manual') {
   return stmtsScene().get.get(key);
 }
 
-/** True when the run's line may read this scene via the store fallback. */
-export function sceneVisibleToLine(sceneKey, lineId) {
+// The publisher may derive its scene from ontology.scene.name, while the
+// backend claims run.scene_name. Resolve such aliases only from a matching
+// backend run id AND workspace, never from an agent-supplied line id.
+export function ontologySceneOwners(entries = readIndex().entries) {
+  const owners = new Map(db.prepare('SELECT scene_key, line_id FROM ontology_scene_lines').all()
+    .map(({ scene_key, line_id }) => [scene_key, line_id]));
+  const lookup = db.prepare('SELECT line_id, workspace_path FROM diagnostic_runs WHERE run_id = ?');
+  for (const { scene_key: key, built_from_run: origin } of entries) {
+    const id = /_iddline_([a-z0-9]+)$/i.exec(origin)?.[1];
+    if (!id) continue;
+    const row = lookup.get(id);
+    const owner = row?.workspace_path?.split(/[\\/]/).at(-1) === origin ? row.line_id : null;
+    // An unresolved line workspace or conflicting versions must never turn
+    // into a public legacy scene or compete in a fingerprint lookup.
+    owners.set(key, owners.has(key) && owners.get(key) !== owner ? null : owner);
+  }
+  return owners;
+}
+
+/** Legacy scenes are available by explicit selection, never by header alone. */
+export function sceneVisibleToLine(sceneKey, lineId, { owners, allowLegacy = true } = {}) {
   try {
-    const row = stmtsScene().get.get(String(sceneKey || ''));
-    // Unowned (legacy) scenes stay visible for backward compatibility; owned
-    // scenes are visible only to their line.
-    return !row || row.line_id === lineId;
+    const index = owners || ontologySceneOwners();
+    if (!index.has(sceneKey)) return allowLegacy;
+    return Boolean(lineId) && index.get(sceneKey) === lineId;
   } catch {
-    // Missing table (legacy/isolated schema) → treat as unowned.
-    return true;
+    return false;
   }
 }
 

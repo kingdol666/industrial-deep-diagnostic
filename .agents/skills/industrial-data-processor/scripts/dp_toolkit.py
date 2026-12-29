@@ -2,7 +2,7 @@
 """Data Processor Toolkit — pre-built operations for data-processor agent.
 
 Usage:
-    uv run python dp_toolkit.py preprocess <data.csv> <output_dir> [--group-col G]
+    uv run python dp_toolkit.py preprocess <data.csv> <output_dir> [--group-col G] [--time-col T] [--prepare-stats]
     uv run python dp_toolkit.py anomaly <cleaned_data.json> <output_dir> [--window N] [--data-view-mode MODE]
     uv run python dp_toolkit.py visualize <cleaned_data.json> <feature_summary.json> <anomaly_report.json> <output_dir> \\
         [--target-cols A,B] [--key-params A,B] [--group-col G] [--data-view-mode MODE]
@@ -120,28 +120,43 @@ def _check_file(path, label):
 # ── PREPROCESS ──
 def cmd_preprocess(args):
     _check_file(args.data_csv, "Data CSV")
-    with open(args.data_csv, newline='', encoding='utf-8') as f:
+    with open(args.data_csv, newline='', encoding='utf-8-sig') as f:
         reader = csv.DictReader(f)
         rows = list(reader)
     col_names = reader.fieldnames or []
+    if not rows:
+        sys.exit("ERROR: empty dataset (0 rows). Cannot preprocess.")
+    for name in (args.time_col, args.group_col):
+        if name and name not in col_names:
+            sys.exit(f"ERROR: column not found: {name}")
+    if args.prepare_stats:
+        from pathlib import Path
+        if Path(args.output_dir).name != '02_processed':
+            sys.exit("ERROR: --prepare-stats requires <run_dir>/02_processed")
+        if len(set(col_names)) != len(col_names) or any(None in r or None in r.values() for r in rows):
+            sys.exit("ERROR: duplicate headers or inconsistent CSV row width")
+    os.makedirs(args.output_dir, exist_ok=True)
 
     report = {"total_rows": len(rows), "total_columns": len(col_names),
               "missing_values": {"total_missing": 0}, "outliers_iqr": {},
               "time_sorted": True}
 
     # Check time column
-    time_col = _detect_time_col(col_names)
+    time_col = args.time_col or _detect_time_col(col_names)
     group_col = _detect_group_col(col_names, args.group_col)
     if time_col:
-        timestamps = [r[time_col] for r in rows]
+        numeric_time = all(_safe_float(row[time_col]) is not None for row in rows)
+        def time_key(row):
+            return float(row[time_col]) if numeric_time else row[time_col] or ''
+        timestamps = [time_key(r) for r in rows]
         report["time_sorted"] = all(timestamps[i] <= timestamps[i+1] for i in range(len(timestamps)-1))
         if group_col:
-            rows.sort(key=lambda r: ((r.get(group_col) or ''), (r.get(time_col) or '')))
+            rows.sort(key=lambda r: ((r.get(group_col) or ''), time_key(r)))
             report["sorted_strategy"] = f"group_then_time:{group_col}+{time_col}"
         else:
-            rows.sort(key=lambda r: (r.get(time_col) or ''))
+            rows.sort(key=time_key)
             report["sorted_strategy"] = f"time_only:{time_col}"
-        timestamps = [r[time_col] for r in rows]
+        timestamps = [time_key(r) for r in rows]
         report["time_sorted_after_preprocess"] = all(timestamps[i] <= timestamps[i+1] for i in range(len(timestamps)-1))
     else:
         report["sorted_strategy"] = "original_row_order_no_time_column"
@@ -193,7 +208,7 @@ def cmd_preprocess(args):
             try:
                 r[col_name] = str(float(r[c]) - baselines[c])
             except: pass
-        if col_name in rows[0]:
+        if any(col_name in r for r in rows):
             report["derived_features"] = report.get("derived_features", []) + [col_name]
 
     # Time from start (hours)
@@ -239,11 +254,11 @@ def cmd_preprocess(args):
             }
         }
 
-    if not rows:
-        print("ERROR: empty dataset (0 rows). Cannot preprocess.", file=sys.stderr)
-        sys.exit(1)
-    all_fields = list(rows[0].keys())
+    all_fields = list(dict.fromkeys([*col_names, *report.get('derived_features', [])]))
     cleaned_path = os.path.join(args.output_dir, "cleaned_data.csv")
+    if args.prepare_stats:
+        from population_stats import invalidate_prepared_stats, prepare_inputs
+        invalidate_prepared_stats(Path(args.output_dir), args.data_csv)
     with open(cleaned_path, 'w', newline='', encoding='utf-8') as f:
         writer = csv.DictWriter(f, fieldnames=all_fields)
         writer.writeheader()
@@ -253,6 +268,9 @@ def cmd_preprocess(args):
     with open(report_path, 'w', encoding='utf-8') as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
     print(f"Preprocess: {len(rows)} rows, {len(all_fields)} cols → {cleaned_path}")
+    if args.prepare_stats:
+        del rows
+        prepare_inputs(Path(args.output_dir), args.data_csv, col_names, numeric_cols, time_col, group_col)
 
 
 # ── ANOMALY DETECTION ──
@@ -823,6 +841,9 @@ if __name__ == '__main__':
     p1.add_argument('data_csv')
     p1.add_argument('output_dir')
     p1.add_argument('--group-col', default=None)
+    p1.add_argument('--time-col', default=None)
+    p1.add_argument('--prepare-stats', action='store_true',
+                    help='Run integrity checks and prepare full and regime-filtered statistics inputs')
 
     p2 = sub.add_parser('anomaly')
     p2.add_argument('data_json')

@@ -15,12 +15,13 @@ node .claude/skills/industrial-case-recall/scripts/case_recall.mjs recall --run-
 ```
 
 - 平台 run 内不必传产线：后端拉起引擎时已把 run 行的 `line_id` 放进环境变量 `IDD_LINE_ID`，回溯按它归档，Agent 的命令原样继承。只有脱离平台手工跑、且确知产线绑定时才加 `--line-id <LINE_ID>`；不要用自己写过的 `report_context.json` 里的 `line_id` 当依据，不要猜。
-- 退出码 `0`：已写出；`2`：还没有可回溯的结果（回到 Phase 0）；`3`：入参错误。stdout 是一行 JSON 摘要（`library_cases / similar / chronic / recurring / isolated`）。
+- 退出码 `0`：已写出；`2`：还没有可回溯的结果（回到 Phase 0）；`3`：入参错误。stdout 是一行 JSON 摘要（`library_cases / similar / chronic / recurring / isolated / unavailable`）。
 - 任何失败都不阻断宿主：如实记录后继续写报告。
 
 ## Phase 2 — 读参考稿
 
-- [ ] 读 `$RUN_DIR/case_recall/prior_cases.md`（参考稿）与 `case_recall/chapter.md`（报告章节）。
+- [ ] 读 `$RUN_DIR/case_recall/prior_cases.md`。参考稿已包含完整章节，写报告时直接从磁盘追加 `case_recall/chapter.md`，无需重复读取并转写。
+- [ ] 同窗历史诊断单独核对。H1、CS1 等局部编号不能跨作业对应，历史摘要仅作比较材料，同窗重算不能充当独立验证。
 - [ ] 记下三件事：可比窗口数；判定为"反复出现 / 再现"的问题及其出现过的窗口；历史有、本次未见的问题。
 
 ## Phase 3 — 写进报告
@@ -28,11 +29,12 @@ node .claude/skills/industrial-case-recall/scripts/case_recall.mjs recall --run-
 - [ ] 报告里**逐字追加** `case_recall/chapter.md`（标题 `## 历史案例对照（案例回溯）`），不改数字、不删行。
 - [ ] 在章节之外，用自己的话写一段"与历史的对照"解读（3–6 句）：
   - 反复出现的问题 → 明确写成持续性问题线索，并列出出现过的窗口；
-  - 孤例 → 同时写明可比窗口数量（"历史 N 个可比窗口中仅本次出现"），不写"从未发生"；
+  - 孤例 → 同时写明可比窗口数量，不写"从未发生"。本次时序数据缺少有效数据窗时，明确写“无法判断是否复发”，只作相似性对照；
+  - 暂无法判定 → 说明跨作业比较的限制。未记录同文假设时，不推断以前未发生。历史高频指标未做逐项对照时，不推断本次已恢复。
   - 历史与本次冲突 → 以本次数据为准，并标注"与历史案例不一致"；
   - 结论、建议里体现"反复出现"的优先级（持续性线索优先于孤例）。
 - [ ] 报告有 HTML 版本时，把 `case_recall/chapter.html` 原样嵌入（深度诊断链走 `render_manifest.case_recall`，见宿主说明）。
-- [ ] 引用历史写案例 ID（前 8 位）与数据窗，例如：案例 `218cb6b8`（2026-05-12 00:00–06:00）同样点名 `W1C89@PV1`。
+- [ ] 只引用本次参考稿里实际列出的案例 ID（前 8 位）与对应数据窗。
 
 ## Phase 4 — 入库（系统完成，不要手工做）
 

@@ -220,7 +220,9 @@ export function createOntologyModule({ ontologyService = null, sceneVisibleToLin
         handler: ({ from_version, to_version }, ctx) => {
           const sceneKey = ctx?.sceneKey;
           const service = ontologyService;
-          if (!sceneKey || !service) return notAvailable('no_scene_key', 'This run has no ontology store scene.');
+          if (!sceneKey || !service || (sceneVisibleToLine && !sceneVisibleToLine(sceneKey, ctx?.run?.line_id ?? null))) {
+            return notAvailable('no_scene_key', 'This run has no ontology store scene.');
+          }
           let versions = [];
           try {
             versions = (service.listAssets({ scene: sceneKey }).assets?.[0]?.versions || []).map((v) => v.version).sort((a, b) => b - a);

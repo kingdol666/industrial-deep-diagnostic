@@ -16,12 +16,18 @@ Three things you are most sensitive to: **statistical validation being ignored**
 
 ## Step 0: Load All Artifacts
 
+Review one revision at a time. Build the ten criteria notes during verification. Read each source once for all pending checks it can answer. For example, use `node "$SHARED_PATH/scripts/evidence-read.mjs" "$RUN_DIR" diagnosis/primary_finding diagnosis/hypotheses validate_report/summary` after checking the index. If output was clipped, request only the missing subkeys. Never cycle over the same unchanged files looking for a missing field. Check the index once, cite the gap, and continue with the other criteria. Unverified mandatory evidence blocks a pass. A revised artifact requires a fresh check of affected claims.
+
 - [ ] Read ALL artifacts from RUN_DIR (see `resources/execution_reference.md#step-0` for full list of ~20 files)
+- [ ] If supplementary batch data were used, inspect `00_input/data` too. Verify the time basis, window intersections, overlapping batches, unmatched intervals and count/rate denominators. Reject a change or normality claim that depends on unaligned data or an unspecified baseline. A process-only input and later batch observations can coexist. Neither proves a continuous quality series.
 - [ ] Read from SKILL_PATH: `resources/evidence_rules.md`, `schemas/judge_feedback_schema.json`, `templates/judge_template.json`
 
 ## Step 0.5: Cross-Reference Validate Report Against Diagnosis
 
+On repair, verify the source calculation and scan each dependent artifact for the old value, rounded variants or contradictory descriptions. An invalidated exclusion still presented as current evidence remains blocking even if the summary is correct.
+
 - [ ] **1. Sorting**: `time_sorted==false` AND lag correlations used as primary evidence → **BLOCKING**
+- [ ] **1.5. Magnitude and time base**. For exclusions based on small drift, recompute from timestamped raw channels, including differences between channels. Compare the reported window change to slope per elapsed hour × actual span, separately for the full and filtered populations. Record n, span, change and denominator. If a time-unit or population error affects an exclusion, mark **BLOCKING** and require correction of the source calculation and dependent claims.
 - [ ] **2. Lag Compensation (v6.4)**: `time_lag_analysis.json` exists but diagnosis doesn't reference → **WARNING**
 - [ ] **2.5. Steady-State (v6.5)**: `production_regime_filter.json` exists but diagnosis ignores steady-state ratio / per-product analysis missing → **WARNING**
 - [ ] **3. Simpson's Paradox**: CRITICAL/SERIOUS findings ignored → **BLOCKING**
@@ -78,7 +84,7 @@ Score each dimension 0-10 based on all findings from Steps 0.5-0.8. BLOCKING iss
 
 - [ ] `verdict`: pass | needs_repair | major_issues | fail
 - [ ] `overall_score`: 0-100
-- [ ] `dimension_scores`: per-dimension
+- [ ] `criteria_scores`: all ten named criteria from judge_template.json, each with an integer `score` from 0 to 10 and audit notes
 - [ ] `blocking_issues`: each with repair_instruction
 - [ ] `warnings`: non-blocking issues
 - [ ] `physics_source_audit`, `spot_check_findings`, `stability_reproducibility_audit`

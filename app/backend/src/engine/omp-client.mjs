@@ -18,7 +18,7 @@ import logger from '../utils/logger.mjs';
 import { recordProviderError } from '../services/provider-error.service.mjs';
 import { whereLookup, spawnResolvedCli, killTree, withTimeout, resolveEngineTimeoutMinutes, resolveCliBinary } from './cli-common.mjs';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, readdirSync, statSync, writeFileSync, copyFileSync } from 'fs';
-import { join, isAbsolute } from 'path';
+import { join, isAbsolute, dirname } from 'path';
 import { tmpdir, homedir } from 'os';
 import { adaptOmpAssistantMessage, adaptOmpToolResult } from './blocks/omp-adapter.mjs';
 import { normalizeOmpUiRequest, buildOmpUiResponse } from './hil-protocol.mjs';
@@ -297,7 +297,11 @@ function spawnOmpRpc({ sessionDir, resume = false, label = 'omp', timeoutMinutes
   let proc;
   try {
     logger.info(`Spawning ${label}: ${binary} ${args.join(' ')}`, { context: 'OmpClient' });
-    proc = spawnResolvedCli(binary, args, { cwd: PROJECT_ROOT, context: 'OmpClient', env: attempt?.env });
+    const workspace = config.data?.workspace_dir || 'workspace/diagnostic-runs';
+    proc = spawnResolvedCli(binary, args, {
+      cwd: PROJECT_ROOT, context: 'OmpClient',
+      env: { ...attempt?.env, IDD_WORKSPACE_DIR: isAbsolute(workspace) ? workspace : join(PROJECT_ROOT, workspace) },
+    });
   } catch (error) {
     attempt?.cleanup();
     throw error;
@@ -749,9 +753,13 @@ export function startDiagnosis({
     const skillRef = existsSync(skillMd)
       ? `First read the authoritative skill definition at ${skillMd} and follow its full protocol contract as binding.`
       : `Follow the ${intentSpec ? intentSpec.skill : 'industrial deep diagnostic skill (industrial-analysis-auto)'} protocol.`;
+    const card = join(dirname(skillMd), 'references/dispatch.md');
+    const executionRef = !intentSpec && existsSync(card)
+      ? `First read ${card}. Use its full-mode dispatch protocol for a single CSV or its API bundle. For other inputs use ${skillMd}. Preserve the exact scene name and every review gate.`
+      : skillRef;
     prompt = `${buildRuntimeProtocol(sceneName, lang)}
 
-${skillRef}
+${executionRef}
 
 ${buildPrompt(sceneName, userQuestion, promptTarget, lang, followUpMessage)}${buildIntentDirective(analysisIntent, sceneName, { preprocessingMode })}${buildOntologyDirective(ontology)}${buildEnhancementDirective(enhancement)}${buildLineMemoryDirective(lineMemory)}`;
   }

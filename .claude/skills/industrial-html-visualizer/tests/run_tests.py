@@ -102,7 +102,75 @@ def case_hard_error():
     record("hard_error.no_args_exit1", p.returncode == 1, f"rc={p.returncode} out={p.stdout[-300:]}")
 
 
-CASES = {"valid": case_valid, "absent": case_absent, "corrupt": case_corrupt, "hard_error": case_hard_error}
+def case_render():
+    run = make_run("render")
+    (run / "03_figures").mkdir()
+    (run / "03_figures" / "test.png").write_bytes(b"test")
+    (run / "02_processed").mkdir()
+    (run / "02_processed" / "values.json").write_text('{"data": [1.5, 2.75]}')
+    (run / "case_recall").mkdir()
+    chapter = '<section id="case-recall"><h2>历史对照</h2></section>'
+    (run / "case_recall" / "chapter.html").write_text(chapter, encoding="utf-8")
+    (run / "case_recall" / "chapter.md").write_text("## 历史对照\n原文", encoding="utf-8")
+    (run / "report.md").write_text("## 历史对照\n原文\n\n本次比较。\n## 附录\n不应带入", encoding="utf-8")
+    (run / "advisory").mkdir()
+    (run / "advisory" / "advisory_actions.json").write_text('{"status":"not_actionable","actions":[]}')
+    (run / "advisory" / "improvement_advisory.html").write_text(good_html(), encoding="utf-8")
+    manifest = {
+        "run_id": "test",
+        "scope": {"line": "测试线"},
+        "conclusion": {"type": "NEEDS_DATA", "primary_finding": "尚缺测量", "plain_language": "需要补测"},
+        "hypotheses": [{"name": "假设", "exclusion_reason": "时序不符"}],
+        "charts": [{"id": "chart1", "reading": ["观测", "说明", "意义"],
+                    "echarts_option": {"series": [{"type": "bar", "data": {"$ref": "02_processed/values.json#data"}}]}}],
+        "available_pngs": [{"path": "03_figures/test.png", "purpose": "趋势核对"}],
+        "process_flow": {"recoverable": True, "stages": [{"name": "上料</script>"}, {"name": "加热"}]},
+        "case_recall": {"available": True}, "advisory": {"available": True},
+        "evidence_layers": {"statistical": {"available": True, "summary": "已核算"},
+                            "physics": {"available": False}, "exclusion": {"available": True}},
+        "limitations": "区间样本不足", "fallbacks_triggered": [],
+    }
+
+    def render():
+        (run / "render_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        proc = subprocess.run([sys.executable, "-B", str(SKILL / "scripts" / "render_page.py"),
+                               "--run-dir", str(run)], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=30)
+        if proc.returncode:
+            raise RuntimeError(proc.stderr)
+        return ((run / "diagnostic-report.html").read_text(encoding="utf-8"),
+                json.loads((run / "html_selfcheck.json").read_text(encoding="utf-8")))
+
+    page, checks = render()
+    record("render.9_checks", checks["summary"] == {"pass": 9, "total": 9}, str(checks))
+    record("render.single_document", run_gate("--run-dir", str(run)).returncode == 0
+           and page.count("<!DOCTYPE html>") == 1 and '<link rel="stylesheet"' not in page)
+    record("render.canonical_fields", all(x in page for x in ["尚缺测量", "时序不符", "区间样本不足",
+           'src="03_figures/test.png"', "本次比较。", chapter, 'id="sec-actions"']) and "不应带入" not in page)
+    record("render.chart_loader", page.count("echarts@5/dist/echarts.min.js") == 2
+           and "[1.5, 2.75]" in page and "上料</script>" not in page)
+    record("render.single_scene", 0 < page.index('type="importmap"') < page.index('type="module"')
+           and page.count("new THREE.WebGLRenderer") == 1)
+    manifest["process_flow"] = {"recoverable": False}
+    manifest["case_recall"] = {"available": False, "status": "empty"}
+    manifest["advisory"] = {"available": False}
+    page, checks = render()
+    record("render.degraded_sections", checks["summary"]["pass"] == 9 and "new THREE.WebGLRenderer" not in page
+           and "没有可比较的历史案例" in page and "暂无可展示" in page and chapter not in page)
+    (run / "case_recall" / "step_status.json").write_text('{"status":"skipped"}')
+    manifest["case_recall"] = {"available": True, "status": "completed"}
+    page, checks = render()
+    record("render.stale_chapter_blocked", chapter not in page and any(
+           c["name"] == "manifest_alignment" and c["status"] == "FAIL" for c in checks["checks"]))
+    (run.parent / "values.json").write_text('{"data": [999.999]}')
+    manifest["charts"][0]["echarts_option"]["series"][0]["data"]["$ref"] = "../values.json#data"
+    page, checks = render()
+    record("render.foreign_reference_blocked", "999.999" not in page and any(
+           c["name"] == "chart_initialized" and c["status"] == "FAIL" for c in checks["checks"]))
+
+
+CASES = {"valid": case_valid, "absent": case_absent, "corrupt": case_corrupt,
+         "hard_error": case_hard_error, "render": case_render}
 
 
 def main():

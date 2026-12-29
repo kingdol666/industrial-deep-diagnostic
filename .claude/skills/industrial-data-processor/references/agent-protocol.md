@@ -107,7 +107,7 @@ The data-processor MUST wait for `01_ontology/ontology.json` before performing a
     "hypotheses": [
       { "id": "H1", "statement": "...", "expect_if_true": "...", "expect_if_false": "...",
         "methods": ["M1", "M2", "M6"],
-        "invocations": [{"method": "M1", "tool": "stats/run.py --mode correlation --target-cols ... --predictor-cols ..."}] }
+        "invocations": [{"method": "M1", "tool": "population_stats.py --population steady --mode correlation --target-cols ... --predictor-cols ..."}] }
     ],
     "skipped": [ { "method": "M6", "reason": "no time column — temporal precedence untestable" } ],
     "full_battery_justified": false
@@ -127,10 +127,13 @@ The data-processor MUST wait for `01_ontology/ontology.json` before performing a
 
 ## Phase 1.5: Production State Detection & Steady-State Filtering (v6.5 MANDATORY)
 
-- [ ] **1.5.1** Run production regime detector: `production_regime_detector.py` or `dp_toolkit.py regime-filter`
+- [ ] **1.5.1** After ontology and plan selection, prepare the canonical UTF-8 CSV once. This runs 2.1–2.2.5, including the four cleaning checks, then detects regimes on the original sensor columns in cleaned row order. Supply the actual time and group headers when available.
+  ```bash
+  uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/scripts/dp_toolkit.py" preprocess "$DATA_PATH" "$RUN_DIR/02_processed" --prepare-stats [--time-col <time>] [--group-col <group>]
+  ```
   → Commands: `resources/execution_reference.md#phase-1.5`
-- [ ] **1.5.2** Consume `production_regime_filter.json`: check `steady_row_indices`, `exclude_regimes` (startup/shutdown/transition), `caution_regimes` (abnormal/marginal), `per_product_anomaly_analysis.focus_product`
-- [ ] **1.5.3** Select stats input: use `cleaned_data_steady_only.csv` if available; otherwise fall back to full data with WARNING
+- [ ] **1.5.2** On cleaned data, consume `production_regime_filter.json`: check `steady_row_indices`, `exclude_regimes` (startup/shutdown/transition), `caution_regimes` (abnormal/marginal), `per_product_anomaly_analysis.focus_product`
+- [ ] **1.5.3** Use `--population steady` for verified steady rows and a separate full-window control. Insufficient steady rows or detector warnings require disclosure and an explicit `--population all` for descriptive analysis only. A cleaning decision of `raw_fallback` requires `--population raw` and disclosure. Repair stale or mismatched inputs before proceeding.
 - [ ] **1.5.4** **If multiple products exist → MANDATORY per-product analysis.** Identify focus product (highest anomaly rate), isolate its steady-state rows, re-run correlation/trend/CCF/lag within this product only, compare aggregate vs within-product correlations
   → Rules: `resources/anti_spurious_rules.md#rule-v6.5`
 - Gate: Stats input source determined. If multi-product, focus product identified and within-product analysis plan documented in `analysis_plan.md`.
@@ -139,40 +142,31 @@ The data-processor MUST wait for `01_ontology/ontology.json` before performing a
 
 ## Phase 2: Universal Analysis (Gate: Phase 0.4 MUST Be Complete)
 
-- [ ] **2.0-CACHE 处理缓存查/存（强制动刀，先于一切脚本）**：同一份数据（sha256 相同）+ 同一预处理 profile + 同一本体列角色指纹 ⇒ 02_processed 的脚本产物逐字节相同，重复分析不重算。流程：
-  1. 计算本体指纹：`FP=$(sha256sum "$RUN_DIR/01_ontology/ontology.json" | cut -c1-16)`；
-  2. 查缓存：`node "$SHARED_PATH/scripts/proc_cache.mjs" get --run-dir "$RUN_DIR" --profile deep --ontology-fp "$FP" --with-conclusion`
-     —— **退出码 0 = 命中**（`02_processed/proc_cache_hit.json` 记录还原清单与来源 run）：跳过 2.1–2.6 的全部脚本执行与 2.2.5 重验，改为通读还原的 `evidence_pack.json` / `data_quality_report.json` / `data_analysis_conclusion.json`，**核对结论是否覆盖本次 objective**（一句话核对写进 data_analysis_conclusion 顶部 `cache_note` 字段即可，不重写结论正文），随后直接进入 Phase 3；
-     —— **退出码 2 = 未命中**：正常执行 2.1 起（见下），并在 Phase 2 全部产物落盘、结论写完后执行
-     `node "$SHARED_PATH/scripts/proc_cache.mjs" put --run-dir "$RUN_DIR" --profile deep --ontology-fp "$FP" --source-run-id "$RUN_ID" --with-conclusion`；
-     —— 数据 sha 由脚本自动解析（落盘清单优先，回退 CSV 流式）；`--profile` 按 run_mode 填（full/fast）。
-  缓存永不改变产物内容：键含数据 sha + profile + 本体指纹，任一不同即 miss；hit 时 `proc_cache_hit.json` 必须存在，缺失视为未命中。
+- [ ] **2.0-CACHE 自动统计复用**。核对 1.5.1 中执行的清洗完整性检查和本次工况。按计划调用 2.3 的 `population_stats.py`，它通过 `stats/run.py` 自动查存。主分析和全量对照各自命中时分别记录 `proc_cache_hit.json`、`proc_cache_hit_full.json`。缓存键绑定产线、实际统计输入字节、本体、模式、全部统计参数、脚本与运行时版本。缺少后端产线标识 `IDD_LINE_ID` 或本体时直接计算，异常或未命中自动重算，`IDD_PROC_CACHE=0` 可禁用。
+  禁止直接恢复旧结论、跳过完整性校验或用历史报告代替本轮证据。继续执行异常检测、时滞分析、假设验证、绘图和审计。
 - [ ] **2.0** Check edge cases table before running scripts: no time col → skip CCF/lag; no group col → skip stratified; <50 rows → low confidence; process_only → no dual-drive; etc.
   → Full table: `resources/execution_reference.md#phase-2`
-- [ ] **2.1** Convert data: `node "$SHARED_PATH/scripts/convert.mjs"` → `data.json`
-- [ ] **2.2** Preprocess: `dp_toolkit.py preprocess` → `cleaned_data.csv`, then convert to JSON
-- [ ] **2.2.5** **MANDATORY GATE — Cleaning Integrity Verification.** Run 4 checks (row count, type integrity, range fidelity, batch identity v6.6). Determine `data_source` as `"cleaned"` or `"raw_fallback"`. All downstream reads from this single source.
+- [ ] **2.1–2.2.5** Verify the `--prepare-stats` outputs from 1.5.1. Read `cleaning_integrity.json` for row count, types, range fidelity and batch identity. Verify `stats_inputs.json` and the source decision. Do not re-convert, re-sort or overwrite the prepared rows.
   → Implementation: `resources/execution_reference.md#phase-2.2.5`
-- [ ] **2.3** Statistical analysis — **plan-driven** (the Phase 1.2 method plan decides what runs): read `analysis_parameter_selection.json` to build `--predictor-cols` / `--exclude-cols`; execute the stats modes selected in the plan, chaining the modes with `&&`:
+- [ ] **2.3** Statistical analysis — **plan-driven**. Read `analysis_parameter_selection.json` to build `--predictor-cols` / `--exclude-cols`. Each invocation replaces `validate_report.json`. Run one selected mode per input and output directory. Never chain modes against the same report. Use `full` once when the plan calls for correlation, anti-spurious validation and batch integrity together. Separate subgroup or sensitivity runs must have their own input and output directories.
   ```bash
-  # Run correlation only when the plan selected correlation mode, and so on;
-  # when all three are selected, --mode full is an equivalent substitute.
-  uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/scripts/stats/run.py" --run-dir "$RUN_DIR" \
-    --mode correlation --target-cols <...> --predictor-cols <...> [--group-col <...>] [--time-col <...>]
+  # Example when only correlation was selected.
+  uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/scripts/population_stats.py" --run-dir "$RUN_DIR" \
+    --population steady --mode correlation --data-view-mode <mode> --predictor-cols <...> [--target-cols <...>] [--exclude-cols <...>]
   ```
+  Read `validate_report.json.statistics_input` and compare `validate_report_full.json.statistics_input` (population, actual sample size, gaps, cache provenance). Never use a lag crossing excluded rows to claim temporal precedence. Retest within continuous segments. Direct `stats/run.py` always reads the entire `cleaned_data.json`.
+  For each additional difference in the method plan, supply `--difference FROM TO` to population_stats.py after verifying the physical direction and matching units. Read `02_processed/elapsed_trends.json` under `full` and `steady`. Report n, unit, span_hours and fitted_change. Distinguish it from endpoint_change (observed last minus first). The read-only command `"$PYTHON" "$SKILL_PATH/scripts/elapsed_trends.py" --run-dir "$RUN_DIR" --difference FROM TO` can check additional pairs. Where a quantity is unavailable, calculate it from the original timestamps or disclose the gap. A fitted change by itself cannot identify a mechanism.
   Going straight to `--mode full` without plan selection is strictly forbidden (when `full_battery_justified=false`). For ad-hoc additions outside the plan → first update the plan per the Phase 1.2 escape valve.
   → Commands: `resources/execution_reference.md#phase-2.3`
-- [ ] **2.4** Validation: anti-spurious checks run within Step 2.3 (merged pipeline). Former standalone `stats_validate.mjs` is now integrated into `stats/anti_spurious.py`. (Simpson's Paradox, trend confounding, outlier sensitivity, Spearman divergence, change-point detection)
+- [ ] **2.4** Validation: `full` passes the correlation results into `stats/anti_spurious.py`. Standalone `spurious` has no prior correlation input. Do not claim pair-level checks from a standalone invocation. If the plan needs pair checks, explicitly include their required inputs in Phase 1.2.
   → Rules: `resources/anti_spurious_rules.md#rule-v6.7`
-- [ ] **2.5** Anomaly detection: `dp_toolkit.py anomaly` → `anomaly_report.json`
+- [ ] **2.5** Anomaly detection: `dp_toolkit.py anomaly` → `anomaly_report.json`. Use `cleaned_data_steady_only.json` for steady analysis and examine excluded events separately on the full time axis. For `all` use `cleaned_data.json`, for `raw` use `data.json`.
 - [ ] **2.6** Time-lag auto-compensation (v6.4): `time_lag_compensator.mjs` when time column exists AND data is `process_plus_inspection`
   → Rules: `resources/anti_spurious_rules.md#rule-v6.4`
 - [ ] **2.7** Baseline review: document findings in `analysis_plan.md` "Baseline Script Findings and Gaps". Ask what a human process engineer would still need. If gaps remain, write focused custom scripts under `06_scripts/`.
   → Custom script template: `resources/execution_reference.md#custom-script-template`
 - Gate: `feature_summary.json` and `validate_report.json` exist and `cleaning_integrity.data_source` is determined.
-  ⚠️ SCHEMA COMPLIANCE (validate_report.json per validate_report_schema.json):
-     - Required: "validations" (array), "summary" (object), "metadata" (object)
-     - stats/run.py outputs {correlation, anti_spurious, batch}. POST-PROCESS: wrap into {validations: [...], summary: {correlation: ..., anti_spurious: ..., batch: ...}, metadata: {...}}
+  `validate_report.json` is normalized by `data-processor-finalize.mjs`. If needed earlier, call `node "$SKILL_PATH/scripts/validation_report.mjs" --run-dir "$RUN_DIR"` once. Never write a wrapper, re-run statistics just for formatting, or fill missing p-values. The adapter preserves raw sections. Only tested target pairs enter `validations`. With no target, an empty array is correct. Matrix entries and single-channel distribution checks are separate counts. Report the actual sample size used for each result and identify full-window and steady-only analyses separately.
 
 ---
 
@@ -207,7 +201,7 @@ The data-processor MUST wait for `01_ontology/ontology.json` before performing a
 - [ ] **5.5** VLM-specific supplementary charts: event response, Simpson Paradox per-stratum, synchronization heatmap
 - [ ] **5.6** Scenario-specific plots: generate ONLY matching data patterns per decision table
   → Decision table: `resources/execution_reference.md#phase-5.6`
-- [ ] **5.7** Causal evidence map: always generate — nodes (params, targets), edges (validated correlations, filtered by validate_report), root cause candidates
+- [ ] **5.7** Generate `causal_evidence_map.json` using the schema. Reserve `edges` for tested pairs with actual p_value, method, source, target and coefficient. Store untested process matrix entries separately as unverified associations. Keep physical hypotheses separate. Supply `colinear_groups` and `root_cause_candidates` with evidence or use empty arrays and disclose which checks were unavailable. Never infer direction or significance from correlation magnitude.
 - [ ] **5.8** Execute: `dp_toolkit.py visualize` for universal + `scenario_plots.py` for scenario-specific
 - [ ] **5.9** **MANDATORY GATE — Post-Generation Verification.** Verify: plot_manifest non-empty, each PNG >5KB, claimed parameters are numeric in data_source, no ABORT from visual_analysis.py. Fix and rerun if any check fails. NEVER skip plotting.
   → Gate check script: `resources/execution_reference.md#phase-5.9`
@@ -309,7 +303,6 @@ PYTHON=$(node "$SHARED_PATH/scripts/uv_env_setup.mjs" 2>/dev/null | node -e "let
 ## Phase 6: Stabilize
 
 - [ ] Generate/validate `image_captions.json`: use `generate_captions.mjs` unless VLM captions already exist. Each entry must have `key_observations` (3-5 bullets with ACTUAL NUMBERS) and `diagnostic_implication`.
-- [ ] **缓存兜底写入**：若 2.0-CACHE 未命中，此时全部产物与结论已定稿——补执行 `proc_cache.mjs put --run-dir "$RUN_DIR" --profile <full|fast> --ontology-fp "$FP" --source-run-id "$RUN_ID" --with-conclusion`（miss 时必做；命中时跳过）。
 - [ ] Verify all output contract files exist — see full list in `resources/execution_reference.md#phase-6.2`
 - [ ] Append pipeline events: `agent_start` + `agent_complete` via `$SHARED_PATH/scripts/append-pipeline-event.mjs`
 - Gate: All mandatory output files exist and are non-empty. Pipeline events logged.

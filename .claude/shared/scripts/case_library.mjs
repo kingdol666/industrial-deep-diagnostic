@@ -6,7 +6,7 @@
  * 之后的 run 用自己的结果做回溯，回答三个问题：
  *   1. 哪些历史案例与本次相近（问题签名的加权 Jaccard：按严重度与稀有度加权）
  *   2. 本次每个问题以前在哪些时间窗出现过（时间线；重叠窗口合并为同一次事件）
- *   3. 算不算"反复出现"（1 次 = 孤例 isolated，2 次 = 再现 recurring，≥3 次 = 反复出现 chronic）
+ *   3. 算不算"反复出现"（孤例 isolated，再现 recurring，反复出现 chronic，无法判定 unavailable）
  *
  * 问题身份沿用产线记忆的 finding（subject + claim_type）：案例库不另起一套产物解析，
  * line_memory.mjs 的 EXTRACTORS 认得的意图这里都认得；"同一次事件"也用它的窗口重叠规则。
@@ -16,8 +16,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, basename, resolve } from 'node:path';
 import {
-  defaultStoreDir, ensureStore, registerLine, slugify, sha256, lineDir, PROJECT_ROOT,
-  resolveLineIdentity, extractFindingsForRun, clusterIncidents,
+  defaultStoreDir, ensureStore, registerLine, sha256, lineDir, PROJECT_ROOT,
+  extractFindingsForRun, clusterIncidents, sameDataWindow, diagnosisConfidence, repairedSummary,
 } from './line_memory.mjs';
 
 export const CASE_CONTRACT = 'analysis-case/1.0';
@@ -31,7 +31,7 @@ const SEVERITY_RANK = { info: 0, warn: 1, high: 2, critical: 3 };
 const SEVERITY_WEIGHT = { critical: 1, high: 1, warn: 0.6, info: 0.3 };
 const PRESENCE_WEIGHT = 0.4;
 // 看的是一段时间窗的意图：案例之间可按"窗口是否重叠"判定同一次事件，覆盖率也有分母
-export const TIME_SERIES_INTENTS = new Set(['stability-report', 'quick-screen', 'online-diagnosis']);
+export const TIME_SERIES_INTENTS = new Set(['stability-report', 'quick-screen', 'online-diagnosis', 'deep-diagnosis']);
 // 越大越糟的量（趋势判定用）；score 越小越糟
 const HIGHER_IS_WORSE = new Set(['per_day_relative', 'n_alerts', 'violation_episodes', 'effect', 'estimate', 'coef', 'delta', 'magnitude', 'expected_gain']);
 
@@ -269,7 +269,8 @@ export function detectRequestedWindow(runDir, { dataPath = null } = {}) {
 }
 
 /** 评分 / 结论：读各意图的结论产物；读不到就返回 null。 */
-export function detectVerdict(runDir) {
+export function detectVerdict(runDir, intent = null) {
+  if (intent === 'deep-diagnosis') return deepVerdict(runDir);
   const stability = readJson(join(runDir, 'line_report', 'stability_report.json'));
   if (stability && stability.conclusion) {
     const c = stability.conclusion;
@@ -292,14 +293,8 @@ export function detectVerdict(runDir) {
       counts: { alerts: alerts.length, ...bySeverity },
     };
   }
-  const diagnosis = readJson(join(runDir, '04_diagnostics', 'diagnosis.json'));
-  if (diagnosis) {
-    const confidence = readJson(join(runDir, '04_diagnostics', 'confidence.json'));
-    return {
-      source: '04_diagnostics/diagnosis.json', score: num(confidence?.overall_confidence), grade: diagnosis.diagnosis_type || null, label: null,
-      summary: clip(diagnosis.primary_finding || diagnosis.conclusion || '', 300), counts: {},
-    };
-  }
+  const deep = deepVerdict(runDir);
+  if (deep) return deep;
   const doe = readJson(join(runDir, 'conclusions', 'doe_conclusion.json')) || readJson(join(runDir, 'doe_conclusion.json'));
   if (doe) {
     const findings = Array.isArray(doe.key_findings) ? doe.key_findings : [];
@@ -336,6 +331,18 @@ export function detectVerdict(runDir) {
     };
   }
   return null;
+}
+
+function deepVerdict(runDir) {
+  const diagnosis = readJson(join(runDir, '04_diagnostics', 'diagnosis.json'));
+  const repaired = repairedSummary(runDir, diagnosis?.diagnosis_type);
+  if (!diagnosis && !repaired) return null;
+  return {
+    source: repaired?.source || '04_diagnostics/diagnosis.json',
+    score: diagnosisConfidence(readJson(join(runDir, '04_diagnostics', 'confidence.json'))),
+    score_kind: 'diagnosis_confidence', grade: diagnosis?.diagnosis_type || null, label: null,
+    summary: repaired?.summary || clip(diagnosis.primary_finding || diagnosis.conclusion || '', 300), counts: {},
+  };
 }
 
 function detectProfile(runDir, intent) {
@@ -437,18 +444,18 @@ export function buildCase({ storeDir = defaultStoreDir(), runDir, runId = null, 
   const effectiveIntent = detectIntent(runDir, intent);
   const id = detectRunId(runDir, runId);
   const observed = detectObservedAt(runDir, observedAt);
-  const identity = resolveLineIdentity({ storeDir, runDir, sceneKey, sceneName, lineId });
   const extracted = extractFindingsForRun({ storeDir, runDir, runId: id, intent: effectiveIntent, sceneKey, sceneName, lineId, observedAt: observed });
   const findings = extracted.findings || [];
   const window = detectWindow(runDir, findings);
   const requested = detectRequestedWindow(runDir, { dataPath });
-  const verdict = detectVerdict(runDir);
+  const verdict = detectVerdict(runDir, effectiveIntent);
   const paramInfo = parameterInfo(runDir);
   const { problems, alsoSeen } = toProblems(findings, paramInfo);
-  // 数据库里的事实补位：深度诊断等意图的产物里没有 0–100 分与等级
+  // Deep run rows contain the Judge's quality score and verdict, never a root-cause confidence.
+  const fallback = effectiveIntent === 'deep-diagnosis' || verdict?.score_kind === 'diagnosis_confidence' ? {} : extra;
   const resolved = verdict
-    ? { ...verdict, score: verdict.score ?? num(extra.score), grade: verdict.grade || extra.grade || null }
-    : (problems.length ? { source: 'findings', score: num(extra.score), grade: extra.grade || null, label: null, summary: '', counts: {} } : null);
+    ? { ...verdict, score: verdict.score ?? num(fallback.score), grade: verdict.grade || fallback.grade || null }
+    : (problems.length ? { source: 'findings', score: num(fallback.score), grade: fallback.grade || null, label: null, summary: '', counts: {} } : null);
   if (resolved && !resolved.summary) resolved.summary = clip(topLine(problems), 300);
   if (resolved) {
     resolved.counts = { ...(resolved.counts || {}), problems: problems.length, subjects: new Set(problems.map((p) => p.subject)).size };
@@ -461,8 +468,8 @@ export function buildCase({ storeDir = defaultStoreDir(), runDir, runId = null, 
   return {
     schema: CASE_CONTRACT,
     case_id: id,
-    line_key: identity.lineKey,
-    line_name: identity.lineName || null,
+    line_key: extracted.lineKey,
+    line_name: extracted.lineName || null,
     line_id: lineId ? String(lineId) : null,
     intent: effectiveIntent,
     requested_intent: extra.requested_intent || intent || null,
@@ -490,11 +497,24 @@ function casesPath(storeDir, lineKey) {
 }
 
 /** 读一条产线的案例卡（同一 case_id 只留最新一张），按分析时间升序。 */
-export function readCases(storeDir = defaultStoreDir(), lineKey) {
+function storedCases(storeDir, lineKey) {
   if (!lineKey) return [];
   const latest = new Map();
   for (const c of readJsonl(casesPath(storeDir, lineKey))) if (c && c.case_id) latest.set(c.case_id, c);
   return [...latest.values()].sort((a, b) => String(a.observed_at).localeCompare(String(b.observed_at)));
+}
+
+// Old cards could hold a Judge score in the confidence slot. Without a source
+// marker there is no reliable way to tell, so suppress it in read views only.
+function caseView(card) {
+  const v = card.verdict;
+  if (!v || card.intent !== 'deep-diagnosis' || v.score_kind === 'diagnosis_confidence') return card;
+  const grade = ['DETERMINED', 'COMPETING_SET', 'NEEDS_DATA'].includes(v.grade) ? v.grade : null;
+  return { ...card, verdict: { ...v, score: null, grade } };
+}
+
+export function readCases(storeDir = defaultStoreDir(), lineKey) {
+  return storedCases(storeDir, lineKey).map(caseView);
 }
 
 export function writeCases(storeDir, lineKey, cases) {
@@ -521,7 +541,7 @@ export function recordCase(opts = {}) {
   const storeDir = opts.storeDir || defaultStoreDir();
   ensureStore(storeDir);
   registerLine(storeDir, { lineKey: record.line_key, name: record.line_name || undefined, aliases: [] });
-  const cases = readCases(storeDir, record.line_key);
+  const cases = storedCases(storeDir, record.line_key);
   const previous = cases.find((c) => c.case_id === record.case_id);
   if (previous && previous.fingerprint === caseFingerprint(record)) {
     return { recorded: true, replaced: false, unchanged: true, lineKey: record.line_key, case: previous, n_problems: previous.problems.length };
@@ -535,28 +555,52 @@ export function recordCase(opts = {}) {
 
 // ── Recall ───────────────────────────────────────────────────────────────
 
+// H1 / CS1 are local to one diagnosis. Compare complete hypothesis descriptions,
+// keeping the original identifiers in the case card and the cited evidence.
+function matchKey(p, record) {
+  if (p.claim_type === 'hypothesis' && p.detail && !p.detail.endsWith('…')) {
+    return JSON.stringify(['hypothesis', p.detail.trim().replace(/\s+/g, ' ')]);
+  }
+  if (p.claim_type === 'hypothesis' || p.claim_type === 'competing_set') {
+    return JSON.stringify([record.case_id, p.sig]);
+  }
+  return p.sig;
+}
+
 function sigMapOf(record) {
   const map = new Map();
-  for (const p of record.problems || []) map.set(p.sig, p);
-  for (const sig of record.also_seen || []) if (!map.has(sig)) map.set(sig, { sig, subject: sig.split('::')[0], claim_type: sig.split('::')[1], severity: null, presence_only: true });
+  for (const p of record.problems || []) {
+    const key = matchKey(p, record);
+    if (!map.has(key)) map.set(key, p);
+  }
+  for (const sig of record.also_seen || []) {
+    const split = sig.lastIndexOf('::');
+    const p = { sig, subject: sig.slice(0, split), claim_type: sig.slice(split + 2), severity: null, presence_only: true };
+    const key = matchKey(p, record);
+    if (!map.has(key)) map.set(key, p);
+  }
   return map;
 }
 
+// Compare ISO instants in UTC. Treat an unzoned data-axis clock as a wall
+// clock, never as the timezone of the computer running this replay.
+function dataTime(value) {
+  const s = String(value || '').trim();
+  const zoned = /(?:Z|[+-]\d\d:?\d\d)$/i.test(s);
+  return { zoned, ms: Date.parse(zoned || !s.includes(':') ? s : s.replace(' ', 'T') + 'Z') };
+}
+
+function dataInterval(card) {
+  const start = dataTime(card.window?.start);
+  const end = dataTime(card.window?.end);
+  return start.zoned === end.zoned && end.ms > start.ms ? end : null;
+}
+
 function incidentKey(incident) {
-  const t = Date.parse(incident.start || '');
+  const t = dataTime(incident.start).ms;
   if (Number.isFinite(t)) return t;
   const o = Date.parse(incident.observed_at || '');
   return Number.isFinite(o) ? o : Number.MAX_SAFE_INTEGER;
-}
-
-/** 数据窗的归一键：数据时间轴上的墙钟（忽略时区写法差异），与 line_memory 的 sameIncident 同口径。 */
-function windowKey(window) {
-  if (!window || !window.start) return null;
-  const wall = (v) => /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?/.exec(String(v || ''));
-  const a = wall(window.start);
-  const b = wall(window.end || window.start);
-  if (!a) return null;
-  return `${a[1]} ${a[2]}|${b ? `${b[1]} ${b[2]}` : ''}`;
 }
 
 /**
@@ -625,9 +669,28 @@ export function recallCases({
   storeDir = defaultStoreDir(), runDir, runId = null, intent = null, sceneKey = null, sceneName = null, lineId = null,
   observedAt = null, current: prebuilt = null, top = 8, minSimilarity = 0.1,
 } = {}) {
-  const current = prebuilt || buildCase({ storeDir, runDir, runId, intent, sceneKey, sceneName, lineId, observedAt });
+  const current = prebuilt ? caseView(prebuilt) : buildCase({ storeDir, runDir, runId, intent, sceneKey, sceneName, lineId, observedAt });
   if (!current) return null;
-  const library = current.line_key ? readCases(storeDir, current.line_key).filter((c) => c.case_id !== current.case_id) : [];
+  const asOf = Date.parse(current.observed_at);
+  const cutoff = dataInterval(current);
+  let future = 0;
+  let uncertain = 0;
+  // A previously filed report may cover later data. Filter before computing
+  // even the IDF weights, and exclude windows that only partly cross the cutoff.
+  const library = current.line_key ? readCases(storeDir, current.line_key).filter((c) => {
+    if (c.line_key !== current.line_key || c.case_id === current.case_id || c.harness === 'mock'
+      || Date.parse(c.observed_at) > asOf) return false;
+    if (!cutoff || !c.window) return true;
+    const end = dataTime(c.window.end || c.window.start);
+    const delta = end.ms - cutoff.ms;
+    // With one unspecified UTC offset, the possible ordering spans ±14 h.
+    if (end.zoned !== cutoff.zoned && Math.abs(delta) <= 14 * 3600_000) {
+      uncertain += 1;
+      return false;
+    }
+    if (delta > 0) { future += 1; return false; }
+    return true;
+  }) : [];
   const now = new Date().toISOString();
 
   // ── 1. 相近案例：问题签名的加权 Jaccard ──
@@ -638,17 +701,18 @@ export function recallCases({
     sigs.set(c.case_id, map);
     for (const sig of map.keys()) df.set(sig, (df.get(sig) || 0) + 1);
   }
-  const weightOf = (p) => (p.severity ? (SEVERITY_WEIGHT[p.severity] ?? 0.5) : PRESENCE_WEIGHT)
-    * Math.log(1 + library.length / (1 + (df.get(p.sig) || 0)));
+  const weightOf = (p, key) => (p.severity ? (SEVERITY_WEIGHT[p.severity] ?? 0.5) : PRESENCE_WEIGHT)
+    * Math.log(1 + library.length / (1 + (df.get(key) || 0)));
   const curSigs = sigMapOf(current);
-  const wCurrent = [...curSigs.values()].reduce((sum, p) => sum + weightOf(p), 0);
+  const wCurrent = [...curSigs].reduce((sum, [key, p]) => sum + weightOf(p, key), 0);
   const similar = [];
   for (const c of library) {
     const map = sigs.get(c.case_id);
     const shared = [...curSigs.keys()].filter((sig) => map.has(sig));
     if (!shared.length) continue;
-    const wShared = shared.reduce((sum, sig) => sum + weightOf(curSigs.get(sig)), 0);
-    const wPrior = [...map.values()].reduce((sum, p) => sum + weightOf(p), 0);
+    // Weighted Jaccard uses min(left, right) for the intersection.
+    const wShared = shared.reduce((sum, sig) => sum + Math.min(weightOf(curSigs.get(sig), sig), weightOf(map.get(sig), sig)), 0);
+    const wPrior = [...map].reduce((sum, [key, p]) => sum + weightOf(p, key), 0);
     const similarity = (wCurrent + wPrior - wShared) > 0 ? wShared / (wCurrent + wPrior - wShared) : 0;
     if (similarity < minSimilarity && !shared.some((sig) => (SEVERITY_RANK[curSigs.get(sig).severity] ?? -1) >= 2)) continue;
     const sharedRows = [];
@@ -657,7 +721,7 @@ export function recallCases({
       const p = curSigs.get(sig);
       if (seenSubject.has(p.subject)) continue;
       seenSubject.add(p.subject);
-      sharedRows.push({ sig, subject: p.subject, claim_type: p.claim_type, label: p.label || null, severity: p.severity });
+      sharedRows.push({ sig: p.sig, subject: p.subject, prior_subject: map.get(sig).subject, claim_type: p.claim_type, label: p.label || null, severity: p.severity });
     }
     similar.push({
       case_id: c.case_id,
@@ -670,7 +734,7 @@ export function recallCases({
       requested_window: c.requested_window || null,
       intent: c.intent,
       harness: c.harness,
-      verdict: c.verdict ? { score: c.verdict.score ?? null, grade: c.verdict.grade, label: c.verdict.label, summary: c.verdict.summary } : null,
+      verdict: c.verdict ? { score: c.verdict.score ?? null, score_kind: c.verdict.score_kind, grade: c.verdict.grade, label: c.verdict.label, summary: c.verdict.summary } : null,
       n_shared: seenSubject.size,
       shared: sharedRows.slice(0, 8),
     });
@@ -680,22 +744,28 @@ export function recallCases({
   const similarCases = similar.length;
   // 同一数据窗的多次分析（不同 run / 不同意图）合并成一行，避免同窗案例刷屏
   const collapsed = [];
-  const byWindow = new Map();
   for (const c of similar) {
-    const key = windowKey(c.window) || `run:${c.case_id}`;
-    const hit = byWindow.get(key);
+    const hit = collapsed.find((prior) => sameDataWindow(prior.window, c.window));
     if (hit) { hit.case_ids.push(...c.case_ids); continue; }
-    byWindow.set(key, c);
-    collapsed.push(c);
+    if (collapsed.length < top) collapsed.push(c);
   }
   const topSimilar = collapsed.slice(0, top);
 
   // ── 2. 可比的历史窗口（看时间窗的意图），覆盖率的分母 ──
-  const comparable = library.filter((c) => c.window && c.window.start && TIME_SERIES_INTENTS.has(c.intent));
+  const currentEligible = !TIME_SERIES_INTENTS.has(current.intent) || Boolean(cutoff);
+  const eligible = library.filter((c) => !TIME_SERIES_INTENTS.has(c.intent) || dataInterval(c));
+  const comparable = eligible.filter((c) => TIME_SERIES_INTENTS.has(c.intent));
   const comparableIncidents = incidentsOf(comparable.map((c) => ({
     run_id: c.case_id, case_id: c.case_id, observed_at: c.observed_at, data_window: c.window, requested_window: c.requested_window,
     intent: c.intent, claim_types: [], severity: null, verdict: c.verdict,
   })));
+  const incidentByCase = new Map();
+  comparableIncidents.forEach((i, index) => i.case_ids.forEach((id) => incidentByCase.set(id, index)));
+  // Same-window reports remain available even when the agents disagree on every hypothesis.
+  const sameWindow = current.intent === 'deep-diagnosis' && currentEligible
+    ? comparable.filter((c) => c.intent === current.intent && sameDataWindow(c.window, current.window))
+      .reverse().slice(0, 3).map((c) => ({ case_id: c.case_id, window: c.window, requested_window: c.requested_window, verdict: c.verdict }))
+    : [];
 
   // ── 3. 每个本次问题的再现时间线 ──
   const bySubject = new Map();
@@ -713,9 +783,13 @@ export function recallCases({
       magnitude: lead.magnitude, metric: lead.metric, score: lead.score, detail: probs.map((p) => p.detail).filter(Boolean).join('；'), verdict: current.verdict,
     };
     const prior = [];
-    for (const c of library) {
-      const hits = (c.problems || []).filter((p) => p.subject === subject);
-      const presence = (c.also_seen || []).filter((sig) => sig.startsWith(`${subject}::`)).map((sig) => sig.split('::')[1]);
+    for (const c of currentEligible ? eligible : []) {
+      const map = sigs.get(c.case_id);
+      const candidates = current.intent === 'deep-diagnosis'
+        ? probs.map((p) => map.get(matchKey(p, current))).filter(Boolean)
+        : [...map.values()].filter((p) => p.subject === subject && p.claim_type !== 'hypothesis' && p.claim_type !== 'competing_set');
+      const hits = candidates.filter((p) => !p.presence_only);
+      const presence = candidates.filter((p) => p.presence_only).map((p) => p.claim_type);
       if (!hits.length && !presence.length) continue;
       const head = hits[0] || null;
       prior.push({
@@ -728,8 +802,13 @@ export function recallCases({
     const incidents = incidentsOf(prior, currentOcc);
     const nIncidents = incidents.length;
     const priorIncidents = incidents.filter((i) => !i.current);
+    const covered = new Set(priorIncidents.flatMap((i) => i.case_ids).filter((id) => incidentByCase.has(id)).map((id) => incidentByCase.get(id)));
     const curTypes = new Set(probs.map((p) => p.claim_type));
     const exact = priorIncidents.filter((i) => i.claim_types.some((t) => curTypes.has(t))).length;
+    // Deep cards list surviving hypotheses, not all hypotheses tested. They
+    // support exact positive matches, but never provide a coverage denominator.
+    const deepClaim = current.intent === 'deep-diagnosis' && (curTypes.has('hypothesis') || curTypes.has('competing_set'));
+    const unavailable = deepClaim && !priorIncidents.length;
     subjects.push({
       subject,
       label: lead.label || null,
@@ -739,36 +818,36 @@ export function recallCases({
       // 本次窗口此前已被分析过的次数（同一事件的其他 run，不增加"发生次数"）
       same_incident_runs: Math.max(0, (incidents.find((i) => i.current)?.runs || 1) - 1),
       exact_incidents: exact,
-      recurrence: nIncidents >= 3 ? 'chronic' : nIncidents === 2 ? 'recurring' : 'isolated',
+      recurrence: unavailable ? 'unavailable' : nIncidents >= 3 ? 'chronic' : nIncidents === 2 ? 'recurring' : 'isolated',
       first_seen: priorIncidents[0]?.start || null,
       last_seen: priorIncidents[priorIncidents.length - 1]?.start || null,
       trend: trendOf(incidents, currentOcc),
-      coverage: comparableIncidents.length ? { comparable: comparableIncidents.length, with: priorIncidents.length } : null,
-      history: priorIncidents.map((i) => ({ ...i, verdict: i.verdict ? { score: i.verdict.score ?? null, grade: i.verdict.grade || null } : null })),
+      coverage: !deepClaim && currentEligible && comparableIncidents.length ? { comparable: comparableIncidents.length, with: covered.size } : null,
+      history: priorIncidents.map((i) => ({ ...i, verdict: i.verdict ? { score: i.verdict.score ?? null, score_kind: i.verdict.score_kind, grade: i.verdict.grade || null } : null })),
     });
   }
-  const order = { chronic: 0, recurring: 1, isolated: 2 };
+  const order = { chronic: 0, recurring: 1, isolated: 2, unavailable: 3 };
   subjects.sort((a, b) => (order[a.recurrence] - order[b.recurrence]) || (b.prior_incidents - a.prior_incidents)
     || ((a.current.score ?? 999) - (b.current.score ?? 999)) || (Math.abs(b.current.magnitude ?? 0) - Math.abs(a.current.magnitude ?? 0)));
 
   // ── 4. 历史反复出现、本次没现的问题 ──
-  const currentSubjects = new Set(bySubject.keys());
+  const currentSubjects = new Set([...curSigs.values()].map((p) => p.subject));
   const historyCount = new Map();
-  for (const c of comparable) {
-    for (const sig of sigMapOf(c).keys()) {
-      const subject = sig.split('::')[0];
+  for (const c of currentEligible ? comparable : []) {
+    for (const { subject, claim_type } of sigs.get(c.case_id).values()) {
+      if (claim_type === 'hypothesis' || claim_type === 'competing_set') continue;
       if (currentSubjects.has(subject)) continue;
       const entry = historyCount.get(subject) || { subject, cases: new Set(), claim_types: new Set(), last: null };
-      entry.cases.add(c.case_id);
-      entry.claim_types.add(sig.split('::')[1]);
-      if (c.window?.start && (!entry.last || c.window.start > entry.last)) entry.last = c.window.start;
+      entry.cases.add(incidentByCase.get(c.case_id));
+      entry.claim_types.add(claim_type);
+      if (!entry.last || dataTime(c.window.start).ms > dataTime(entry.last).ms) entry.last = c.window.start;
       historyCount.set(subject, entry);
     }
   }
   const historyOnly = [...historyCount.values()].map((e) => ({ subject: e.subject, cases: e.cases.size, claim_types: [...e.claim_types], last_window: e.last }))
     .sort((a, b) => (b.cases - a.cases) || String(a.last_window).localeCompare(String(b.last_window))).slice(0, 8);
 
-  const windows = comparable.map((c) => c.window.start).sort();
+  const windows = comparable.map((c) => c.window.start).sort((a, b) => dataTime(a).ms - dataTime(b).ms);
   const stats = {
     library_cases: library.length,
     library_incidents: comparableIncidents.length,
@@ -779,16 +858,24 @@ export function recallCases({
     chronic: subjects.filter((s) => s.recurrence === 'chronic').length,
     recurring: subjects.filter((s) => s.recurrence === 'recurring').length,
     isolated: subjects.filter((s) => s.recurrence === 'isolated').length,
+    unavailable: subjects.filter((s) => s.recurrence === 'unavailable').length,
     first_window: windows[0] || null,
     last_window: windows[windows.length - 1] || null,
   };
   const notes = [];
-  if (!library.length) notes.push('案例库为空：这是本产线第一张可对照的案例，本次没有历史可比；本次分析入库后，之后的分析就能与它对照。');
-  else if (!comparableIncidents.length) notes.push('历史案例都不带数据时间窗（如 DOE / 改善建议 / 寻优类分析）：时间线按分析日期显示（带 *），没有"可比窗口覆盖率"这一项。');
-  else if (subjects.some((s) => (s.history || []).some((h) => h.windowless))) {
+  if (future) notes.push(`已排除数据结束时间晚于本次截止时刻的 ${future} 份分析，避免将后续观测当作历史先验。`);
+  if (uncertain) notes.push(`另有 ${uncertain} 份分析的时间与本次混用带时区和无时区写法，先后无法确认，已排除。`);
+  if (current.intent === 'deep-diagnosis') notes.push('假设编号和竞争集编号仅在单次诊断内有效。案例卡只记录保留的假设，无法确定哪些窗口评估过同一假设。只统计独立窗口中完整表述相同的假设，未命中不能推断未发生。');
+  if (!currentEligible) notes.push('本次缺少有效的数据时间窗，无法判断是否复发。相似案例仅供对照，无法确认历史观测是否独立。');
+  if (cutoff && eligible.some((c) => !TIME_SERIES_INTENTS.has(c.intent) && !dataInterval(c))) {
+    notes.push('部分非时序分析没有有效数据窗，只能确认分析日期，无法确认其数据采集先后，不计入可比窗口。');
+  }
+  if (eligible.length < library.length) notes.push(`历史中有 ${library.length - eligible.length} 份时序分析缺少有效的数据时间窗，仅供相似性对照，不计入复发次数或可比窗口。`);
+  if (!library.length) notes.push(future || uncertain ? '截至本次数据窗，没有时间顺序可确认的历史案例。' : '案例库为空：这是本产线第一张可对照的案例，本次没有历史可比；本次分析入库后，之后的分析就能与它对照。');
+  if (subjects.some((s) => (s.history || []).some((h) => h.windowless))) {
     notes.push('历史案例里有不带数据时间窗的分析（DOE / 改善建议 / 寻优等）：它们按分析日期显示并带 *，每次分析计为一次出现。');
   }
-  if (comparableIncidents.length && comparableIncidents.length < 3) notes.push(`可比的历史窗口只有 ${comparableIncidents.length} 个，"孤例"不等于"从未发生"——样本增多后判定可能改变。`);
+  if (stats.isolated && comparableIncidents.length && comparableIncidents.length < 3) notes.push(`可比的历史窗口只有 ${comparableIncidents.length} 个，"孤例"不等于"从未发生"——样本增多后判定可能改变。`);
   notes.push('同一数据窗的多次分析（含不同意图）合并为一次事件；历史案例是 L5 先验，仅作对照，结论以本次数据为准；反复出现是问题线索，不是根因证明。');
 
   return {
@@ -801,6 +888,7 @@ export function recallCases({
     current: { case_id: current.case_id, observed_at: current.observed_at, window: current.window, requested_window: current.requested_window, verdict: current.verdict, n_problems: current.problems.length },
     library: { cases: library.length, incidents: comparableIncidents.length, first_window: stats.first_window, last_window: stats.last_window },
     similar: topSimilar,
+    same_window: sameWindow,
     subjects,
     history_only: historyOnly,
     stats,

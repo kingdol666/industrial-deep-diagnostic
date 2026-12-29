@@ -13,7 +13,7 @@
 import { createHash } from 'crypto';
 import { spawnSync } from 'child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, copyFileSync, statSync, readdirSync, unlinkSync, rmdirSync, openSync, closeSync, readSync, writeSync } from 'fs';
-import { join, dirname, resolve, basename, extname } from 'path';
+import { join, dirname, resolve, basename, extname, relative, isAbsolute, sep } from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -524,8 +524,23 @@ export function writeIndex(idx) {
   renameSync(tmp, INDEX_PATH);
 }
 
+// A line-bound CLI inherits its grant from the backend. Diagnosis pins one
+// version. Watch/DOE derive context_fp later and may search the granted scene.
+// Keep readIndex() unfiltered: write transactions must retain all other lines.
+function permittedInRun(entry) {
+  const source = process.env.IDD_ONTOLOGY_SOURCE;
+  const diagnosis = entryProfile(entry) === DEFAULT_PROFILE;
+  // Backend-spawned unbound diagnoses also carry a pin (empty = full build).
+  // Standalone unscoped store administration remains unchanged.
+  if (!process.env.IDD_LINE_ID && (!diagnosis || source === undefined)) return true;
+  if (!diagnosis && (!process.env.IDD_ONTOLOGY_SCENE || entry.scene_key !== process.env.IDD_ONTOLOGY_SCENE)) return false;
+  if (entry.quality === 'deprecated') return false;
+  return source ? resolve(STORE_DIR, entry.path) === resolve(source) : !diagnosis;
+}
+
 export function listStore() {
-  return readIndex();
+  const idx = readIndex();
+  return { ...idx, entries: idx.entries.filter(permittedInRun) };
 }
 
 /**
@@ -543,7 +558,7 @@ export function listStore() {
  *     table yet) can still hit.
  * @returns {{match:'exact'|'extend'|'miss', scene_key?, version?, ontology_path?, provenance_path?, reason?}}
  */
-export function findMatch(dataPath, { scene, profile = null, contextFp = null } = {}) {
+export function findMatch(dataPath, { scene, profile = null, contextFp = null, sceneFilter, requireUniqueScene = false } = {}) {
   const wantProfile = normalizeProfile(profile);
   const wantContextFp = typeof contextFp === 'string' && contextFp.trim() !== '' ? contextFp : null;
   // Semantic (DOE) mode: profile-scoped lookup by context fingerprint, with no
@@ -554,9 +569,10 @@ export function findMatch(dataPath, { scene, profile = null, contextFp = null } 
     throw new Error('findMatch requires either a dataPath or profile+contextFp');
   }
   const fp = hasDataPath ? computeFingerprint(dataPath) : null;
-  const idx = readIndex();
+  const idx = listStore();
   const scoped = idx.entries
     .filter((e) => e.quality !== 'deprecated')
+    .filter((e) => !sceneFilter || sceneFilter(e.scene_key))
     .filter((e) => entryProfile(e) === wantProfile);
   const sceneScoped = scene ? scoped.filter((e) => e.scene_key === scene) : scoped;
 
@@ -609,6 +625,9 @@ export function findMatch(dataPath, { scene, profile = null, contextFp = null } 
   const candidates = sceneScoped
     .filter((e) => e.schema_fp === fp.schema_fp)
     .sort((a, b) => b.version - a.version);
+  if (requireUniqueScene && new Set(candidates.map((entry) => entry.scene_key)).size > 1) {
+    return { match: 'miss', schema_fp: fp.schema_fp, reason: 'multiple compatible scenes require explicit selection' };
+  }
   if (candidates.length > 0) {
     const best = candidates[0];
     const contentMatch = best.content_fp === fp.content_fp;
@@ -827,6 +846,10 @@ function addVersionUnlocked({
   }
 
   const idx = readIndex();
+  if (process.env.IDD_LINE_ID && key !== process.env.IDD_ONTOLOGY_SCENE &&
+      idx.entries.some((entry) => entry.scene_key === key)) {
+    throw new Error('Ontology scene is not authorized for publication by this run');
+  }
   const hash = contentHashOf(content);
   const deduped = idx.entries.find((e) => {
     if (e.scene_key !== key) return false;
@@ -1056,6 +1079,14 @@ export function publish({
  */
 export function reuse({ source, runDir }) {
   const src = resolve(source);
+  const scoped = process.env.IDD_LINE_ID || process.env.IDD_ONTOLOGY_SOURCE !== undefined;
+  const rel = relative(STORE_DIR, src);
+  const explicitFile = process.env.IDD_ONTOLOGY_SOURCE && resolve(process.env.IDD_ONTOLOGY_SOURCE) === src &&
+    (isAbsolute(rel) || rel.startsWith('..' + sep));
+  if (scoped && !explicitFile && !listStore().entries.some((entry) =>
+    entry.quality !== 'deprecated' && resolve(STORE_DIR, entry.path) === src)) {
+    throw new Error('Ontology source is not authorized for this run');
+  }
   if (!existsSync(src)) throw new Error(`Source ontology not found: ${src}`);
   const absRunDir = resolve(runDir);
   const ontologyDir = join(absRunDir, '01_ontology');
@@ -1116,14 +1147,14 @@ export function deprecate(sceneKey, version) {
 
 /** 按 scene+version 取索引条目（无则 null）。 */
 export function getEntry(sceneKey, version) {
-  return readIndex().entries.find(
+  return listStore().entries.find(
     (e) => e.scene_key === sceneKey && e.version === Number(version),
   ) || null;
 }
 
 /** 列出某 scene 的全部版本（降序）。 */
 export function listSceneVersions(sceneKey) {
-  return readIndex().entries
+  return listStore().entries
     .filter((e) => e.scene_key === sceneKey)
     .sort((a, b) => b.version - a.version);
 }
@@ -1296,11 +1327,12 @@ export function validateOntology(payload, { schemaPath = ONTOLOGY_SCHEMA_PATH } 
  * `status: null`. `candidates` stays unfiltered unless `profile` is given, so
  * the existing ontology management page keeps listing every scene.
  */
-export function recommendReuse({ dataPath, scene, profile = null, contextFp = null } = {}) {
+export function recommendReuse({ dataPath, scene, profile = null, contextFp = null, sceneFilter } = {}) {
   const wantProfile = profile ? normalizeProfile(profile) : null;
-  const idx = readIndex();
+  const idx = listStore();
   const byScene = new Map();
   for (const e of idx.entries) {
+    if (sceneFilter && !sceneFilter(e.scene_key)) continue;
     if (scene && e.scene_key !== scene) continue;
     if (wantProfile && entryProfile(e) !== wantProfile) continue;
     if (!byScene.has(e.scene_key)) byScene.set(e.scene_key, []);
@@ -1334,6 +1366,7 @@ export function recommendReuse({ dataPath, scene, profile = null, contextFp = nu
     };
   }
   const found = findMatch(dataPath === undefined ? null : dataPath, {
+    sceneFilter,
     scene: scene || undefined,
     profile: wantProfile || undefined,
     contextFp: contextFp || undefined,

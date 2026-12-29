@@ -28,6 +28,10 @@ explicit.
 
 ## Phase 2 — detection (sentinel scripts)
 
+- [ ] Keep the backend's `IDD_LINE_ID`, `IDD_ONTOLOGY_SCENE` and
+      `IDD_ONTOLOGY_SOURCE` unchanged. On a store miss use the declarations
+      in this run, never another line's asset. For baseline windows pass
+      `--run-dir "$RUN_DIR" --ontology "$RUN_DIR/01_ontology/ontology.json"`.
 - [ ] `profile` the window (columns, cadence, missing ratio).
 - [ ] `baseline` (self or prior; state which).
 - [ ] `watch` → alerts; keep `sentinel/alert.json` as the source of truth.

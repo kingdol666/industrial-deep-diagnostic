@@ -46,7 +46,7 @@ def pair_stats(df, lever, kpi):
         return {"ok": False, "n": int(len(sub)), "r": None, "p": None,
                 "reason": "reuse_leg_unavailable"}
     r = res.get("r")
-    n = int(res.get("n") or len(sub))
+    n = int(res.get("n", len(sub)))
     p = p_from_r(r, n)
     return {"ok": r is not None, "n": n, "r": _io.finite(r), "p": _io.finite(p, 10)}
 
@@ -69,7 +69,7 @@ def peak_ccf(df, lever, kpi, max_lag):
                         "p": _io.finite(p_from_r(r, e.get("n") or 0), 10)})
     with_r = [e for e in entries if e["r"] is not None]
     peak = max(with_r, key=lambda e: abs(e["r"])) if with_r else None
-    return {"available": True, "entries": entries, "peak": peak, "max_lag": lag}
+    return {"available": peak is not None, "entries": entries, "peak": peak, "max_lag": lag}
 
 
 def fdr_q_for_levers(ccf_by_lever):
@@ -113,10 +113,10 @@ def confound_gate(df, lever, kpi, group_col=None):
     base_r = full.get("r")
     if base_r is None:
         return {"ok": False, "available": False}
-    base_sign = 1 if base_r > 0 else -1
     if group_col and group_col in df.columns:
         signs = []
-        for _, group in df.groupby(group_col):
+        groups = df.groupby(group_col, observed=True)
+        for _, group in groups:
             clean = group[[lever, kpi]].dropna()
             if len(clean) < 20:
                 continue
@@ -125,11 +125,14 @@ def confound_gate(df, lever, kpi, group_col=None):
             except Exception:
                 continue
             if r is not None:
-                signs.append(1 if r > 0 else -1)
-        if signs:
-            ok = len(set(signs)) == 1 and signs[0] == base_sign
-            return {"ok": bool(ok), "available": True, "method": "stratified",
-                    "group_signs": signs}
+                signs.append(int(np.sign(r)))
+        # A pooled leave-one-out result cannot clear a within-group check
+        # when the lever is constant inside a declared production regime.
+        available = len(signs) >= 2 and len(signs) == groups.ngroups
+        # A measured zero is a valid coefficient, but supports neither direction.
+        ok = available and all(sign * base_r > 0 for sign in signs)
+        return {"ok": bool(ok), "available": available, "method": "stratified",
+                "group_signs": signs}
     # high-leverage leave-one-out via the family's canonical implementation
     sp = getattr(_io, "_spurious", None)
     if sp is not None and hasattr(sp, "_leave_one_out_leverage"):
@@ -139,8 +142,7 @@ def confound_gate(df, lever, kpi, group_col=None):
             res = None
         if isinstance(res, dict) and "leveraged" in res:
             full_r = res.get("full_r")
-            sign_ok = (full_r is not None
-                       and (1 if full_r > 0 else -1) == base_sign)
+            sign_ok = full_r is not None and full_r * base_r > 0
             return {"ok": bool((not res.get("leveraged")) and sign_ok),
                     "available": True,
                     "method": "anti_spurious_leave_one_out_leverage",
@@ -158,7 +160,7 @@ def confound_gate(df, lever, kpi, group_col=None):
         return {"ok": False, "available": False}
     if r2 is None:
         return {"ok": False, "available": False}
-    sign_ok = (1 if r2 > 0 else -1) == base_sign
+    sign_ok = r2 * base_r > 0
     strength_ok = abs(r2) >= 0.5 * abs(base_r)
     return {"ok": bool(sign_ok and strength_ok), "available": True,
             "method": "leave_one_out_high_leverage",

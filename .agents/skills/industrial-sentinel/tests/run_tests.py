@@ -1268,6 +1268,39 @@ def case_f14_baseline_fingerprint():
            f"legacy={len(legacy_window_alert['alerts'])} self={len(self_alert['alerts'])} "
            f"tampered={len(tamper_alert['alerts'])}")
 
+    # Explicit projection on a wider table (E-1H). Unselected columns may
+    # become constant, but header drift and changed selections still fail.
+    projected = d / "projected.json"
+    build = py([str(BUILD_BASELINE), "--history-csv", str(history_path),
+                "--parameters", "temp", "--out", str(projected)])
+    require(build.returncode == 0, "F14_abort", build.stdout[-200:])
+    pinned = read(projected)
+    material = pinned["fingerprint"]["material"]
+    record("F14_projection_binds_header", material.get("source_columns") == ["press", "temp"]
+           and material["numeric_columns"] == ["temp"], str(material))
+    sys.path.insert(0, str(SCRIPTS))
+    from sentinelcore.fingerprint import reconcile_prior_baseline
+
+    def rejected(header, numeric, selected):
+        return reconcile_prior_baseline(pinned, None, None, numeric, ["__ALL__"],
+                                        source_columns=header, parameters=selected)[1]
+
+    header = ["temp", "press"]
+    record("F14_projected_scope", rejected(header, ["temp"], ["temp"]) is None, "")
+    record("F14_projected_column_added", bool(rejected(header + ["extra"], header, ["temp"])), "")
+    record("F14_projected_column_removed", bool(rejected(["temp"], ["temp"], ["temp"])), "")
+    record("F14_projected_selection_changed", bool(rejected(header, header, ["press"])), "")
+    record("F14_projected_signal_unusable", bool(rejected(header, ["press"], ["temp"])), "")
+    material["source_columns"] = ["temp"]
+    record("F14_projected_header_tamper", "schema_hash" in
+           (rejected(["temp"], ["temp"], ["temp"]) or ""), "")
+    strict = py([str(SENTINEL), "watch", "--data", str(watch_path),
+                 "--baseline", str(projected), "--no-self-baseline",
+                 "--out-dir", str(d / "strict")])
+    record("F14_strict_prior_rejects_header_drift",
+           strict.returncode == 2 and "source_columns" in strict.stdout
+           and not (d / "strict" / "alert.json").exists(), strict.stdout[-300:])
+
 
 # ---------------------------------------------------------------- driver
 

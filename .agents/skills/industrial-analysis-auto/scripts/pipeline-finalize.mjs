@@ -8,6 +8,10 @@
 //   Writes pipeline_finalize_report.json to <run_dir>.
 
 import fs from 'fs';
+import { hasFinalEndorsement } from '../../../../.claude/shared/scripts/audit-verdict.mjs';
+import { checkOptimizerContent } from '../../../../.claude/shared/scripts/check-optimizer.mjs';
+import { runSchemaValidation, preflightPassed } from './stage-validation.mjs';
+import { readTiming } from './pipeline-timing.mjs';
 import crypto from 'crypto';
 import { join } from 'path';
 import { execFileSync } from 'child_process';
@@ -20,7 +24,7 @@ import {
 
 const args = process.argv.slice(2);
 const runDir = args[0];
-const skillPath = args[1] || '.';
+const skillPath = args[1] || join(import.meta.dirname, '..');
 
 if (!runDir) {
   console.error('Usage: node pipeline-finalize.mjs <run_dir> [skill_path]');
@@ -277,16 +281,18 @@ function runInventory() {
 
     // ── Stage 5: Judge & Audit ──
     check('Judge Feedback', '05_review/judge_feedback.json'),
-    check('Pre-Audit Report', '05_review/optimizer_preflight.md', runMode === 'full'),
+    runMode === 'full' && !preflightPassed(runDir)
+      ? { label: 'Pre-Audit Report', path: '05_review/optimizer_preflight.md', status: 'INVALID (require PREFLIGHT_PASS and no FATAL findings)', critical: true }
+      : check('Pre-Audit Report', '05_review/optimizer_preflight.md', runMode === 'full'),
 
     // ── Stage 6-7: Report & Optimizer ──
     check('Report', 'report.md', false),
     check('Run Summary', 'run_summary.json'),
     (() => {
       const optimizer = check('Optimizer', 'optimizer.md', true);
-      if (optimizer.status !== 'OK') return optimizer;
+      if (!optimizer.status.startsWith('OK')) return optimizer;
       const content = fs.readFileSync(join(runDir, 'optimizer.md'), 'utf8');
-      return /ENDORSED/.test(content)
+      return hasFinalEndorsement(content)
         ? { ...optimizer, status: 'OK (ENDORSED)' }
         : { ...optimizer, status: 'INVALID (ENDORSED missing)' };
     })(),
@@ -351,59 +357,7 @@ steps.inventory = runInventory();
 // STEP 2: Batch Schema Validation
 // ================================================================
 
-function runSchemaValidation() {
-  // fast 模式 + VLM 明确跳过 + L4 caption 兜底在场 → visual_analysis.json 按
-  // NOT_APPLICABLE 处理（与 inventory 的执行策略一致），不再作 critical schema 项。
-  const visualSkipped = (readJsonIfExists('run_manifest.json')?.execution_policy?.audit?.skipped_stages || [])
-    .some(s => s.stage === 'vlm_analysis' && s.reason);
-  const schemaList = [
-    { label: 'Run Config', schema: 'schemas/run_config_schema.json', file: '00_input/run_config.json', critical: true },
-    { label: 'Ontology', schema: 'schemas/ontology_schema.json', file: '01_ontology/ontology.json', critical: true },
-    { label: 'Scenario Classification', schema: 'schemas/scenario_classification_schema.json', file: '02_processed/scenario_classification.json', critical: true },
-    { label: 'Anomaly Report', schema: 'schemas/anomaly_report_schema.json', file: '02_processed/anomaly_report.json', critical: true },
-    { label: 'Analysis Parameter Selection', schema: 'schemas/analysis_parameter_selection_schema.json', file: '02_processed/analysis_parameter_selection.json', critical: true },
-    { label: 'Data Analysis Conclusion', schema: 'schemas/data_analysis_conclusion_schema.json', file: '02_processed/data_analysis_conclusion.json', critical: true },
-    ...(visualSkipped
-      ? [{ label: 'Visual Analysis (VLM)', schema: 'schemas/visual_analysis_schema.json', file: '03_figures/visual_analysis.json', critical: false, skipped: true }]
-      : [{ label: 'Visual Analysis (VLM)', schema: 'schemas/visual_analysis_schema.json', file: '03_figures/visual_analysis.json', critical: true }]),
-    { label: 'Image Captions', schema: 'schemas/image_captions_schema.json', file: '03_figures/image_captions.json', critical: false },
-    { label: 'Causal Evidence Map', schema: 'schemas/causal_evidence_map_schema.json', file: '02_processed/causal_evidence_map.json', critical: false },
-    { label: 'Diagnosis', schema: 'schemas/diagnosis_schema.json', file: '04_diagnostics/diagnosis.json', critical: true },
-    { label: 'Evidence', schema: 'schemas/evidence_schema.json', file: '04_diagnostics/evidence.json', critical: true },
-    { label: 'Confidence', schema: 'schemas/confidence_schema.json', file: '04_diagnostics/confidence.json', critical: true },
-    { label: 'Reasoning Chain', schema: 'schemas/reasoning_chain_schema.json', file: '04_diagnostics/reasoning_chain.json', critical: true },
-    { label: 'Judge Feedback', schema: 'schemas/judge_feedback_schema.json', file: '05_review/judge_feedback.json', critical: true },
-    { label: 'Run Summary', schema: 'schemas/run_summary_schema.json', file: 'run_summary.json', critical: true },
-  ];
-
-  const results = schemaList.map(({ label, schema, file, critical }) => {
-    const schemaFull = join(skillPath, schema);
-    const fileFull = join(runDir, file);
-    if (!fs.existsSync(fileFull)) {
-      return { label: `${label} Schema`, path: file, status: critical ? 'MISSING (critical)' : 'MISSING', critical };
-    }
-    if (!fs.existsSync(schemaFull)) {
-      return { label: `${label} Schema`, path: schema, status: 'SCHEMA MISSING', critical };
-    }
-    try {
-      execFileSync('node', [join(SHARED_SCRIPTS_DIR, 'validate.mjs'), schemaFull, fileFull], { stdio: ['ignore', 'pipe', 'pipe'] });
-      return { label: `${label} Schema`, path: file, status: 'VALID', critical };
-    } catch (err) {
-      const msg = (err.stderr || err.stdout || '').toString().trim();
-      return { label: `${label} Schema`, path: file, status: `INVALID${msg ? `: ${msg.slice(0, 250)}` : ''}`, critical };
-    }
-  });
-
-  const critFail = results.filter(r => r.critical && (r.status.startsWith('INVALID') || r.status.startsWith('MISSING')));
-  return {
-    ok: results.filter(r => r.status === 'VALID').length,
-    total: results.length,
-    failed_critical: critFail.length,
-    details: results,
-  };
-}
-
-steps.schema = runSchemaValidation();
+steps.schema = runSchemaValidation(runDir, skillPath);
 
 // ================================================================
 // STEP 3: Evidence Closure Check (4 core rules)
@@ -650,12 +604,13 @@ function runJudgeCrossAudit() {
   }
 
   // Score sanity (judge_feedback schema field is overall_score)
-  const judgeScore = typeof judge.score === 'number' ? judge.score : judge.overall_score;
+  const judgeScore = judge.overall_score ?? judge.score;
   if (typeof judgeScore !== 'number' || judgeScore < 0 || judgeScore > 100) {
     results.checks.push({ label: 'Judge Score', status: `INVALID (score=${judgeScore})`, critical: true });
     results.passed = false;
   } else if (judgeScore < 90) {
-    results.checks.push({ label: 'Judge Score', status: `WARN (score=${judgeScore} < 90)`, critical: false });
+    results.checks.push({ label: 'Judge Score', status: 'FAIL (score < 90)', critical: true });
+    results.passed = false;
   } else {
     results.checks.push({ label: 'Judge Score', status: `OK (${judgeScore})`, critical: true });
   }
@@ -668,13 +623,11 @@ function runJudgeCrossAudit() {
     results.checks.push({ label: 'Judge Blocking Issues', status: 'CLEAR', critical: true });
   }
 
-  // Dimension coverage: the judge schema records 10 scored dimensions either as
-  // `criteria_scores` (name->score) or `dimension_scores` (object) or `checks` (array).
-  const dimCount = Array.isArray(judge.checks) ? judge.checks.length
-    : (typeof judge.criteria_scores === 'object' && judge.criteria_scores !== null) ? Object.keys(judge.criteria_scores).length
-    : (typeof judge.dimension_scores === 'object' && judge.dimension_scores !== null) ? Object.keys(judge.dimension_scores).length : 0;
-  if (dimCount < 5) {
-    results.checks.push({ label: 'Judge Checks Coverage', status: `INSUFFICIENT (${dimCount} items, need ≥5)`, critical: true });
+  // Schema validation also checks the ten required names.
+  const dimCount = Object.values(judge.criteria_scores ?? {}).filter(d =>
+    Number.isInteger(d?.score) && d.score >= 0 && d.score <= 10).length;
+  if (dimCount < 10) {
+    results.checks.push({ label: 'Judge Checks Coverage', status: `INSUFFICIENT (${dimCount} items, need ≥10)`, critical: true });
     results.passed = false;
   } else {
     results.checks.push({ label: 'Judge Checks Coverage', status: `OK (${dimCount} dimensions)`, critical: true });
@@ -798,16 +751,24 @@ function runEventArchive() {
     } else {
       try {
         const review = JSON.parse(fs.readFileSync(reviewPath, 'utf-8'));
-        // writer field aliases: score == overall_score; findings == checks (per-item review results)
-        const overallScore = typeof review.overall_score === 'number' ? review.overall_score : review.score;
-        const checkItems = Array.isArray(review.checks) ? review.checks : (Array.isArray(review.findings) ? review.findings : []);
-        if (review.verdict !== 'pass') htmlIssues.push(`html_review verdict="${review.verdict}", expected "pass"`);
-        if (typeof overallScore !== 'number' || overallScore < 0 || overallScore > 100) htmlIssues.push(`html_review overall_score invalid: ${overallScore}`);
-        if (!Array.isArray(checkItems) || checkItems.length < 5) htmlIssues.push(`html_review checks insufficient: ${checkItems.length} items`);
-        const blockers = review.blocking_issues || review.blockers;
-        if (nonEmptyArray(blockers)) htmlIssues.push(`unresolved blocking issues: ${blockers.slice(0, 3).join('; ')}`);
+        if (review.verdict !== 'pass') htmlIssues.push('html_review verdict must be pass');
       } catch (e) { htmlIssues.push(`html_review.json parse failed: ${e.message}`); }
     }
+    for (const owner of ['industrial-html-visualizer','industrial-html-reviewer']) {
+      try {
+        execFileSync(process.execPath, [join(parentSkillsDir, owner, 'scripts/quality_gate.mjs'), '--run-dir', runDir], {stdio:'pipe'});
+      } catch (error) {
+        let detail = 'gate failed';
+        try { detail = JSON.stringify(JSON.parse(String(error.stdout)).fails).slice(0,220); } catch { /* unavailable */ }
+        htmlIssues.push(owner + ': ' + detail);
+      }
+    }
+    const self = readJsonIfExists('html_selfcheck.json') ?? readJsonIfExists('05_review/html_selfcheck.json');
+    const checks = Array.isArray(self?.checks) ? self.checks : [];
+    const missing = ['html_opens','cdn_multi_source','chart_initialized','three_initialized','local_images_resolve',
+      'evidence_chain_three_layers','comprehension_path','manifest_alignment','runtime_readiness_degradation']
+      .filter(name => !checks.some(c => c?.name === name && c.status === 'PASS'));
+    if (missing.length || checks.some(c => c?.status !== 'PASS')) htmlIssues.push('selfcheck failed/missing: ' + missing.join(', '));
     if (htmlIssues.length > 0) {
       results.checks.push({ label: 'HTML Delivery', status: `INVALID: ${htmlIssues.join('; ').slice(0, 300)}`, critical: true });
       results.passed = false;
@@ -823,20 +784,8 @@ function runEventArchive() {
       results.checks.push({ label: 'Optimizer Content', path: 'optimizer.md', status: 'MISSING', critical: false });
       return;
     }
-    const content = fs.readFileSync(optPath, 'utf-8').toLowerCase();
-    const patterns = [
-      { name: 'audit overview', re: [/audit overview/i, /审计总览|独立验算|判定/] },
-      { name: 'statistical verification', re: [/statistical verification/i, /统计.*(核验|基础|验证|抽验|复算)/, /独立复算|数字抽验/] },
-      { name: 'physics verification', re: [/physics verification/i, /物理.*(核验|真实|验证|真相|链|机制)/] },
-      { name: 'verdict', re: [/verdict/i, /判定|终审|ENDORSED|CONDITIONAL|REJECTED/] },
-    ];
-    const missingSecs = patterns.filter(p => !p.re.some(r => r.test(content))).map(p => p.name);
-    const evidenceTerms = ['evidence', 'diagnosis', 'ontology', 'physics', 'visual', '数据', '诊断', '本体', '物理', '证据', '图像'];
-    const hasGrounding = evidenceTerms.filter(t => content.includes(t.toLowerCase())).length >= 3;
-    if (missingSecs.length > 0 || !hasGrounding) {
-      const reasons = [];
-      if (missingSecs.length > 0) reasons.push(`missing sections: ${missingSecs.join(', ')}`);
-      if (!hasGrounding) reasons.push('insufficient evidence grounding terms');
+    const { reasons } = checkOptimizerContent(fs.readFileSync(optPath, 'utf-8'));
+    if (reasons.length > 0) {
       results.checks.push({ label: 'Optimizer Content', path: 'optimizer.md', status: `INVALID: ${reasons.join('; ')}`, critical: true });
       results.passed = false;
     } else {
@@ -858,21 +807,19 @@ function runEventArchive() {
     const issues = [];
     // Section contract has ONE source of truth: report-section-check.mjs (the
     // same gate CP-7L enforces). Delegate instead of duplicating brittle regexes.
-    let missingSections = [];
     try {
-      const sectionChecker = join(parentSkillsDir, 'industrial-reporter', 'scripts', 'report-section-check.mjs');
-      const out = execFileSync('node', [sectionChecker, runDir], { stdio: ['ignore', 'pipe', 'pipe'] });
-      const parsed = JSON.parse(out.toString());
-      missingSections = parsed.missing_sections || [];
+      const checker = join(parentSkillsDir, 'industrial-reporter', 'scripts', 'report-section-check.mjs');
+      execFileSync(process.execPath, [checker, runDir], { stdio: 'pipe' });
     } catch (err) {
-      const stdout = (err.stdout || '').toString();
-      try { missingSections = (JSON.parse(stdout).missing_sections) || ['section-check failed']; }
-      catch (_) { missingSections = ['section-check failed to run']; }
+      issues.push('report-section-check failed');
+      try {
+        const result = JSON.parse(String(err.stdout));
+        issues.push(...(result.missing_sections || []), ...(result.fidelity_issues || []));
+      } catch { /* a failed invocation itself blocks delivery */ }
     }
     if (!content) issues.push('report.md is empty');
     if (nonEmpty.length < 40) issues.push(`too few non-empty lines: ${nonEmpty.length} < 40`);
     if (h2s.length < 8) issues.push(`too few level-2 sections: ${h2s.length} < 8`);
-    if (missingSections.length > 0) issues.push(`missing sections: ${missingSections.join(', ')}`);
     if (issues.length > 0) {
       results.checks.push({ label: 'Report Content', path: 'report.md', status: `INVALID: ${issues.join('; ').slice(0, 300)}`, critical: true });
       results.passed = false;
@@ -915,6 +862,7 @@ const overallPass = inventoryPass && schemaPass && closurePass && judgePass && e
 
 const finalReport = {
   run_dir: runDir,
+  timing: readTiming(runDir),
   verified_at: new Date().toISOString(),
   overall: overallPass ? 'PASS' : 'FAIL',
   steps_summary: {

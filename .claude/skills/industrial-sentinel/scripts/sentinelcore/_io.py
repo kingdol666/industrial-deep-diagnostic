@@ -62,6 +62,25 @@ def read_json(path):
     return json_loads(_contained(path).read_text(encoding="utf-8"))
 
 
+def infer_ontology_run_dir(*directories):
+    """--data invocations may identify the current run via its input or output."""
+    for directory in directories:
+        if directory:
+            root = Path(directory)
+            if root.name in ("00_input", "sentinel"):
+                root = root.parent
+            if (root / "00_input").is_dir():
+                return root
+    return None
+
+
+def read_ontology(path, run_dir=None):
+    if os.environ.get("IDD_LINE_ID"):
+        from ontology_prepare_common import check_ontology_source
+        check_ontology_source(path, profile="sentinel", run_dir=run_dir)
+    return read_json(path)
+
+
 def json_loads(text):
     import json
 

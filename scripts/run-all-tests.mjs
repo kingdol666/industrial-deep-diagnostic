@@ -51,6 +51,7 @@ const RUNTIME_BATTERY_ALLOWLIST = [
   '.claude/skills/industrial-hetero-preprocessor/tests/run_tests.py',
   '.claude/skills/industrial-html-reviewer/tests/run_tests.py',
   '.claude/skills/industrial-html-visualizer/tests/run_tests.py',
+  '.claude/skills/industrial-improvement-advisor/tests/run_tests.py',
   '.claude/skills/industrial-line-stability-report/tests/run_tests.py',
   '.claude/skills/industrial-ontology-builder/tests/run_tests.py',
   '.claude/skills/industrial-optimizer-loop/tests/run_tests.py',
@@ -63,6 +64,9 @@ const RUNTIME_BATTERY_ALLOWLIST = [
   '.claude/skills/industrial-data-processor/tests/test_hetero_heatmap.py',
   '.claude/skills/industrial-data-preprocessor/tests/test_preprocessor.py',
   '.claude/skills/industrial-deep-analysis/tests/test_inference_engine.py',
+  '.claude/skills/industrial-doe-analyzer/tests/test_ontology_phase1.py',
+  '.claude/skills/industrial-doe-analyzer/tests/test_phase2_stats.py',
+  '.claude/skills/industrial-sentinel/tests/test_ontology_scope.py',
 ];
 
 // ── python runtime (shared uv project — same resolution as the skill docs) ──
@@ -141,7 +145,12 @@ function runStep(step) {
   const r = spawnSync(step.cmd, step.args, {
     cwd: step.cwd, stdio: 'inherit', timeout: 900000,
     shell: needShell,
-    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+    // Test workers already run in parallel. Avoid a second thread pool per
+    // NumPy process exhausting Windows commit memory during a live run.
+    env: {
+      ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8',
+      OPENBLAS_NUM_THREADS: '1', MKL_NUM_THREADS: '1', OMP_NUM_THREADS: '1',
+    },
   });
   const secs = Math.round((Date.now() - t0) / 1000);
   if (r.error) { console.error(`  spawn error: ${r.error.message}`); record(step.name, 1, secs, `spawn error: ${r.error.message}`); return false; }

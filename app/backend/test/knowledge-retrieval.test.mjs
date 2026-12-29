@@ -9,6 +9,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 const dir = mkdtempSync(join(tmpdir(), 'idd-knowledge-'));
 process.env.DATABASE_PATH = join(dir, 'test.sqlite');
 process.env.DATA_DIR = dir;
+process.env.ONTOLOGY_STORE_DIR = join(dir, 'ontology_store');
 const { db } = await import('../src/db/database.mjs');
 const { createLine } = await import('../src/services/production-line.service.mjs');
 const { createAsset, publishVersion, setVersionGrant, withdrawVersion } = await import('../src/services/knowledge-publication.service.mjs');
@@ -129,18 +130,12 @@ test('bound job inputs are checked individually against the job owner data roots
   assert.throws(() => authorizeBoundInputs({ ...base, data_path: bad }), { code: 'LINE_INPUT_UNAVAILABLE' });
   assert.throws(() => authorizeBoundInputs({ ...base, data_path: JSON.stringify([good, bad]) }), { code: 'LINE_INPUT_UNAVAILABLE' });
 
-  // System-managed ontology store artifacts are allowed even though they are
-  // not user data folders (same-scene re-runs/dispatch replays depend on it).
-  const { PROJECT_ROOT: root } = await import('../../../config/loader.mjs');
-  const storeDir = join(root, 'data', 'ontology_store', `.tmp-authz-${process.pid}`);
+  // Store artifacts require a separately authorized scene and version.
+  const storeDir = process.env.ONTOLOGY_STORE_DIR;
   mkdirSync(storeDir, { recursive: true });
   const storeFile = join(storeDir, 'ontology.json');
   writeFileSync(storeFile, '{}');
-  try {
-    assert.deepEqual(authorizeBoundInputs({ ...base, data_path: storeFile }), [realpathSync(storeFile)]);
-  } finally {
-    rmSync(storeDir, { recursive: true, force: true });
-  }
+  assert.throws(() => authorizeBoundInputs({ ...base, data_path: storeFile }), { code: 'LINE_INPUT_UNAVAILABLE' });
 });
 
 test('on_demand resume is allowed with per-turn re-authorization (trusted gate still enforced)', () => {

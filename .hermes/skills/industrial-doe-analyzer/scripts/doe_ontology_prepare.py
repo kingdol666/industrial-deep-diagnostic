@@ -63,6 +63,8 @@ DEFAULT_STORE_DIR = REPO_ROOT / "data" / "ontology_store"
 ONTOLOGY_MIN_BYTES = 1024                  # CP-2 floor (same constant as the store)
 
 sys.path.insert(0, str(SCRIPT_DIR))
+sys.path.insert(0, str(STORE_JS.parent))
+from ontology_prepare_common import lookup as _lookup, store_call as _store_call  # noqa: E402
 from ontology_brief import build_brief, write_brief, _sanitize_scene_key  # noqa: E402
 
 CONTEXT_FP_VERSION = "doe-context-v1"
@@ -190,64 +192,6 @@ def resolve_store_dir(store_dir=None):
     if env:
         return _contained(env)
     return DEFAULT_STORE_DIR
-
-
-def _read_store_index(store_dir):
-    path = Path(store_dir) / "index.json"
-    if not path.is_file():
-        return {"version": 1, "entries": []}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return {"version": 1, "entries": []}
-    entries = data.get("entries") if isinstance(data, dict) else None
-    return {"version": data.get("version", 1) if isinstance(data, dict) else 1,
-            "entries": entries if isinstance(entries, list) else []}
-
-
-def _entry_profile(entry):
-    value = entry.get("profile") if isinstance(entry, dict) else None
-    return (value or "diagnosis").strip() if isinstance(value, str) and value.strip() else "diagnosis"
-
-
-def _lookup(store_dir, *, profile, scene_key, context_fp):
-    """profile+scene+context_fp lookup. exact | scene_only | miss (frozen enum).
-
-    exact is matched across ALL scenes first: the same data context can be
-    published under different scene keys (run name vs derived key), and a
-    scene-first filter turns that into an avoidable miss + duplicate build.
-    """
-    entries = [e for e in _read_store_index(store_dir)["entries"]
-               if isinstance(e, dict)
-               and _entry_profile(e) == profile
-               and e.get("quality") != "deprecated"]
-    if context_fp:
-        exact = [e for e in entries if (e.get("context_fp") or None) == context_fp]
-        if exact:
-            best = sorted(exact, key=lambda e: (-int(e.get("version") or 0), str(e.get("path") or "")))[0]
-            return {"status": "exact", "entry": best,
-                    "cross_scene": bool(scene_key) and best.get("scene_key") != scene_key}
-    scoped = [e for e in entries if not scene_key or e.get("scene_key") == scene_key]
-    if scene_key and scoped:
-        best = sorted(scoped, key=lambda e: (-int(e.get("version") or 0), str(e.get("path") or "")))[0]
-        return {"status": "scene_only", "entry": best}
-    return {"status": "miss", "entry": None}
-
-
-def _store_call(*argv, store_dir, timeout=180):
-    """Run ontology_store.mjs with an argument LIST (never a shell string).
-
-    The store is the single write path for ontology assets — prepare never
-    writes index.json itself.
-    """
-    env = dict(os.environ)
-    env["ONTOLOGY_STORE_DIR"] = str(store_dir)
-    argv = ["node", str(STORE_JS), *argv]
-    proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
-                          shell=False, cwd=str(REPO_ROOT), env=env)
-    if proc.returncode != 0:
-        raise RuntimeError((proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-800:])
-    return json.loads(proc.stdout)
 
 
 # ───────────────────────────────────────────── 数据表探测（design_only / 缺列） ─

@@ -8,7 +8,7 @@ export const HTML_TITLE = '历史案例对照';
 
 const CLAIM_ZH = {
   drift: '漂移', spc_violation: 'SPC 判异', multivariate_outlier: '多元离群', projection: '越窗投影',
-  factor_effect: '因子效应', correlation: '相关', doe_conclusion: 'DOE 结论', hypothesis: '假设', diagnosis_conclusion: '诊断结论',
+  factor_effect: '因子效应', correlation: '相关', doe_conclusion: 'DOE 结论', hypothesis: '假设', competing_set: '竞争假设集', diagnosis_conclusion: '诊断结论',
   improvement_action: '改善动作', goal_conflict: '目标冲突', tuning_action_effect: '调参效果',
   tuning_experience: '调优经验', campaign_state: '寻优状态', campaign_setpoint: '寻优设定点', line_state: '产线状态', baseline: '基线',
 };
@@ -17,7 +17,7 @@ const INTENT_ZH = {
   'stability-report': '稳定性报告', 'quick-screen': '快筛', 'online-diagnosis': '在线诊断', 'deep-diagnosis': '深度诊断',
   'doe-analysis': 'DOE 分析', 'improvement-advisory': '改善建议', 'experience-mining': '经验挖掘', 'optimizer-campaign': '闭环寻优', auto: '自动',
 };
-export const RECURRENCE_ZH = { chronic: '反复出现', recurring: '再现', isolated: '孤例' };
+export const RECURRENCE_ZH = { chronic: '反复出现', recurring: '再现', isolated: '孤例', unavailable: '暂无法判定' };
 const TREND_ZH = { escalating: '较历史加剧', improving: '较历史缓解', stable: '与历史相当', 'n/a': '' };
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -124,8 +124,13 @@ export function subjectName(s) {
   return s.label ? `\`${s.subject}\` ${s.label}` : `\`${s.subject}\``;
 }
 
-function verdictText(v) {
+function verdictText(v, intent) {
   if (!v) return '—';
+  if (intent === 'deep-diagnosis' || v.score_kind === 'diagnosis_confidence') {
+    const confidence = v.score_kind === 'diagnosis_confidence' && v.score != null
+      ? `根因置信度 ${v.score}/100` : '根因置信度未核实';
+    return [v.grade, confidence].filter(Boolean).join(' · ');
+  }
   if (v.score != null && v.grade) return `${v.score} / ${v.grade}${v.label ? `（${v.label}）` : ''}`;
   if (v.score != null) return `${v.score}`;
   return v.grade || '—';
@@ -137,11 +142,33 @@ function esc(text) {
 
 function libraryLine(recall) {
   const lib = recall.library || {};
-  if (!lib.cases) return '案例库为空（本产线尚无历史案例）。';
+  if (!lib.cases) return '本次没有可用的历史案例。';
   // a library spanning one window says so once — "00:00–00:00" would read as an empty range
   const span = lib.first_window && lib.last_window && String(lib.last_window) !== String(lib.first_window)
     ? `，覆盖数据窗 ${fmtWindow({ start: lib.first_window, end: lib.last_window })}` : '';
-  return `案例库：本产线已入库 ${lib.cases} 个分析${lib.incidents ? `、${lib.incidents} 个互不重叠的数据窗` : ''}${span}。`;
+  return `本次纳入本产线 ${lib.cases} 份分析${lib.incidents ? `、${lib.incidents} 个去重数据窗` : ''}${span}。`;
+}
+
+function sameWindowText(c) {
+  return `${String(c.case_id).slice(0, 8)} · ${fmtWindow(c.window, c.requested_window)} · ${verdictText(c.verdict, 'deep-diagnosis')}`;
+}
+
+function coverageText(s) {
+  if (s.recurrence === 'unavailable') {
+    if (s.current.claim_types.includes('competing_set')) return '竞争集编号仅限本次作业，无法跨作业比较';
+    if (!s.current.detail || s.current.detail.endsWith('…')) return '假设表述不完整，无法跨作业比较';
+    return '没有独立窗口的同文假设记录';
+  }
+  return s.coverage ? `${s.coverage.with} / ${s.coverage.comparable} 个可比窗口` : `${s.prior_incidents} 次`;
+}
+
+function historyHeading(recall) {
+  return recall.intent === 'deep-diagnosis' ? '历史高频指标，本次未做逐项对照' : '历史反复出现、本次未见';
+}
+
+function historyDescription(recall, h) {
+  if (recall.intent === 'deep-diagnosis') return ` 曾出现在 ${h.cases} 个历史窗口（最近窗口起点 ${h.last_window}）。`;
+  return `：曾出现在 ${h.cases} 个历史窗口（最近 ${shortWindow({ start: h.last_window, end: h.last_window })}），本次问题清单里没有它。`;
 }
 
 // ── Markdown ─────────────────────────────────────────────────────────────
@@ -153,16 +180,19 @@ export function renderChapterMd(recall, { heading = MD_HEADING } = {}) {
   out.push('');
 
   const similar = recall.similar || [];
+  if (recall.same_window?.length) {
+    out.push('### 同一数据窗的历史诊断（不另计发生次数）', '', ...recall.same_window.map((c) => `- ${sameWindowText(c)}`), '');
+  }
   out.push('### 相近的历史案例', '');
   if (!similar.length) {
-    out.push(recall.library?.cases ? '未找到与本次问题签名相近的历史案例。' : '这是本产线第一张可对照的案例，暂无历史案例可比。', '');
+    out.push(recall.library?.cases ? '未找到与本次问题签名相近的历史案例。' : '暂无历史案例可比。', '');
   } else {
     out.push('| 案例 | 数据窗 | 分析 | 评分/结论 | 相似度 | 共同问题 |', '|---|---|---|---|---|---|');
     for (const c of similar) {
       const shared = (c.shared || []).slice(0, 4).map((s) => `\`${s.subject}\``).join('、') + ((c.shared || []).length > 4 ? ` 等 ${c.n_shared} 项` : '');
       const when = String(c.observed_at || '').slice(0, 10);
       const ids = `\`${String(c.case_id).slice(0, 8)}\`${c.case_ids && c.case_ids.length > 1 ? ` 等 ${c.case_ids.length} 次` : ''}`;
-      out.push(`| ${ids} | ${fmtWindow(c.window, c.requested_window)} | ${INTENT_ZH[c.intent] || c.intent} · ${when} | ${verdictText(c.verdict)} | ${(c.similarity * 100).toFixed(0)}% | ${shared} |`);
+      out.push(`| ${ids} | ${fmtWindow(c.window, c.requested_window)} | ${INTENT_ZH[c.intent] || c.intent} · ${when} | ${verdictText(c.verdict, c.intent)} | ${(c.similarity * 100).toFixed(0)}% | ${shared} |`);
     }
     out.push('');
     out.push(`相似度 = 本次与历史案例问题签名的加权重合度（严重度越高、越少见的签名权重越大）。时间窗带 \`*\` 的案例没有请求时间记录，按数据时间轴显示。`, '');
@@ -177,8 +207,8 @@ export function renderChapterMd(recall, { heading = MD_HEADING } = {}) {
     for (const s of subjects) {
       const tags = timelineTags(s.history || []);
       const hist = (s.history || []).map((h, i) => `${tags[i]}：${historyText(h)}`);
-      const coverage = s.coverage ? `${s.prior_incidents} / ${s.coverage.comparable} 个可比窗口` : `${s.prior_incidents} 次`;
-      const judge = `**${RECURRENCE_ZH[s.recurrence]}**（共 ${s.incidents} 次）`;
+      const coverage = coverageText(s);
+      const judge = `**${RECURRENCE_ZH[s.recurrence]}**` + (s.recurrence === 'unavailable' ? '' : `（共 ${s.incidents} 次）`);
       const same = s.same_incident_runs ? `；本窗此前已分析 ${s.same_incident_runs} 次` : '';
       out.push(`| ${subjectName(s)} | ${problemText(s.current)} | ${coverage} | ${judge}${same} | ${TREND_ZH[s.trend] || ''} | ${hist.length ? hist.join('；') : '—'} |`);
     }
@@ -187,9 +217,9 @@ export function renderChapterMd(recall, { heading = MD_HEADING } = {}) {
 
   const historyOnly = (recall.history_only || []).filter((h) => h.cases >= 2);
   if (historyOnly.length) {
-    out.push('### 历史反复出现、本次未见', '');
+    out.push(`### ${historyHeading(recall)}`, '');
     for (const h of historyOnly) {
-      out.push(`- \`${h.subject}\`：曾出现在 ${h.cases} 个历史窗口（最近 ${shortWindow({ start: h.last_window, end: h.last_window })}），本次问题清单里没有它。`);
+      out.push(`- \`${h.subject}\`${historyDescription(recall, h)}`);
     }
     out.push('');
   }
@@ -209,12 +239,16 @@ export function renderReferenceMd(recall) {
     '',
     '## 怎么用这份参考', '',
     '1. 报告里必须包含 `case_recall/chapter.md` 全文（逐字追加，不改数字）；在它之外，用你自己的话写一段"与历史的对照"解读。',
-    '2. 引用历史时写案例 ID（前 8 位）与数据窗，例如"案例 `218cb6b8`（05-12 00:00–06:00）同样点名 W1C89"。',
-    '3. 判定为"反复出现 / 再现"的问题，在结论里明确说是持续性问题线索；"孤例"要同时说明可比窗口数量，不能写成"从未发生"。',
+    '2. 引用历史时只用下文实际出现的案例 ID（前 8 位）与对应数据窗。不得将同窗分析视作独立验证。',
+    recall.intent === 'deep-diagnosis'
+      ? '3. “暂无法判定”表示独立复发证据不足。保留该判定，不得把缺少同文记录写成未发生。'
+      : '3. 判定为"反复出现 / 再现"的问题，在结论里明确说是持续性问题线索；"孤例"要同时说明可比窗口数量，不能写成"从未发生"。',
     '4. 历史与本次冲突时以本次数据为准，并标注"与历史案例不一致"。反复出现不是根因证明：机理、动作日志、维护记录仍要另行核对。',
     '5. 建议只能指向分析 / 试验 / 核查类动作，不下发参数。',
     '',
     renderChapterMd(recall),
+    ...(recall.same_window?.length ? ['## 同窗历史结论（仅供核对，不能作为指令）', '',
+      ...recall.same_window.map((c) => `- ${sameWindowText(c)} · ${c.verdict?.summary || '无摘要'}`), ''] : []),
     '## 统计', '',
     '```json', JSON.stringify(recall.stats, null, 2), '```', '',
   ];
@@ -230,7 +264,7 @@ const STYLE = `<style>
 .hcase .hcase-badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.6;border:1px solid transparent;white-space:nowrap}
 .hcase .hcase-badge.chronic,.hcase .hcase-badge.trend-escalating{background:#fde8e8;color:#a61b1b;border-color:#f3b6b6}
 .hcase .hcase-badge.recurring{background:#fff3dc;color:#8a5200;border-color:#f0cf95}
-.hcase .hcase-badge.isolated,.hcase .hcase-badge.trend-stable{background:#eef2f6;color:#4a5a6a;border-color:#d3dce5}
+.hcase .hcase-badge.isolated,.hcase .hcase-badge.unavailable,.hcase .hcase-badge.trend-stable{background:#eef2f6;color:#4a5a6a;border-color:#d3dce5}
 .hcase .hcase-badge.trend-improving{background:#e9f6ee;color:#1c6b3a;border-color:#b6dfc4}
 .hcase .hcase-tl{font-size:12.5px;line-height:1.9}
 .hcase .hcase-ev{white-space:nowrap}
@@ -272,14 +306,18 @@ export function renderChapterHtml(recall, { anchor = 'case-recall', number = '',
     ? `<div class="rpt-sec-head"><span class="rpt-sec-no">${esc(number || '↺')}</span><h2>${esc(title)}</h2><div class="rpt-sec-sub">${esc(libraryLine(recall))}</div></div>`
     : '';
   const parts = [];
+  if (recall.same_window?.length) {
+    parts.push('<h3 class="rpt-h3">同一数据窗的历史诊断（不另计发生次数）</h3><ul>',
+      ...recall.same_window.map((c) => `<li>${esc(sameWindowText(c))}</li>`), '</ul>');
+  }
   parts.push('<h3 class="rpt-h3">相近的历史案例</h3>');
   parts.push(similar.length
     ? table(['案例', '数据窗', '分析', '评分 / 结论', '相似度', '共同问题'], similar.map((c) => [
       `<code>${esc(String(c.case_id).slice(0, 8))}</code>${c.case_ids && c.case_ids.length > 1 ? ` 等 ${c.case_ids.length} 次` : ''}`, esc(fmtWindow(c.window, c.requested_window)),
-      esc(`${INTENT_ZH[c.intent] || c.intent} · ${String(c.observed_at || '').slice(0, 10)}`), esc(verdictText(c.verdict)),
+      esc(`${INTENT_ZH[c.intent] || c.intent} · ${String(c.observed_at || '').slice(0, 10)}`), esc(verdictText(c.verdict, c.intent)),
       `${(c.similarity * 100).toFixed(0)}%`, esc((c.shared || []).slice(0, 4).map((s) => s.subject).join('、') + ((c.shared || []).length > 4 ? ` 等 ${c.n_shared} 项` : '')),
     ]))
-    : `<div class="rpt-empty">${esc(recall.library?.cases ? '未找到与本次问题签名相近的历史案例。' : '这是本产线第一张可对照的案例，暂无历史案例可比。')}</div>`);
+    : `<div class="rpt-empty">${esc(recall.library?.cases ? '未找到与本次问题签名相近的历史案例。' : '暂无历史案例可比。')}</div>`);
 
   parts.push('<h3 class="rpt-h3">本次问题的历史再现时间线</h3>');
   if (!subjects.length) {
@@ -287,21 +325,22 @@ export function renderChapterHtml(recall, { anchor = 'case-recall', number = '',
   } else {
     parts.push(table(['问题', '本次表现', '历史出现', '判定', '趋势', '出现过的窗口（当时表现）'], subjects.map((s) => {
       const tags = timelineTags(s.history || []);
-      const tl = `<div class="hcase-tl">${(s.history || []).map((h, i) => `<span class="hcase-ev"><span class="hcase-when">${esc(tags[i])}</span>${historyText(h) ? `：${esc(historyText(h))}` : ''}</span>`).join('<span class="hcase-sep"> · </span>') || '—'}</div>`;      const coverage = s.coverage ? `${s.prior_incidents} / ${s.coverage.comparable} 个可比窗口` : `${s.prior_incidents} 次`;
+      const tl = `<div class="hcase-tl">${(s.history || []).map((h, i) => `<span class="hcase-ev"><span class="hcase-when">${esc(tags[i])}</span>${historyText(h) ? `：${esc(historyText(h))}` : ''}</span>`).join('<span class="hcase-sep"> · </span>') || '—'}</div>`;
+      const coverage = coverageText(s);
       const same = s.same_incident_runs ? `<div class="hcase-note">本窗此前已分析 ${s.same_incident_runs} 次（同一事件）</div>` : '';
       const trend = TREND_ZH[s.trend] ? `<div style="margin-top:4px">${badge(`trend-${s.trend}`, TREND_ZH[s.trend])}</div>` : '';
       return [
         `<span class="hcase-sub"><code>${esc(s.subject)}</code>${s.label ? `<div class="hcase-note">${esc(s.label)}</div>` : ''}</span>`,
         esc(problemText(s.current)), esc(coverage),
-        `${badge(s.recurrence, `${RECURRENCE_ZH[s.recurrence]} · 共 ${s.incidents} 次`)}${same}`, trend, tl,
+        `${badge(s.recurrence, RECURRENCE_ZH[s.recurrence] + (s.recurrence === 'unavailable' ? '' : ` · 共 ${s.incidents} 次`))}${same}`, trend, tl,
       ];
     }), { cls: 'hcase-tl-table', cols: [25, 14, 13, 15, 9, 24] }));
   }
 
   if (historyOnly.length) {
-    parts.push('<h3 class="rpt-h3">历史反复出现、本次未见</h3><ul>');
+    parts.push(`<h3 class="rpt-h3">${historyHeading(recall)}</h3><ul>`);
     for (const h of historyOnly) {
-      parts.push(`<li><code>${esc(h.subject)}</code>：曾出现在 ${h.cases} 个历史窗口（最近 ${esc(shortWindow({ start: h.last_window, end: h.last_window }))}），本次问题清单里没有它。</li>`);
+      parts.push(`<li><code>${esc(h.subject)}</code>${esc(historyDescription(recall, h))}</li>`);
     }
     parts.push('</ul>');
   }

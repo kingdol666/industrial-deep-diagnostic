@@ -190,17 +190,61 @@ def entry_profile(entry):
     return (value or DEFAULT_PROFILE).strip() if isinstance(value, str) and value.strip() else DEFAULT_PROFILE
 
 
+def _permitted_entry(entry, store_dir):
+    """A line-bound backend grant scopes both exact hits and extension bases."""
+    if not os.environ.get("IDD_LINE_ID"):
+        return True
+    scene = os.environ.get("IDD_ONTOLOGY_SCENE")
+    if not scene or scene in (".", "..") or entry.get("scene_key") != scene:
+        return False
+    path = entry.get("path")
+    if not isinstance(path, str) or not path:
+        return False
+    try:
+        root = Path(store_dir).resolve()
+        asset = (root / path).resolve()
+        source = os.environ.get("IDD_ONTOLOGY_SOURCE")
+        if source and (not Path(source).is_absolute() or asset != Path(source).resolve()):
+            return False
+        return asset.name == "ontology.json" and asset.is_relative_to(root / scene) and asset.is_file()
+    except (OSError, RuntimeError, ValueError):
+        return False  # broken index entry or symlink loop
+
+
+def check_ontology_source(path, *, profile, run_dir=None, store_dir=None):
+    """An explicit path must not bypass the line scope of automatic lookup."""
+    if not os.environ.get("IDD_LINE_ID"):
+        return
+    asset = Path(path).resolve()
+    store = resolve_store_dir(store_dir).resolve()
+    if asset.is_relative_to(store):
+        for entry in read_store_index(store)["entries"]:
+            if (isinstance(entry, dict) and entry_profile(entry) == profile
+                    and entry.get("quality") != "deprecated" and _permitted_entry(entry, store)
+                    and asset == (store / entry["path"]).resolve()):
+                return
+    else:
+        source = os.environ.get("IDD_ONTOLOGY_SOURCE")
+        if source and Path(source).is_absolute() and asset == Path(source).resolve():
+            return
+        if run_dir and asset.is_relative_to(Path(run_dir).resolve()):
+            return
+    raise ValueError("ONTOLOGY_SOURCE_UNAUTHORIZED: ontology is outside this run's grant")
+
+
 def lookup(store_dir, *, profile, scene_key, context_fp):
     """profile+scene+context_fp lookup. exact | scene_only | miss (frozen enum).
 
-    exact is matched across ALL scenes first: the same data context can be
-    published under different scene keys (run name vs derived key), and a
-    scene-first filter turns that into an avoidable miss + duplicate build.
+    Unbound CLI calls may use an exact context from a differently named
+    scene. A backend line grant always takes precedence over the fingerprint.
     """
+    if os.environ.get("IDD_LINE_ID") and not os.environ.get("IDD_ONTOLOGY_SCENE"):
+        return {"status": "miss", "entry": None}
     entries = [e for e in read_store_index(store_dir)["entries"]
                if isinstance(e, dict)
                and entry_profile(e) == profile
-               and e.get("quality") != "deprecated"]
+               and e.get("quality") != "deprecated"
+               and _permitted_entry(e, store_dir)]
     if context_fp:
         exact = [e for e in entries if (e.get("context_fp") or None) == context_fp]
         if exact:
@@ -220,6 +264,13 @@ def store_call(*argv, store_dir, timeout=180):
     The store is the single write path for ontology assets — prepare never
     writes index.json itself.
     """
+    if os.environ.get("IDD_LINE_ID") and argv[0] == "publish" and "--scene" in argv:
+        scene = argv[argv.index("--scene") + 1]
+        # A fresh scene may be created. The JS writer rechecks under its lock.
+        if scene != os.environ.get("IDD_ONTOLOGY_SCENE") and any(
+                isinstance(e, dict) and e.get("scene_key") == scene
+                for e in read_store_index(store_dir)["entries"]):
+            raise RuntimeError("ONTOLOGY_SCENE_UNAUTHORIZED: cannot publish to this existing scene")
     env = dict(os.environ)
     env["ONTOLOGY_STORE_DIR"] = str(store_dir)
     argv = ["node", str(STORE_JS), *argv]

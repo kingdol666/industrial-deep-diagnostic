@@ -5,9 +5,13 @@ Input:  RUN_DIR/02_processed/cleaned_data.json
 Output: RUN_DIR/02_processed/validate_report.json
 """
 import argparse
+import hashlib
 import json
 import math
+import os
+import subprocess
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 
@@ -15,6 +19,40 @@ from pathlib import Path
 _script_dir = Path(__file__).resolve().parent
 if str(_script_dir) not in sys.path:
     sys.path.insert(0, str(_script_dir))
+
+
+def _cache(action, args, data_sha):
+    """Cache the exact invocation only. An unavailable cache never blocks analysis."""
+    run_dir = Path(args.run_dir)
+    if (not os.environ.get('IDD_LINE_ID', '').strip() or os.environ.get('IDD_PROC_CACHE') == '0'
+            or not (run_dir / '01_ontology' / 'ontology.json').is_file()):
+        return False
+    root = next((p.parent for p in _script_dir.parents if p.name in ('.claude', '.hermes', '.agents')), None)
+    if root is None:
+        return False
+    cli = root / '.claude' / 'shared' / 'scripts' / 'proc_cache.mjs'
+    if not cli.is_file():
+        return False
+    options = {key: v for key, v in vars(args).items() if key != 'run_dir'}
+    options['python'] = sys.version
+    try:
+        for package in ('numpy', 'scipy'):
+            try:
+                options[package] = version(package)
+            except PackageNotFoundError:
+                options[package] = None
+        result = subprocess.run(
+            ['node', str(cli), action, '--run-dir', str(run_dir), '--sha', data_sha,
+             '--source-run-id', run_dir.name, '--stats-args', json.dumps(options)],
+            capture_output=True, encoding='utf-8', timeout=30, check=False)
+        if result.returncode == 0:
+            print(result.stdout.strip())
+            return True
+        if result.returncode != 2:
+            print('proc-cache unavailable: ' + result.stderr[:300], file=sys.stderr)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        print(f'proc-cache unavailable: {exc}', file=sys.stderr)
+    return False
 
 
 def main():
@@ -50,7 +88,15 @@ def main():
         print(f"ERROR: {data_path} not found", file=sys.stderr)
         sys.exit(1)
 
-    data = json.loads(data_path.read_text(encoding='utf-8'))
+    (data_path.parent / 'proc_cache_hit.json').unlink(missing_ok=True)
+    if args.mode in ('full', 'batch'):
+        (data_path.parent / 'duplicate_batch_report.csv').unlink(missing_ok=True)
+    raw = data_path.read_bytes()
+    data_sha = hashlib.sha256(raw).hexdigest()
+    if _cache('get', args, data_sha):
+        return
+    data = json.loads(raw)
+    del raw
     if isinstance(data, dict):
         data = data.get('data', data.get('rows', data.get('preview', [])))
     if not isinstance(data, list) or len(data) == 0:
@@ -117,6 +163,7 @@ def main():
 
     results = _finite(results)
     output.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding='utf-8')
+    _cache('put', args, data_sha)
     print(f"Stats pipeline complete \u2192 {output}")
     if replaced[0]:
         print(f"  note: {replaced[0]} non-finite statistic(s) written as null (JSON cannot encode Infinity/NaN)")

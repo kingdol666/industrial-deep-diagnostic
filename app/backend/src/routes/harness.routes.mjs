@@ -34,6 +34,14 @@ function fail(res, status, message, code) {
   res.status(status).json({ success: false, code: code || 'HARNESS_ERROR', error: message });
 }
 
+// Keep optional-file probes quiet only for runs the caller can actually see.
+async function sendArtifact(req, res, harness, artifact) {
+  if (!artifact && harness.supports('runs') && !await harness.getRun(req.params.run, req.user ?? null)) {
+    return fail(res, 404, `Run not found: ${req.params.run}`);
+  }
+  ok(res, artifact || null);
+}
+
 function resolve(res, id) {
   try {
     return getHarness(id);
@@ -113,7 +121,7 @@ router.get('/:id/runs', async (req, res) => {
   const h = resolve(res, req.params.id);
   if (!h) return;
   try {
-    ok(res, await h.listRuns());
+    ok(res, await h.listRuns(req.user ?? null));
   } catch (e) {
     if (e instanceof HarnessNotSupportedError) return fail(res, 400, e.message);
     fail(res, 500, e.message);
@@ -125,7 +133,7 @@ router.get('/:id/runs/:run', async (req, res) => {
   const h = resolve(res, req.params.id);
   if (!h) return;
   try {
-    const run = await h.getRun(req.params.run);
+    const run = await h.getRun(req.params.run, req.user ?? null);
     if (!run) return fail(res, 404, `Run not found: ${req.params.run}`);
     ok(res, run);
   } catch (e) {
@@ -140,7 +148,7 @@ router.get('/:id/runs/:run/summary', async (req, res) => {
   if (!h) return;
   try {
     if (typeof h.getSummary !== 'function') return ok(res, null);
-    const s = await h.getSummary(req.params.run);
+    const s = await h.getSummary(req.params.run, req.user ?? null);
     if (s === null) return fail(res, 404, `Run not found: ${req.params.run}`);
     ok(res, s);
   } catch (e) {
@@ -155,8 +163,8 @@ router.get('/:id/runs/:run/artifact/:kind', async (req, res) => {
   const h = resolve(res, req.params.id);
   if (!h) return;
   try {
-    const art = await h.getArtifact(req.params.run, req.params.kind);
-    ok(res, art || null);
+    const art = await h.getArtifact(req.params.run, req.params.kind, req.user ?? null);
+    await sendArtifact(req, res, h, art);
   } catch (e) {
     if (e instanceof HarnessNotSupportedError) return fail(res, 400, e.message);
     fail(res, 500, e.message);
@@ -169,8 +177,8 @@ router.get('/:id/runs/:run/enhancement/:kind', async (req, res) => {
   const h = resolve(res, req.params.id);
   if (!h) return;
   try {
-    const art = await h.getEnhancement(req.params.run, req.params.kind);
-    ok(res, art || null);
+    const art = await h.getEnhancement(req.params.run, req.params.kind, req.user ?? null);
+    await sendArtifact(req, res, h, art);
   } catch (e) {
     if (e instanceof HarnessNotSupportedError) return fail(res, 400, e.message);
     fail(res, 500, e.message);
@@ -182,7 +190,7 @@ router.get('/:id/runs/:run/html', async (req, res) => {
   const h = resolve(res, req.params.id);
   if (!h) return;
   try {
-    const html = await h.getHtml(req.params.run, req.query.mode || 'baseline');
+    const html = await h.getHtml(req.params.run, req.query.mode || 'baseline', req.user ?? null);
     if (!html) return fail(res, 404, 'HTML report not found');
     // Rewrite run-relative asset URLs and forward the caller's token — see
     // utils/html-assets.mjs for why the token has to ride in the query string.

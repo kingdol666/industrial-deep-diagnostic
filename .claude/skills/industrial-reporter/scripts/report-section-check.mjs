@@ -68,16 +68,20 @@ for (const section of REQUIRED_SECTIONS) {
 // script-authored. Whitespace at line ends and CRLF are not "rewording".
 const norm = (text) => text.replace(/\r\n/g, '\n').split('\n').map((l) => l.replace(/\s+$/, '')).join('\n');
 const fidelityIssues = [];
-try {
-  const step = JSON.parse(fs.readFileSync(join(runDir, 'case_recall', 'step_status.json'), 'utf8'));
-  if (step && step.status === 'completed') {
-    const chapter = norm(fs.readFileSync(join(runDir, 'case_recall', 'chapter.md'), 'utf8'));
-    const body = chapter.slice(chapter.indexOf('\n') + 1).trim();
-    if (body && !norm(content).includes(body)) {
-      fidelityIssues.push('case_recall_chapter_verbatim: report.md does not carry case_recall/chapter.md verbatim');
+for (const [step, ready] of [['case_recall','completed'], ['advisory','used']]) {
+  const marker = join(runDir, step, 'step_status.json');
+  if (!fs.existsSync(marker)) continue; // legacy runs predate these adapters
+  try {
+    if (JSON.parse(fs.readFileSync(marker,'utf8')).status !== ready) continue;
+    const chapter = norm(fs.readFileSync(join(runDir,step,'chapter.md'),'utf8'));
+    const body = chapter.replace(/^#{1,3}[^\n]*\n?/, '').trim();
+    if (!body || !norm(content).includes(body)) {
+      fidelityIssues.push(step + '_chapter_verbatim: report.md must carry ' + step + '/chapter.md verbatim');
     }
+  } catch {
+    fidelityIssues.push(step + '_chapter_verbatim: unreadable status or missing chapter');
   }
-} catch { /* no recall step recorded (pre-integration run) or unreadable: nothing to compare */ }
+}
 
 const result = {
   status: missingSections.length === 0 && fidelityIssues.length === 0 ? 'PASS' : 'FAIL',

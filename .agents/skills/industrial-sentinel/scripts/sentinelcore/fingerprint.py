@@ -40,7 +40,7 @@ _ALL_FIELDS = (
 )
 
 
-def baseline_fingerprint(time_col, group_col, cols, stores):
+def baseline_fingerprint(time_col, group_col, cols, stores, *, source_columns=None):
     """Compute the fingerprint for a baseline record's schema and group stores.
 
     `stores` maps group name -> baseline store (parameters/indicators/
@@ -63,6 +63,11 @@ def baseline_fingerprint(time_col, group_col, cols, stores):
         "group_keys": sorted(stores.keys()),
         "corr_columns": corr_cols,
     }
+    # Explicit parameter baselines cover only a projection of the table.
+    # Also bind the table header so an added/removed column is still detected
+    # even when unselected features vary in only one of the two windows.
+    if source_columns is not None:
+        material["source_columns"] = sorted(map(str, source_columns))
     digest = hashlib.sha256(
         json.dumps(material, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest()
@@ -75,7 +80,8 @@ def _diff_fields(prior_material, current_material):
             if prior_material.get(key) != current_material.get(key)]
 
 
-def reconcile_prior_baseline(baseline, time_col, group_col, cols, group_names):
+def reconcile_prior_baseline(baseline, time_col, group_col, cols, group_names,
+                             *, source_columns=None, parameters=None):
     """Decide whether a loaded prior baseline may be reused for this run.
 
     Returns ``(baseline_or_None, reason_or_None)``. On rejection the baseline
@@ -102,6 +108,19 @@ def reconcile_prior_baseline(baseline, time_col, group_col, cols, group_names):
         )
 
     prior_material = prior_fp.get("material") or {}
+    if "source_columns" in prior_material:
+        if not prior_fp.get("schema_hash"):
+            return None, "fingerprint mismatch (missing schema_hash)"
+        if prior_material["source_columns"] != sorted(map(str, source_columns or [])):
+            return None, "fingerprint mismatch (source_columns)"
+        # Check the requested projection and its numeric eligibility against
+        # the watch data, never just the prior's declared column names.
+        registered = sorted((baseline.get("global") or {}).get("numeric_columns") or [])
+        if registered != prior_material.get("numeric_columns") or (
+                parameters and sorted(parameters) != registered):
+            return None, "fingerprint mismatch (numeric_columns: parameter selection)"
+        eligible = set(cols)
+        current_material["numeric_columns"] = [c for c in registered if c in eligible]
     changed = _diff_fields(prior_material, current_material)
     if changed:
         return None, f"fingerprint mismatch ({', '.join(changed) or 'schema_hash'})"
@@ -115,7 +134,8 @@ def reconcile_prior_baseline(baseline, time_col, group_col, cols, group_names):
         recomputed = baseline_fingerprint(
             prior_material.get("time_col"), prior_material.get("group_col"),
             prior_material.get("numeric_columns"),
-            baseline.get("groups") or {})["schema_hash"]
+            baseline.get("groups") or {},
+            source_columns=prior_material.get("source_columns"))["schema_hash"]
         if stored != recomputed:
             return None, "fingerprint mismatch (stored schema_hash differs from record)"
     return baseline, None

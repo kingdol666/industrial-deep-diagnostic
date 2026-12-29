@@ -33,6 +33,12 @@ export function runChildEnv() {
   const env = {};
   if (store.lineId) env[LINE_ID_ENV] = String(store.lineId);
   if (store.dataPath) env[DATA_PATH_ENV] = String(store.dataPath);
+  if (store.grant) {
+    // Clear inherited values as well: a retry without an authorized source
+    // must never inherit another run's grant from the parent environment.
+    env.IDD_ONTOLOGY_SOURCE = store.grant.source || '';
+    env.IDD_ONTOLOGY_SCENE = store.grant.scene_key || '';
+  }
   return env;
 }
 
@@ -41,11 +47,12 @@ export function runChildEnv() {
  * synchronous part matters: every engine client spawns (or builds its SDK
  * options) before returning, and async work started inside keeps the scope.
  */
-export function withRunScope(run, fn) {
+export function withRunScope(run, fn, grant = null) {
   if (!run || (!run.line_id && !run.data_path)) return fn();
   return runScope.run({
     runId: run.run_id ?? run.runId ?? null,
     lineId: run.line_id ? String(run.line_id) : null,
     dataPath: run.data_path ? String(run.data_path) : null,
+    grant,
   }, fn);
 }

@@ -43,6 +43,8 @@ Diagnostic visualization review engine (Step 8.5). Independently reviews whether
 
 ## Pipeline Event Logging
 
+With EVENT_OWNER=main-agent the dispatcher logs each start and completion. Only use the commands below when the specialist owns logging.
+
 **MANDATORY** — log lifecycle events for pipeline-finalize.mjs execution proof verification:
 
 ```bash
@@ -141,6 +143,8 @@ All must hold to award `pass`:
     {"name": "dual_evidence_per_conclusion", "status": "pass", "evidence": "..."},
     {"name": "plain_language_translation", "status": "pass", "evidence": "..."},
     {"name": "action_and_limitations", "status": "pass", "evidence": "..."},
+    {"name": "advisory_section_consistency", "status": "pass", "evidence": "..."},
+    {"name": "case_recall_section_consistency", "status": "pass", "evidence": "..."},
     {"name": "render_manifest_produced", "status": "pass", "evidence": "..."},
     {"name": "manifest_page_consistency", "status": "pass", "evidence": "..."},
     {"name": "no_cross_run_pollution", "status": "pass", "evidence": "..."},
@@ -173,6 +177,7 @@ node "$SHARED_PATH/scripts/validate.mjs" \
   "$SHARED_PATH/schemas/html_review_schema.json" \
   "$RUN_DIR/05_review/html_review.json"
 
+node "$SKILL_PATH/scripts/quality_gate.mjs" --run-dir "$RUN_DIR"
 test "$(wc -c < "$RUN_DIR/diagnostic-report.html")" -ge 5120
 ```
 

@@ -731,6 +731,16 @@ def case_matrix():
 
 def case_observational():
     print("== obs: observational v1.1 entry point ==")
+    from doestats.correlation import analyze_observational
+    grouped = pd.DataFrame([{"group": i % 2, "setting": i % 2, "fixed": 3,
+                             "y": 10 * (i % 2) + i % 5} for i in range(60)])
+    report, _ = analyze_observational(
+        grouped, None, {"responses": [{"col": "y"}], "_predictor_cols": ["setting", "fixed"],
+                        "group_col": "group"}, SKILL.parent / "industrial-data-processor" / "scripts")
+    record("obs.constant_omitted", [p["parameter"] for p in report["pairs"]] == ["setting"])
+    pair = report["pairs"][0]
+    record("obs.untestable_strata_not_passed", pair["verdicts"]["simpson"] == "UNTESTABLE"
+           and pair["anti_spurious_verdict"] == "CAUTION" and pair["evidence_level"] == "L4", str(pair))
     n = 200
     x = np.linspace(100.0, 200.0, n)
     rng = np.random.default_rng(5)

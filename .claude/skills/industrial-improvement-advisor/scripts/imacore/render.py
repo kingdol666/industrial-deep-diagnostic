@@ -146,6 +146,8 @@ def _svg_dose(bins, slope, width=560, height=180):
 
 def _goal_block(report):
     goal = report.get("goal") or {}
+    if goal.get("mode") == "unconfirmed":
+        return f'<p class="rpt-note">{esc(report["waterline"]["note"])}</p>'
     inferred = goal.get("mode") == "inferred"
     targets = "".join(
         f"<tr><td class='rpt-strong'>{esc(t.get('metric'))}</td>"
@@ -153,9 +155,8 @@ def _goal_block(report):
         f"<td class='rpt-n'>{fmt(t.get('target_value'))}</td>"
         f"<td class='rpt-n'>{fmt(t.get('tolerance'))}</td></tr>"
         for t in (goal.get("targets") or []))
-    note = ('<div class="rpt-note" style="color:#8a5a34"><b>目标为系统推断</b>：由数据按'
-            '「偏离度 × 传导强度 × 数据充分度」确定性推断；未确认前全部建议封顶 B 级。'
-            '显式声明 objective.json 重跑即可解锁 A 级路径。</div>' if inferred else
+    note = ('<div class="rpt-note" style="color:#8a5a34">'
+            f'{esc(goal.get("inferred_rationale") or "目标为系统推断，用户确认前建议最高 B 级。")}</div>' if inferred else
             '<div class="rpt-note"><b>显式目标</b>：来自 objective.json，不触发'
             '「未确认目标封顶 B」条款。</div>')
     conflicts = goal.get("conflicts") or []
@@ -365,6 +366,21 @@ def render_section(report, *, mode="full", include_style=True,
     style = css_block() if include_style else ""
     status = report.get("status")
     water = report.get("waterline") or {}
+    if (report.get("goal") or {}).get("mode") == "unconfirmed":
+        checks = "".join(f"<li>{esc(item)}</li>" for item in report["goal"]["confirmation_checks"])
+        data = report["data"]
+        return (f'{style}<section class="rpt-scope rpt-sec" id="{esc(anchor)}">'
+                f'<div id="sec-goal"><h2>{esc(title)}</h2>{_goal_block(report)}</div>'
+                f'<div id="sec-roadmap"><h3>待确认与核验事项</h3><ol>{checks}</ol></div>'
+                '<p id="sec-actions">目标确认前不生成参数调整建议或优化任务。</p>'
+                '<div id="sec-evidence"><svg viewBox="0 0 570 54" role="img" aria-label="目标核验流程">'
+                '<g text-anchor="middle" font-size="16" fill="currentColor">'
+                f'<text x="90" y="32">已读取 {data["n_rows"]} 行</text>'
+                '<text x="285" y="32">→　确认指标和方向　→</text>'
+                '<text x="476" y="32">核验工况边界</text></g></svg></div>'
+                '<p id="sec-execution">确认目标后再评估可调参数、预期收益与验证条件。</p>'
+                f'<p id="sec-data">输入数据校验值 <code>{esc(data["sha256"])}</code></p>'
+                '<div class="rpt-foot" id="sec-footer"><b>咨询边界声明</b>　本节仅供核验，绝不下发参数。</div></section>')
     head = ""
     if title:
         water_grade = water.get("max_achievable_grade")
@@ -407,8 +423,21 @@ def render_markdown(report, *, heading="## 改善建议与验证计划",
     status = STATUS_LABEL.get(report.get("status"), report.get("status"))
     goal = report.get("goal") or {}
     water = report.get("waterline") or {}
+    if goal.get("mode") == "unconfirmed":
+        lines = [heading, "", water["note"], "", "### 待确认与核验事项", ""]
+        lines.extend(f"{i}. {item}" for i, item in enumerate(goal["confirmation_checks"], 1))
+        lines.extend(["", "目标确认前不生成参数调整建议或优化任务。确认目标后再评估可调参数、预期收益与验证条件。", ""])
+        if include_disclaimer:
+            lines.extend(["> 本节仅供核验，绝不下发参数。", ""])
+        if case_md:
+            lines.extend([case_md.rstrip(), ""])
+        return "\n".join(lines)
     lines = [heading, "", f"**状态**：{status} · 目标模式 {goal.get('mode')} · "
              f"证据水位线 {water.get('max_achievable_grade')}", ""]
+    if goal.get("mode") == "inferred":
+        lines.extend([goal.get("inferred_rationale") or "目标为系统推断，用户确认前建议最高 B 级。", ""])
+    elif goal.get("mode") == "explicit":
+        lines.extend(["显式目标来自 objective.json。", ""])
     targets = goal.get("targets") or []
     if targets:
         lines.append("| KPI | 方向 | 目标值 | 容差 |")
@@ -489,6 +518,12 @@ def render_page(report, charts, *, title="产线优化改善指导报告", case_
     ``case_html`` is the self-styled prior-case chapter (industrial-case-recall),
     embedded verbatim between the prescriptions and the execution plan.
     """
+    if (report.get("goal") or {}).get("mode") == "unconfirmed":
+        return (f"<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>"
+                f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                f"<title>{esc(title)}</title>{css_block()}</head><body class='rpt-scope'>"
+                f"<main class='rpt-main'>{render_section(report, include_style=False, title=title)}"
+                f"{case_html}</main></body></html>")
     enriched = dict(report)
     enriched["_charts"] = charts or {}
     data = report.get("data") or {}

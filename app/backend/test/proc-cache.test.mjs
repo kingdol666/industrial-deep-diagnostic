@@ -14,7 +14,7 @@ const ROOT = join(HERE, '..', '..', '..');
 const CLI = join(ROOT, '.claude', 'shared', 'scripts', 'proc_cache.mjs');
 const DATA_SHA = 'a36070da89e7bfb71f99ea8f71dd5b05fa0ab752f7f4b425f89e60ae24487add';
 const STORE = mkdtempSync(join(tmpdir(), 'idd-proc-store-'));
-const ENV = { ...process.env, PROC_CACHE_DIR: STORE };
+const ENV = { ...process.env, PROC_CACHE_DIR: STORE, IDD_LINE_ID: '' };
 
 function run(args) {
   return spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: ENV });
@@ -74,6 +74,7 @@ test('the data sha is resolved from a landed manifest when --sha is absent (same
   const get = run(['get', '--run-dir', dest, '--profile', 'deep', '--ontology-fp', 'fp02']);
   assert.equal(get.status, 0, get.stderr);
   assert.equal(JSON.parse(get.stdout).hit, true);
+  assert.equal(existsSync(join(dest, '02_processed', 'data_analysis_conclusion.json')), false);
 });
 
 test('whitelist enforcement — nothing outside the whitelist (and no conclusion without --with-conclusion) is stored', () => {
@@ -93,4 +94,86 @@ test('whitelist enforcement — nothing outside the whitelist (and no conclusion
   assert.ok(fp03Name, 'the fp03 entry must exist');
   const fp03 = JSON.parse(readFileSync(join(bundleDir, fp03Name), 'utf8'));
   assert.equal(fp03.files['02_processed/data_analysis_conclusion.json'], undefined);
+});
+
+test('line, actual ontology and objective changes miss; damaged bundles cannot overwrite current files', () => {
+  const dir = makeRun(mkdtempSync(join(STORE, 'scope-')));
+  mkdirSync(join(dir, '00_input'));
+  mkdirSync(join(dir, '01_ontology'));
+  const args = ['--run-dir', dir, '--sha', DATA_SHA, '--line-key', 'line-a'];
+  const ontology = join(dir, '01_ontology', 'ontology.json');
+  const question = join(dir, '00_input', 'user_context.json');
+  writeFileSync(ontology, '{"v":1}');
+  const { key } = JSON.parse(run(['put', ...args]).stdout);
+  assert.equal(run(['get', ...args.slice(0, -1), 'line-b']).status, 2);
+  writeFileSync(ontology, '{"v":2}');
+  assert.equal(run(['get', ...args]).status, 2);
+  writeFileSync(ontology, '{"v":1}');
+  writeFileSync(question, '{"objective":"check a different target"}');
+  assert.equal(run(['get', ...args]).status, 2);
+  rmSync(question);
+  const path = join(STORE, 'proc_cache', key + '.json');
+  const bundle = JSON.parse(readFileSync(path));
+  bundle.files['02_processed/validate_report.json'] = '{}';
+  bundle.files['04_diagnostics/diagnosis.json'] = '{}';
+  writeFileSync(path, JSON.stringify(bundle));
+  assert.equal(run(['get', ...args]).status, 2);
+  assert.equal(existsSync(join(dir, '04_diagnostics')), false);
+  assert.equal(JSON.parse(readFileSync(join(dir, '02_processed/validate_report.json'))).checks, 4);
+});
+
+const python = join(ROOT, '.claude/shared/scripts/.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+const stats = join(ROOT, '.claude/skills/industrial-data-processor/scripts/stats');
+test('vectorized kNN and symmetric matrices agree with direct pair calculations including ties and missing values', {
+  skip: !existsSync(python) && 'shared venv required',
+}, () => {
+  const r = spawnSync(python, ['-c', `
+import core_stats as cs, random
+from unittest.mock import patch
+assert cs.np is not None
+rng = random.Random(207)
+for n in (7, 128, 131, 721):
+    for points in ([(0, 0)] * n, [(rng.random(), rng.random()) for _ in range(n)],
+                   [(rng.randrange(5), rng.randrange(10)) for _ in range(n)]):
+        fast = list(cs._neighbor_counts(points, 3))
+        with patch.object(cs, 'np', None):
+            assert fast == list(cs._neighbor_counts(points, 3))
+rows = [dict(a=i%3, b=i+0.1, c=None if i%5==0 else 4-i, d=9) for i in range(34)]
+matrices = cs.run_correlation_analysis(rows, None, data_view_mode='process_only')['correlation_matrices']
+for key, method in [('pearson', cs.pearson), ('spearman', cs.spearman)]:
+    for a in rows[0]:
+        for b in rows[0]:
+            direct = method([row[a] for row in rows], [row[b] for row in rows])
+            assert direct['r'] == matrices[key][a][b]
+`], { cwd: stats, env: { ...ENV, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('real stats invocation restores exactly the selected evidence; change of target or bytes recomputes', {
+  skip: !existsSync(python) && 'shared venv required',
+}, () => {
+  const dir = mkdtempSync(join(STORE, 'stats-'));
+  const processed = join(dir, '02_processed');
+  mkdirSync(processed);
+  mkdirSync(join(dir, '01_ontology'));
+  writeFileSync(join(dir, '01_ontology/ontology.json'), '{}');
+  const data = join(processed, 'cleaned_data.json');
+  const rows = Array.from({ length: 24 }, (_, i) => ({ x: i, y: i % 4, batch: 'B' + (i % 3) }));
+  writeFileSync(data, JSON.stringify(rows));
+  function invoke(target) {
+    const r = spawnSync(python, [join(stats, 'run.py'), '--run-dir', dir, '--mode', 'full', '--target-cols', target],
+      { env: { ...ENV, PYTHONUTF8: '1', IDD_PROC_CACHE: '1', IDD_LINE_ID: 'test-line' }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return existsSync(join(processed, 'proc_cache_hit.json'));
+  }
+  assert.equal(invoke('x'), false);
+  const outputs = ['validate_report.json', 'batch_integrity.json', 'duplicate_batch_report.csv'].map(name => join(processed, name));
+  const baseline = outputs.map(path => readFileSync(path));
+  for (const path of outputs) rmSync(path);
+  assert.equal(invoke('x'), true);
+  assert.deepEqual(outputs.map(path => readFileSync(path)), baseline);
+  assert.equal(invoke('y'), false);
+  rows[0].x = 99;
+  writeFileSync(data, JSON.stringify(rows));
+  assert.equal(invoke('y'), false);
 });

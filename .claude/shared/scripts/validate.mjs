@@ -41,6 +41,8 @@
 //   Exit 0 if valid, 1 if invalid. Prints JSON report to stdout.
 
 import fs from 'fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const ERRORS = [];
 let WARNINGS = [];
@@ -297,32 +299,28 @@ function validateFormat(value, format) {
 //  MAIN
 // ═══════════════════════════════════════════════
 
-const args = process.argv.slice(2);
-const schemaPath = args[0];
-const dataPath = args[1];
-
-if (!schemaPath || !dataPath) {
-  console.error('Usage: node validate.mjs <schema.json> <data.json>');
-  process.exit(2);
+// The CLI and pipeline checks share this synchronous validator. Keep the
+// diagnostics for each invocation separate when validating a batch.
+export function validateFiles(schemaPath, dataPath) {
+  const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+  const data = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+  ERRORS.length = 0;
+  WARNINGS.length = 0;
+  validateValue(data, schema, '$', schema);
+  return {
+    schema: schemaPath, data: dataPath, valid: ERRORS.length === 0,
+    timestamp: new Date().toISOString(), errors: ERRORS.slice(), warnings: WARNINGS.slice(),
+    summary: { errors: ERRORS.length, warnings: WARNINGS.length },
+  };
 }
 
-const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf-8'));
-const data = JSON.parse(fs.readFileSync(dataPath, 'utf-8'));
-
-validateValue(data, schema, '$', schema);
-
-const report = {
-  schema: schemaPath,
-  data: dataPath,
-  valid: ERRORS.length === 0,
-  timestamp: new Date().toISOString(),
-  errors: ERRORS,
-  warnings: WARNINGS,
-  summary: {
-    errors: ERRORS.length,
-    warnings: WARNINGS.length
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [, , schemaPath, dataPath] = process.argv;
+  if (!schemaPath || !dataPath) {
+    console.error('Usage: node validate.mjs <schema.json> <data.json>');
+    process.exit(2);
   }
-};
-
-console.log(JSON.stringify(report, null, 2));
-process.exit(report.valid ? 0 : 1);
+  const report = validateFiles(schemaPath, dataPath);
+  console.log(JSON.stringify(report, null, 2));
+  process.exitCode = report.valid ? 0 : 1;
+}

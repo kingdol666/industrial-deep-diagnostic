@@ -2,7 +2,7 @@
 // schema-validation-loop.mjs — Run schema validation for a given agent's outputs.
 //
 // Usage:
-//   node schema-validation-loop.mjs <RUN_DIR> <SKILL_PATH> <AGENT_NAME>
+//   node schema-validation-loop.mjs <RUN_DIR> <SKILL_PATH> <AGENT_NAME> [--quality]
 //
 // AGENT_NAME: context-builder | data-processor | vlm-visual-analyzer | diagnostician | judge | reporter | html-reviewer
 //
@@ -10,7 +10,8 @@
 
 import fs from 'fs';
 import { join } from 'path';
-import { execSync } from 'child_process';
+import { spawnSync } from 'node:child_process';
+import { validateFiles } from '../../../../.claude/shared/scripts/validate.mjs';
 
 const [runDir, skillPath, agentName] = process.argv.slice(2);
 
@@ -27,7 +28,7 @@ const skillSchemasDir = join(skillPath, 'schemas');
 const SCHEMAS_DIR = join(skillPath, '../../shared/schemas');
 function resolveSchemaPath(schemaFile) {
   const skillSide = join(skillSchemasDir, schemaFile);
-  return fs.existsSync(skillSide) ? skillSide : join(SCHEMAS_DIR, schemaFile);
+  return agentName === 'diagnostician' || fs.existsSync(skillSide) ? skillSide : join(SCHEMAS_DIR, schemaFile);
 }
 const AGENT_MAP = {
   'context-builder': ['ontology_schema.json'],
@@ -66,7 +67,7 @@ if (!schemas) {
 const checks = [];
 
 for (const schemaFile of schemas) {
-  const schemaPath = join(SCHEMAS_DIR, schemaFile);
+  const schemaPath = resolveSchemaPath(schemaFile);
   const outputRel = resolveOutput(schemaFile);
   const outputPath = join(runDir, outputRel);
 
@@ -81,36 +82,12 @@ for (const schemaFile of schemas) {
     continue;
   }
 
-  const validateScript = join(skillPath, '../../shared/scripts', 'validate.mjs');
-  if (!fs.existsSync(validateScript)) {
-    checks.push({
-      agent: agentName,
-      schema: schemaFile,
-      file: outputRel,
-      valid: false,
-      errors: `validate.mjs not found at ${validateScript}`
-    });
-    continue;
-  }
-
   try {
-    const cmd = `node "${validateScript}" "${schemaPath}" "${outputPath}"`;
-    execSync(cmd, { stdio: ['pipe', 'pipe', 'pipe'], timeout: 15000 });
-    checks.push({
-      agent: agentName,
-      schema: schemaFile,
-      file: outputRel,
-      valid: true
-    });
+    const { valid, errors } = validateFiles(schemaPath, outputPath);
+    checks.push({ agent: agentName, schema: schemaFile, file: outputRel, valid,
+      ...(!valid && { errors: errors.slice(0, 8) }) });
   } catch (err) {
-    const stderr = err.stderr?.toString() || err.message || '';
-    checks.push({
-      agent: agentName,
-      schema: schemaFile,
-      file: outputRel,
-      valid: false,
-      errors: stderr.substring(0, 500)
-    });
+    checks.push({ agent: agentName, schema: schemaFile, file: outputRel, valid: false, errors: err.message });
   }
 }
 
@@ -159,6 +136,20 @@ if (agentName === 'diagnostician') {
       });
     }
   } catch (_) { /* skip */ }
+}
+
+// Batch every schema and the cross-artifact gate in one specialist tool call.
+if (agentName === 'diagnostician' && process.argv.includes('--quality')) {
+  const r = spawnSync(process.execPath, [join(import.meta.dirname, 'diagnostic-quality-check.mjs'), runDir],
+    {encoding:'utf8', windowsHide:true, timeout:30000});
+  try {
+    const report = JSON.parse(r.stdout);
+    checks.push({agent:agentName, schema:'CP-5', valid:r.status === 0 && report.status === 'PASS',
+      summary:report.summary, issues:report.issues});
+  } catch {
+    checks.push({agent:agentName, schema:'CP-5', valid:false,
+      errors:String(r.error || r.stderr || 'quality check returned no result').slice(0,600)});
+  }
 }
 
 const passedCount = checks.filter(c => c.valid === true).length;

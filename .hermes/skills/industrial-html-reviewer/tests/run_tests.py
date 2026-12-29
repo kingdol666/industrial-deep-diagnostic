@@ -27,7 +27,8 @@ TMP = None
 CHECK_NAMES = [
     "hero_clarity", "evidence_layer_1_statistical", "evidence_layer_2_physics", "evidence_layer_3_exclusion",
     "image_usage_from_03_figures", "three_d_fidelity", "chart_initialization", "dual_evidence_per_conclusion",
-    "plain_language_translation", "advisory_section_consistency", "action_and_limitations", "render_manifest_produced",
+    "plain_language_translation", "advisory_section_consistency", "case_recall_section_consistency",
+    "action_and_limitations", "render_manifest_produced",
     "manifest_page_consistency", "no_cross_run_pollution", "selfcheck_audit",
 ]
 
@@ -121,6 +122,14 @@ def case_corrupt():
     write_review(run, r)
     p = run_gate("--run-dir", str(run))
     record("corrupt.pass_with_blockers_exit3", p.returncode == 3 and "R7" in p.stdout, p.stdout[-300:])
+    r = valid_review()
+    r["checks"] = [c for c in r["checks"] if c["name"] != "case_recall_section_consistency"]
+    write_review(run, r)
+    record("corrupt.missing_history_check", run_gate("--run-dir", str(run)).returncode == 3)
+    r = valid_review()
+    r["checks"].append(r["checks"][0])
+    write_review(run, r)
+    record("corrupt.duplicate_check", run_gate("--run-dir", str(run)).returncode == 3)
 
 
 # ── case 4: schema agreement (gate enum == schema enum) ─────────────────────
@@ -129,6 +138,10 @@ def case_schema_agreement():
     enum = schema["properties"]["checks"]["items"]["properties"]["name"]["enum"]
     record("schema.check_enum_matches_gate", sorted(enum) == sorted(CHECK_NAMES),
            f"schema={sorted(enum)}")
+    shared_path = SKILL.parents[2] / ".claude" / "shared" / "schemas" / "html_review_schema.json"
+    shared = json.loads(shared_path.read_text(encoding="utf-8"))
+    record("schema.shared_review_enum_in_sync",
+           sorted(shared["properties"]["checks"]["items"]["properties"]["name"]["enum"]) == sorted(enum))
     record("schema.required_matches_gate", schema["required"] ==
            ["verdict", "overall_score", "blocking_issues", "warnings", "checks"], str(schema["required"]))
 

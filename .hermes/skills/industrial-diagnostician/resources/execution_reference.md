@@ -527,11 +527,7 @@ Maxima are normative per `schemas/confidence_schema.json` + `scripts/diagnostic-
 Schema authority: validate against `$SKILL_PATH/schemas/` (strict, single authoring source — byte-equivalent to the copy `pipeline-finalize.mjs` re-checks). `$SHARED_PATH/schemas/` holds looser legacy duplicates; never author against them.
 
 ```bash
-node $SHARED_PATH/scripts/validate.mjs $SKILL_PATH/schemas/diagnosis_schema.json $RUN_DIR/04_diagnostics/diagnosis.json
-node $SHARED_PATH/scripts/validate.mjs $SKILL_PATH/schemas/evidence_schema.json $RUN_DIR/04_diagnostics/evidence.json
-node $SHARED_PATH/scripts/validate.mjs $SKILL_PATH/schemas/confidence_schema.json $RUN_DIR/04_diagnostics/confidence.json
-node $SHARED_PATH/scripts/validate.mjs $SKILL_PATH/schemas/reasoning_chain_schema.json $RUN_DIR/04_diagnostics/reasoning_chain.json
-node $SKILL_PATH/scripts/diagnostic-quality-check.mjs $RUN_DIR
+node "$SKILL_PATH/scripts/schema-validation-loop.mjs" "$RUN_DIR" "$SKILL_PATH" diagnostician --quality
 ```
 
 Quality check is a completion gate — if it fails, repair before declaring complete.

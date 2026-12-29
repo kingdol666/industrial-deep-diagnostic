@@ -9,6 +9,7 @@
 import { readdirSync, readFileSync, existsSync, statSync } from 'fs';
 import { join, basename, extname } from 'path';
 import { PROJECT_ROOT } from '../../../../config/loader.mjs';
+import { repairedSummary } from '../../../../.claude/shared/scripts/line_memory.mjs';
 import { resolveInside } from '../utils/pathGuard.mjs';
 import { canViewWorkspaceRun } from './files.service.mjs';
 import { INTERNAL } from './tenancy.mjs';
@@ -323,13 +324,15 @@ export function getOmpSummary(name, viewer = INTERNAL) {
   if (!canViewWorkspaceRun(viewer, name)) return null;
   const runDir = safeRunDir(name);
   if (!runDir || !existsSync(runDir)) return null;
-  const conclusion = tryReadJson(join(runDir, '02_processed', 'data_analysis_conclusion.json'));
   const diagnosis = tryReadJson(join(runDir, '04_diagnostics', 'diagnosis.json'));
+  // A report-only repair leaves both upstream text fields unchanged.
+  const repaired = repairedSummary(runDir, diagnosis?.diagnosis_type);
+  const conclusion = repaired ? null : tryReadJson(join(runDir, '02_processed', 'data_analysis_conclusion.json'));
   const knowledge = tryReadJson(join(runDir, 'enhancement', 'enhanced_knowledge.json'));
   return {
-    primary_finding: diagnosis?.primary_finding || null,
+    primary_finding: repaired ? repaired.summary : diagnosis?.primary_finding || null,
     diagnosis_type: diagnosis?.diagnosis_type || null,
-    conclusion_summary: conclusion?.summary || conclusion?.conclusion || null,
+    conclusion_summary: repaired ? repaired.summary : conclusion?.summary || conclusion?.conclusion || null,
     enhanced_relationships: knowledge?.relationship_graph?.edges?.length ?? null,
     enhanced_mechanism_chains: knowledge?.mechanism_chains?.length ?? null,
     enhanced_gaps: knowledge?.evidence_gaps?.length ?? null,

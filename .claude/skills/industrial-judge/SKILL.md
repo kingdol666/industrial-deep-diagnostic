@@ -27,7 +27,7 @@ Quality gate review engine. Scores against 10 criteria, verifies the integrity o
 
 | File | Description |
 |------|-------------|
-| `05_review/judge_feedback.json` | verdict + overall_score + dimension_scores[0-10] + blocking_issues + repair_instructions |
+| `05_review/judge_feedback.json` | verdict + overall_score + criteria_scores (ten integer scores 0–10) + blocking_issues + repair_instructions |
 
 ## 10-Point Gate
 
@@ -56,6 +56,8 @@ Quality gate review engine. Scores against 10 criteria, verifies the integrity o
 
 
 ## Pipeline Event Logging
+
+With EVENT_OWNER=main-agent the dispatcher logs each start and completion. Only use the commands below when the specialist owns logging.
 
 **MANDATORY** — log lifecycle events for pipeline-finalize.mjs execution proof verification:
 

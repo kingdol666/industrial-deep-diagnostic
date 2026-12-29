@@ -39,6 +39,7 @@
             "time_col": { "type": ["string", "null"] },
             "group_col": { "type": ["string", "null"] },
             "numeric_columns": { "type": "array", "items": { "type": "string" } },
+            "source_columns": { "type": "array", "items": { "type": "string" }, "description": "Complete sorted input header when --parameters pins the monitored projection." },
             "indicator_columns": { "type": "array", "items": { "type": "string" } },
             "group_keys": { "type": "array", "items": { "type": "string" } },
             "corr_columns": { "type": "array", "items": { "type": "string" } }

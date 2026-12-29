@@ -7,6 +7,10 @@ description: "Fully automated orchestrator for industrial deep diagnosis — int
 
 End-to-end industrial deep diagnosis auto-orchestrator. Upload sensor/process data → 8 fully automated diagnosis steps → `report.md` + `diagnostic-report.html`.
 
+## Single-CSV full runs
+
+Use [the dispatch card](references/dispatch.md) and scripts/deep-steps.mjs for CP-1/2, chapters and final validation. Reuse numerical evidence only when the population, grouping, parameters and units agree. Record sources and run missing discriminating tests. Never copy an old conclusion.
+
 ## Inputs / Outputs
 
 ### Inputs
@@ -45,17 +49,17 @@ Default: FULL-AUTO — baseline Steps 0-9 run continuously; optional deep enhanc
 
 **fast vs full — what is cut (reasoning core untouched: ontology-first, competing-hypotheses exclusion, four-condition causality, judge gate, final physical audit all stay)**:
 
-| # | Cut in fast | Rationale | Saves |
+| # | Cut in fast | Rationale | Scope |
 |---|-------------|-----------|:-----:|
-| 1 | Step 2P separate pre-profile agent NOT dispatched — data-processor runs Phase 0-1 in-process (parallel pre-profile only for >20K rows) | separate agent = protocol re-read + duplicate probing for small data | ~8 min |
-| 2 | Step 3.5 VLM: only CRITICAL-priority plots, cap 4; skip entirely if no vision model | VLM is L4 evidence, judge discounts it anyway | ~8 min |
-| 3 | Step 5b pre-report audit SKIPPED — CP-8 final audit remains the sole physical gate | pre-audit + final audit overlap heavily on small runs | ~13 min |
-| 4 | Plot budget ≤8 (trend overlay / dual-axis compensation / stratified scatter / CCF window / correlation robustness / causal evidence + 2 free) | 18 plots burned 12 min; 6 carry the reasoning | ~10 min |
-| 5 | Diagnostician reuses upstream statistics verbatim (marked `[reused]`), computes only discriminative tests | upstream already computed global/detrended/within-group r, Granger, change-points | ~10 min |
-| 6 | Report embeds ≤8 key figures | smaller report, faster HTML | ~3 min |
-| 7 | RAG: single attempt, 60s timeout, then `parameter_to_physics.json` fallback | 502 retry loops burned minutes | ~2 min |
+| 1 | Data-processor performs the pre-profile in Step 3 | A separate Step 2P is used only in full mode for >20K rows | fast only |
+| 2 | Step 3.5 VLM: only CRITICAL-priority plots, cap 4; skip entirely if no vision model | VLM is L4 evidence, judge discounts it anyway | fast only |
+| 3 | Step 5b pre-report audit SKIPPED — CP-8 final audit remains the sole physical gate | pre-audit + final audit overlap heavily on small runs | fast only |
+| 4 | Plot budget ≤8 (trend overlay / dual-axis compensation / stratified scatter / CCF window / correlation robustness / causal evidence + 2 free) | 18 plots burned 12 min; 6 carry the reasoning | fast only |
+| 5 | Reuse verified statistics for the exact population, units, lag and scope, with source paths | Compute missing discriminators and independently check material claims | both modes |
+| 6 | Report embeds ≤8 key figures | smaller report, faster HTML | fast only |
+| 7 | RAG: single attempt, 60s timeout, then `parameter_to_physics.json` fallback | 502 retry loops burned minutes | fast only |
 
-Same 80-row fieldtest scene (2026-10-13): full-mode measured ≈115 min; fast-mode projection ≈35-45 min. fast-mode conclusion parity is enforced by the unchanged judge gate (≥90) + CP-8 final audit — not by skipping evidence, only by skipping redundant passes.
+Stage timings vary by data and model. Compare matched inputs with pipeline-timing.mjs. Judge and physical review are necessary checks. They do not measure root-cause accuracy against independent ground truth.
 
 ## Core Principle
 
@@ -127,13 +131,13 @@ Each sub-step dispatches its corresponding sub-agent via the Claude Code `Agent`
 **Every dispatch prompt SHOULD carry these four audit lines**. The Agent tool has no hard per-call tool-count limiter; `HARD_BUDGET` is an instruction, not mechanical enforcement. The machine-enforced controls are schema-validated `run_mode`, final artifact gates, and recording of conditional-stage skips:
 
 ```
-HARD_BUDGET: ≤N tool calls for this task; when reached, finalize with what exists and report gaps (N = budget-table cap ×2)
+HARD_BUDGET: review progress at N calls, finish mandatory checks and report any unresolved gaps (N = budget-table cap ×2)
 MODE: fast | full
 SINGLE_READ: the essentials are already inlined here — read SKILL.md at most once, never re-read after work starts
-REUSE_MANDATE: statistics already in 02_processed/* are cited as [reused], never recomputed
+REUSE_MANDATE: cite verified statistics as [reused] with source and population. Independently verify decisive values during review and recalculate disputed or changed inputs.
 ```
 
-**Event-log proof is part of the dispatch contract (MANDATORY)** — `pipeline-log-check.mjs` fails with `AGENT_START_MISSING` / `AGENT_COMPLETE_MISSING` when a dispatched agent's events are absent (run 9257ab5a: reporter and report-reviewer were dispatched without them). Put these two lines at the TOP of every `Agent({...})` prompt so the sub-agent cannot miss them, and the orchestrator itself writes them if the sub-agent has already finished without logging:
+**Event-log proof is mandatory**. Assign one writer per dispatch. With the single-CSV dispatch card the orchestrator logs the actual start and completion and passes `EVENT_OWNER=main-agent` to the specialist. Otherwise put these two commands in the specialist prompt. A missing start cannot be backdated. For preflight, include --data '{"audit_mode":"pre_report"}' on both start and completion and list only 05_review/optimizer_preflight.md. Final audit lists only optimizer.md. Only the orchestrator logs `repair_spawn`, once per real re-diagnosis dispatch.
 
 ```
 FIRST: node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" --event agent_start --agent <agent> --step <step>
@@ -242,7 +246,7 @@ Agent({
 SKILL_PATH=<path-to-.claude/skills/industrial-html-reviewer>
 SHARED_PATH=<path-to-.claude/shared>
 
-Read skill://industrial-html-reviewer and execute. Review → pass/needs_revision.
+Read skill://industrial-html-reviewer and execute. Review → pass, warn or fail. Only pass clears CP-9.
 `
 })
 ```
@@ -287,8 +291,12 @@ input. Run the E-1 stage when the data is a directory, an Excel workbook
 mix of formats:
 
 ```bash
-uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/../../industrial-data-preprocessor/scripts/data_preprocessor.py" \
-  --data-path <data_file_or_dir> --output "$RUN_DIR/00_input" --name <scene_name>
+uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/../industrial-data-preprocessor/scripts/data_preprocessor.py" \
+  --data-path <data_file_or_dir> --output "$RUN_DIR/00_input" --name <scene_name> \
+&& node "$SKILL_PATH/../industrial-data-preprocessor/scripts/quality_gate.mjs" --run-dir "$RUN_DIR" \
+&& uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/../industrial-hetero-preprocessor/scripts/build.py" \
+  --raw-path <data_file_or_dir> --run-dir "$RUN_DIR" \
+&& node "$SKILL_PATH/../industrial-hetero-preprocessor/scripts/quality_gate.mjs" --run-dir "$RUN_DIR" --raw-path <data_file_or_dir>
 ```
 
 It writes `00_input/preprocessed_data.csv` (canonical table), a
@@ -299,7 +307,7 @@ sheet adaptation, merge keys), and preserves non-tabular docs in
 `input_manifest.json` for provenance. If the report says `no_tabular_data`,
 stop and report the audit to the user instead of proceeding.
 
-Read `skill://industrial-data-preprocessor` for the full adaptation matrix.
+Follow Step 0.5 in references/orchestration-steps.md for E-1H anchor integrity, the joined table and explicit opt-out. Read `skill://industrial-data-preprocessor` for the full adaptation matrix.
 
 **Line-bound online API tools (`idd_linedata`)**: when the runtime tool catalog includes `idd_linedata`, the question may require supplementary line APIs in addition to the primary data path — call `list_sources` first (typed params, returns, `time_range`), then `fetch_window` with the requested `range` (≤8 fetches per attempt). Fetch what the question names: product/model schedule, node physical-meaning mapping, test/performance data, or a specific process sub-window. Read returned `data_path`s; for node mapping join data columns on `virtual_id` and cite `physical_meaning`/`unit`/`meaning_confidence` — never guess column meanings. Keep these supplementary datasets as evidence in the run report; never discard them silently.
 
@@ -391,7 +399,7 @@ The logger mirrors the skip into execution_policy for finalizer verification. In
 Post-processing after agent completes:
 ```bash
 SKILL_PATH_DATA_PROCESSOR="$PROJECT_ROOT/.claude/skills/industrial-data-processor"
-node "$SKILL_PATH_DATA_PROCESSOR/scripts/data-processor-finalize.mjs" "$RUN_DIR"
+node "$SKILL_PATH_DATA_PROCESSOR/scripts/data-processor-finalize.mjs" "$RUN_DIR" --handoff
 ```
 
 Event proof (deterministic remediation to guard against OMP sub-agents omitting execution events — idempotent and harmless if the sub-agent already emitted them):
@@ -409,7 +417,7 @@ node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" \
 
 Read `skill://industrial-diagnostician` and dispatch via `Agent({subagent_type: "diagnostician", ...})`. Fuses data + ontology + physics + VLM + time-lag → diagnosis/evidence/confidence/reasoning_chain.
 
-For repair loops, pass `REPAIR_INSTRUCTIONS=<instructions>`; for rounds 2/3 also pass `REPAIR_SCOPE=<files>` (from the repair_scope mapping in judge_feedback.json, see Step 5a). Files outside the scope are restored from the best_round snapshot and marked `carried_over: true` — **not recomputed**.
+For repair loops, pass `REPAIR_INSTRUCTIONS=<instructions>`; for rounds 2/3 also pass `REPAIR_SCOPE=<files>` (from the repair_scope mapping in judge_feedback.json, see Step 5a). Expand the scope to dependent claims. Carry over only evidence unaffected by the correction, preserving the original source and round.
 
 **CP-5**: All 4 diagnosis outputs schema-valid + quality-check passes
 
@@ -434,19 +442,18 @@ This is a skip of a redundant pre-report pass only; it never skips the final phy
 ### Repair Loop (Best-of-3)
 
 ```
-best_score = -1; best_round = 0
-for iter in 1..3:
-  invoke industrial-diagnostician (iter 1 fresh; iter 2-3 with REPAIR_INSTRUCTIONS)
-  invoke industrial-judge → score, verdict
-  if score > best_score: best_score = score; best_round = iter
-    snapshot 04_diagnostics/* → best_round_{iter}/
-  if score >= 90: break
-  if diag_iters >= 5: break (GLOBAL_CAP)
-  diag_iters++; log repair_spawn event
-# after loop: restore best_round_{best_round}/*
-write 05_review/judge_repair_summary.json
-if best_score < 90: mark [BEST_EFFORT] + confidence ≤70
-write the report draft for diagnosis transparency, but finalizer keeps run status FAILED until Judge verdict=pass and all critical gates pass; never write run_completed for a best-effort draft
+After Step 4, keep the current outputs and both reviews together per round.
+For each review cycle:
+  Dispatch Judge and, in full mode, the physical pre-audit in parallel.
+  Proceed only if score >= 90, verdict = pass, no blockers and preflight passed where required.
+  Stop on the configured repair cap or oscillation. Keep failed results as drafts.
+  Preserve review records before the next attempt. Combine both sets of repair instructions.
+  Log --event repair_spawn --agent main-agent --step diagnostician once and dispatch one focused repair.
+  Never use repair_spawn for scoring, physical audits or HTML work. Update the source and all affected claims.
+  Recheck CP-5 and repeat both reviews on the revised evidence.
+Write 05_review/judge_repair_summary.json. Never mix an earlier diagnosis with a later verdict.
+If no round passes, mark BEST_EFFORT, cap confidence at 70 or the lower applicable ceiling,
+and keep status FAILED. Never write run_completed on that path.
 ```
 
 **Anti-Oscillation**: >70% issue-type overlap vs previous round → oscillation. 3rd oscillation → `COMPETING_SET`, confidence ≤50.
@@ -454,9 +461,10 @@ write the report draft for diagnosis transparency, but finalizer keeps run statu
 ### Step 5c: Improvement advisory (deterministic, non-blocking)
 
 Between CP-6 and Step 6, run the improvement-advisory adapter on the SAME run
-dir (no extra LLM, seconds). It derives the optimization target from
-`04_diagnostics/*` when the user did not supply `00_input/objective.json`,
-runs the deterministic three-gate core, and writes:
+dir (no extra LLM, seconds). Use the supplied objective and direction from
+`00_input/objective.json` for the three-gate check. Without a confirmed
+objective the diagnosis adapter returns a verification checklist and no
+actions. A mention in `04_diagnostics/*` never sets a target. Outputs:
 
 ```
 advisory/advisory_actions.json   graded A/B/C actions + prescriptions
@@ -510,7 +518,7 @@ diagnosis, never a superseded round.
 
 ### Step 6: Reporter
 
-Read `skill://industrial-reporter` and dispatch via `Agent({subagent_type: "reporter", ...})`. **Judge-gated**: only proceed if verdict==pass ∧ score≥90 OR `judge_repair_summary` proves 3 rounds exhausted.
+Read `skill://industrial-reporter` and dispatch via `Agent({subagent_type: "reporter", ...})`. **Judge-gated**: proceed only on pass with overall_score ≥90, no blockers and, in full mode, PREFLIGHT_PASS. Exhausting repairs leaves a failed draft.
 
 **Section contract (inline into the dispatch prompt — lint L5 enforces it)**: report.md MUST contain 11 keyword sections — 执行摘要 / 核心证据(对齐图) / 诊断结论 / 证据全景 / 竞争假设(排除逻辑) / 详细推导(推理过程) / 推理链 / 统计(数据统计) / 行动方案(局限) / **改善建议与验证计划** (= the verbatim content of `advisory/chapter.md`; when the step was skipped/failed, a one-line honest disclosure instead) / **历史案例对照（案例回溯）** (= the verbatim content of `case_recall/chapter.md` + the Reporter's own comparison paragraph; when the step was skipped/failed, a one-line honest disclosure instead). Fast mode additionally caps: ≤250 lines, ≤6 embedded figures.
 
@@ -531,7 +539,23 @@ it never edits artifacts; the final audit keeps full semantic authority.
 
 Read `skill://industrial-physical-auditor` (final mode) and dispatch via `Agent({subagent_type: "report-reviewer", ...})`. Audits `report.md` → `optimizer.md`.
 
-**CP-8**: `optimizer.md` contains `ENDORSED`
+**CP-8**: Before the physical auditor completes and before rendering, run `node .claude/shared/scripts/check-optimizer.mjs "$RUN_DIR"`. Require the current root `optimizer.md` to have a standalone ENDORSED decision and all four audit checks. Missing evidence returns to the independent reviewer.
+
+For corrections limited to the report or generated chapters, first close the
+actual review with its findings. If the diagnostic evidence is unchanged and
+CP-6 still passes, the dispatcher can reopen delivery at most twice with
+`node .claude/shared/scripts/append-pipeline-event.mjs "$RUN_DIR" --event report_repair --agent main-agent --step reporter --data '{"reason":"<specific audit finding>"}'`.
+Regenerate affected chapters via `deep-steps.mjs chapters`. Dispatch reporter
+to rewrite the report and rerun its checks. Then dispatch report-reviewer to
+verify that revision and issue a fresh optimizer.md. Record actual agent_start
+and agent_complete for each in order. Keep the report unchanged during and
+after the audit. Rebuild and independently review the page, recording both
+tasks. Preserve prior revisions. If evidence changes, use the full diagnostic
+repair loop instead. Never count report-only corrections as re-diagnoses.
+When the finalizer has already rejected delivery, only a documented failed
+attempt with no active stage and no prior successful delivery may use the
+remaining report repair budget. Each revised artifact must reflect its
+current review, including the current page checked by the HTML reviewer.
 
 ### Step 8: HTML Visualizer (AUTO)
 
@@ -539,7 +563,7 @@ Read `skill://industrial-html-visualizer` and dispatch via `Agent({subagent_type
 
 ### Step 8.5: HTML Reviewer
 
-Read `skill://industrial-html-reviewer` and dispatch via `Agent({subagent_type: "html-reviewer", ...})`. Review → pass/needs_revision.
+Read `skill://industrial-html-reviewer` and dispatch via `Agent({subagent_type: "html-reviewer", ...})`. Review → pass, warn or fail. Only pass clears CP-9.
 
 **CP-9**: `diagnostic-report.html` ≥5120B + `html_review.json` verdict=pass
 
@@ -611,7 +635,7 @@ fully isolated from baseline artifacts; the E1-E6 mtime skip mechanism makes rep
 
 If the same Step exceeds its budget 2x consecutively → record a `step_overbudget` pipeline event and surface it in run_summary.
 
-**Enforcement (not advisory)**: the cap is passed INTO each dispatch prompt as a hard tool-call budget — `HARD_BUDGET: ≤N tool calls for this task; when reached, finalize with what you have and report gaps`. Reading the full SKILL.md again counts against the budget (single-read rule below). Measured waste when budgets were not passed: data-processor 98 tool calls / 28 min on 80 rows (2026-10-13 fieldtest) — the single largest wall-clock cost of the whole pipeline.
+Use these budgets to detect redundant calls. Batch independent reads and keep specialist handoffs short. Reaching a budget never authorizes omitting validation or submitting incomplete evidence.
 
 ## Checkpoint Gates (Quick Reference)
 
@@ -631,21 +655,21 @@ If the same Step exceeds its budget 2x consecutively → record a `step_overbudg
 
 ## Execution Discipline
 
-- **fast mode (default)**: `run_mode=fast` — steps 0→1→2→3(+3.5 capped VLM)→4→5a→6→7→8→8.5→9→9.5→10 continuous, Step 2P and 5b not dispatched (see Run Modes).
+- **fast mode (explicit only, full is the default)**: `run_mode=fast` — steps 0→1→2→3(+3.5 capped VLM)→4→5a→6→7→8→8.5→9→9.5→10 continuous, Step 2P and 5b not dispatched (see Run Modes).
 - **Strictly sequential** — never skip, reorder, or silently drop a step. A step that does not apply must record `not_applicable_reason` (e.g. `fast_mode`, `no_vision_model`, `serial_harness`).
 - **Ontology first**: Step 2 completes before Step 3. Pre-ontology work is limited to data conversion/preprocessing.
-- **Step 5a + 5b** are the only parallel pair (5b runs in full mode only). Everything else is serial.
+- In full mode, **Step 5a + 5b** run in parallel. The only other overlap allowed is the conversion and profiling work of Step 2P alongside Step 2 for >20K rows. Step 3 waits for both.
 - **HTML auto-build**: CP-8 ENDORSED → immediately launch Steps 8→8.5→9 with no user prompt.
 
 ### Token & Wait Discipline (plan v5 F2/F3 — execution efficiency discipline)
 
-- **hub wait governance (F2)**: while a sub-agent runs, **each iteration** of the hub wait loop first checks `test -f <key artifact>` — the moment the artifact is ready, break and move downstream; **do not wait the full 300s before checking**. The wait target must be **an artifact written by the sub-agent** (Step 2: `01_ontology/ontology.json`; Step 3: `02_processed/feature_summary.json` or `03_figures/plot_manifest.json` — `data_analysis_conclusion.json` is written by the main-agent finalize and must not be used as a wait target).
+- **Hub wait governance (F2)**: prefer task completion notifications. An intermediate file is not proof that its writer finished. Advance only after the task ends and the checkpoint passes.
 - **subagent stall rule (F2d)**: a `wait` result that reports the sub-agent as `no output since launch` (or the same status for ≥10 minutes) means the sub-agent is stalled, not busy. Do **not** keep polling: **stop that sub-agent task** (it is a failed dispatch, not a result), then **re-dispatch once** with a tighter scope; if it stalls again, record the skip and degrade:
-  - Step 8 html-visualizer stalled → write `00_input/html_opt_out` + `execution_policy.audit.skipped_stages` (`{stage:'html_visualizer', reason:'subagent_stalled'}`), state the degradation in `report.md`, and continue to Step 9 (the backend also aborts runs with no progress for `engine.stall_abort_minutes`, default 30 min — a stalled sub-agent left waiting turns the whole run into `RUN_STALLED`).
+  - Step 8 html-visualizer stalled → preserve the manifest, retry only incomplete work, and fail CP-9 if still blocked. Never create a user opt-out.
   - other sub-agents stalled → follow that step's CP fail rule (never silently skip a step).
   `wait` polls are not progress: the backend stall watchdog ignores them when measuring idleness.
 - **dispatch latency budget (F2b)**: checkpoint passed → dispatch the next agent immediately in the same turn; never idle a full wait cycle after an artifact is ready. Measured orchestration idle totaled ~65 min in run 202609300452274 — budget <30 s per dispatch gap.
-- **parallel dispatch (F2c)**: Step 5a (judge) + Step 5b (pre-audit) go out as **two Agent calls in one message**; so do Step 2 + Step 2P. Serial dispatch of known-parallel steps is a discipline violation.
+- **parallel dispatch (F2c)**: Step 5a (judge) + Step 5b (pre-audit) go out as **two Agent calls in one message**; the same applies to Step 2 + Step 2P only for eligible large inputs. Serial dispatch of known-parallel steps is a discipline violation.
 - **SKILL.md single-read (F3.1)**: read the full SKILL.md text only once, on first access; read the corresponding reference file for subsequent protocol details; re-reading the full text is forbidden (the claude engine already injects the first 8K chars into the system prompt, so a second read is pure waste).
 - **Directory probing discipline (F3.2)**: use `ls <dir>` single-level for directory probing; `ls -R` / recursive glob across the whole tree is forbidden (any probing command taking >2s counts as waste).
 - **todo discipline (F3.3)**: at most 1 todo operation per phase (merge sub-item completions into that phase's done update); updating the todo separately for each completed sub-item is forbidden.
@@ -657,7 +681,7 @@ If the same Step exceeds its budget 2x consecutively → record a `step_overbudg
 | Judge best-of-3 | max 3 re-diagnosis rounds per Judge cycle |
 | Reviewer repair | max 2 full D→J→R→R cycles |
 | Global re-diagnosis cap | 5 total (tracked by `repair_spawn` in `.pipeline_events.jsonl`) |
-| Best-effort delivery | Always proceed to report+HTML — never halt on score alone |
+| Best-effort delivery | An exhausted repair budget leaves a failed draft. Require both applicable approvals before reporting. |
 | Anti-oscillation | 3rd same-issue oscillation → `COMPETING_SET`, confidence ≤50 |
 
 ## Path Stability
@@ -723,7 +747,7 @@ HTML Reviewer     → 05_review/html_review.json
 
 ## Efficiency — Parallel Execution
 
-- No data dependency with upstream/downstream agents → parallelize proactively
+- Follow the permitted parallel steps in SKILL.md. Within each step, batch independent evidence reads.
 - Use deterministic scripts instead of LLM reasoning for predictable results
 - Large-file sampling strategy: systematic sampling when >100K rows
 - Agent stall >600s → check existing artifacts; if partially usable, keep moving forward

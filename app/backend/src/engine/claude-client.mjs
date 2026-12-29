@@ -302,11 +302,11 @@ export function buildIntentDirective(intent, sceneName, opts = {}) {
 ## Analysis Intent Directive
 
 - ANALYSIS_INTENT: ${resolved}
-- This run does NOT execute the default 9-stage deep-diagnosis pipeline. Do not run the industrial-analysis-auto pipeline steps, do not dispatch its sub-agent topology, and do not apply its judge/review gates — the pipeline-specific runtime rules above are superseded by this directive.
+${spec.autoRouter ? '- Route first. For deep-diagnosis keep all deep pipeline roles, review gates and full mode. For other decisions the selected specialist protocol supersedes the deep pipeline rules.' : '- This run does NOT execute the default 9-stage deep-diagnosis pipeline. Do not run the industrial-analysis-auto pipeline steps, do not dispatch its sub-agent topology, and do not apply its judge/review gates — the pipeline-specific runtime rules above are superseded by this directive.'}
 - Executing skill: ${spec.skill}. FIRST read .claude/skills/${spec.skill}/SKILL.md in full (plus the references it points to) and follow that protocol as the binding contract of this run.
 ${spec.autoRouter ? `- AUTO MODE (skill dispatcher): run the deterministic router first: read .claude/skills/industrial-auto-router/SKILL.md and its references/agent-protocol.md, run scripts/route.py with the user question + data path to write <RUN_DIR>/auto_route_decision.json, then READ the selected skill's SKILL.md from that decision and execute that skill's full protocol in this same RUN_DIR. Do not stop at the routing decision.` : ''}
 - Create the run workspace first, then keep every artifact inside it:
-  node .claude/skills/industrial-analysis-auto/scripts/setup.mjs --name "${safeRunScene}" --mode fast --base-dir "${workspaceBase}"
+  node .claude/skills/industrial-analysis-auto/scripts/setup.mjs --name "${safeRunScene}" --mode ${spec.autoRouter ? 'full' : 'fast'} --base-dir "${workspaceBase}"
 - Perform the analysis for real on the data files listed above: run the skill's scripts as tools against the actual data, read their real outputs, and iterate on what they return. Every number you report must come from a tool executed during this run — never fabricate, hard-code, or copy example values.
 ${preprocessStep ? `- Folder input (MANDATORY, before the skill analysis): run \`${preprocessStep}\` with <INPUT_FOLDER> set to the folder path shown in ## Data and <RUN_DIR> set to the run workspace. Analyze the canonical primary table it produces; do not merge files or sampling cadences manually.` : ''}
 ${spec.unitRule ? '- Unit rule: only use units declared by report_context / ontology / input columns. If a unit is absent, write "单位未声明 (unit undeclared)" — never infer mm/µm/°C from the product name or experience.' : ''}

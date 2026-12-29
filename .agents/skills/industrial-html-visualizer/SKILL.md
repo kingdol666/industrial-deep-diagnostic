@@ -58,6 +58,8 @@ When P0 files are missing or malformed, execute the corresponding branch of the 
 
 ## Pipeline Event Logging
 
+With EVENT_OWNER=main-agent the dispatcher logs each start and completion. Only use the commands below when the specialist owns logging.
+
 **MANDATORY** — log lifecycle events for pipeline-finalize.mjs execution proof verification:
 
 ```bash
@@ -92,11 +94,11 @@ VISUAL_MODE=story
 2. Read "$DVSKILL_PATH/SKILL.md" — iron rules, visual grammar, red-line blacklist
 3. Read "$DVSKILL_PATH/references/html-builder-protocol.md" — data-driven rendering protocol (v3)
 4. Read "$DVSKILL_PATH/references/report-template.html" — design system reference
-5. Execute: Understand → Model render_manifest.json (CP-8A) → Render per manifest → html_selfcheck.json (CP-8B) → html-reviewer pass (CP-8C)
+5. Execute: Understand → Model render_manifest.json (CP-8A) → run scripts/render_page.py → html_selfcheck.json (CP-8B) → return to main agent for independent Step 8.5
 
 ## Key requirements
 - render_manifest.json BEFORE any HTML; page counts must match the manifest exactly
-- Assemble components verbatim from the design system reference (style block, loader strip, importmap, loading logic, @media)
+- Let the renderer assemble components from the design system reference (style block, loader strip, importmap, loading logic, @media)
 - Evidence chain = three closed layers (statistics Ⅰ → physics Ⅱ → exclusion Ⅲ), each backed by real 03_figures PNGs / data / physical reasoning
 - Runtime readiness: ECharts + Three.js multi-source CDN, loader status strip (5 indicators), static fallback
 - Chinese language interface; all numbers traceable to this run_dir (no cross-run contamination)
@@ -112,8 +114,8 @@ VISUAL_MODE=story
 | 1 — Understand | Read builder protocol + design system + all run_dir artifacts (P0→P2 priority) | protocol_ack |
 | 2 — Model | Produce `render_manifest.json`: conclusion type, `hypotheses[]` (count = real data), `evidence_layers` availability, `charts[]` (count = real signals), `process_flow`, `available_pngs[]`, `_meta.protocol_ack` = 3× true | **CP-8A** |
 | 3 — Render | Assemble the page from the manifest wearing the design system's visual grammar: Hero (8 mandatory elements) → background + 3D (only if `process_flow.recoverable`) → reasoning (statistics table + charts with three-line readings) → evidence chain three layers → actions; conclusion-type branching (DETERMINED / COMPETING_SET / NEEDS_DATA) | — |
-| 4 — Self-check | Write `html_selfcheck.json` (9 items, each with evidence); any FAIL → fix and rewrite (max 3 fix rounds) | **CP-8B** |
-| 5 — Review | `html-reviewer` independent review. `pass` to complete; `warn` → fix warnings and resubmit; `fail` → return to Phase 3 with blocker list (max 3 attempts) | **CP-8C** |
+| 4 — Self-check | Verify script-generated `html_selfcheck.json` (9 items, each with evidence); any FAIL → fix manifest and rerender (max 3 fix rounds) | **CP-8B** |
+| 5 — Review (orchestrator) | `html-reviewer` independent review. `pass` to complete; `warn` → fix warnings and resubmit; `fail` → return to Phase 3 with blocker list (max 3 attempts) | **CP-8C** |
 | 6 — Contract | Report 11 items to the main agent | — |
 
 ### Runtime Readiness (mandatory, red line 6)
@@ -136,7 +138,7 @@ After completion, the subagent must report:
 7. How anomaly locations map to specific equipment
 8. What the user can understand within 10 seconds, 1 minute, and 2 minutes respectively
 9. What the 3-5 core evidence items in the main content area are
-10. Whether the page passed html-reviewer quality checks (verdict + score)
+10. Reviewer status pending, to be filled by the orchestrator after independent Step 8.5
 11. Whether the data governance card was rendered (from `data_cleaning_provenance`)
 
 ## Data Truth Mandate
@@ -170,7 +172,7 @@ test -f "$RUN_DIR/render_manifest.json"
 # CP-8B: self-check all PASS
 node -e "const s=require('$RUN_DIR/html_selfcheck.json'); process.exit(Object.values(s).flat().some(x=>x&&x.status==='FAIL')?1:0)"
 
-# CP-8C/CP-9: reviewer pass + minimum size
+# Orchestrator only, after Step 8.5: CP-8C/CP-9 reviewer pass + minimum size
 node -e "const r=require('$RUN_DIR/05_review/html_review.json'); process.exit(r.verdict==='pass'?0:1)"
 test "$(wc -c < "$RUN_DIR/diagnostic-report.html")" -ge 5120
 ```

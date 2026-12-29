@@ -10,6 +10,8 @@
 `RUN_DIR`, `SKILL_PATH`, `SHARED_PATH`, `DATA_PATH`, `REPAIR_INSTRUCTIONS` (optional)
 
 ## Delivery Contract
+- For supplementary product or inspection files in `00_input/data`, reconcile the time zone with the process window. Count fully covered, partial and mutually overlapping batches. Report gaps and ambiguous assignments. Keep whole-batch totals separate from time-local measurements, show the denominator for every rate, and require a stated reference for claims of low or normal defect levels. Without reliable alignment, use the batch data only for context.
+  For interval records, use the shared Python with `SHARED_PATH/scripts/batch-window-check.py CSV --start START --end END --offset OFFSET` on the requested clock. Supply the documented UTC offset, and `--start-col` / `--end-col` if names differ from start_time / end_time. The window is half-open. Use the union for coverage, and check ambiguous rows separately.
 - `diagnosis.json`: both `process_fluctuation_analysis` AND `integrated_dual_drive_analysis`
 - `evidence.json`: carries forward `validate_report.json` constraints
 - `reasoning_chain.json`: references data + physics + visual evidence
@@ -35,12 +37,15 @@ Conclusions limited by weakest rank. Every non-observation cites its rank.
 
 ## Phase 0: Load All Evidence
 
+Start from 02_processed/evidence_pack.json and the file list below. Batch related reads in a single call. Inspect the cited primary evidence for each claim. Select the relevant fields of large JSON files by key. Avoid repeated head/grep probes and avoid reading implementation files for output formats. Where validate_report_full.json exists, compare full-window and steady-subset results and identify the population for every count. Use the supplied line context only as an L5 prior. Never inspect other run directories or the case store. The orchestrator handles case recall before reporting.
+
 - [ ] CRITICAL (missing→stop): `feature_summary.json`, `validate_report.json`, `ontology.json`, `plot_manifest.json`, `image_captions.json`
 - [ ] Conditional: `visual_analysis.json` — CRITICAL only when VLM actually ran (`run_config.json.run_mode == "full"`, or run_manifest.json has no `vlm_analysis` skip entry). In a fast run with VLM skipped it is NOT required and must NOT stop the run: `image_captions.json` becomes the sole visual source — annotate those insights `[caption_fallback]` [Evidence Rank 4] and proceed. Conversely, when `visual_analysis.json` exists, `image_captions.json` downgrades to IMPORTANT.
 - [ ] IMPORTANT (missing→note): `extracted_knowledge.json` (RAG knowledge injection — missing means RAG was unavailable: proceed WITHOUT it, mark RAG-derived physics priors unavailable, cap RAG-only evidence at L5, and record the gap in the Phase 0 report; never stop), `anomaly_report.json`, `data_analysis_conclusion.json`, `causal_evidence_map.json`, `rag_deep_understanding.json`, `clarification_needed.json`, `parameter_to_physics.json`, etc.
 - [ ] Read `validate_report.json` FIRST: sorting, Simpson (>50% trend→confounded), outlier, change-point constraints
 - [ ] Extract TWO entry points from `anomaly_report.json`: `process_parameter_fluctuation` (process-only) + `dual_drive_analysis` (integrated). Do NOT merge too early
 - [ ] Read `time_lag_analysis.json` (if exists): apply lag-aware rules to all causal hypotheses
+- [ ] Use `elapsed_trends.json` when present for trend magnitudes. For other derived quantities, fit against the actual timestamps. For each magnitude-based exclusion, check the signed fitted change (slope per elapsed hour × span), its denominator and the result after steady filtering. Never convert per-sample slope into per-window change using the sampling period. Resolve any mismatch before excluding the mechanism.
 - [ ] Read `clarification_needed.json` (if non-empty): apply [PARAM_AMBIGUITY] ceiling=50; UNKNOWN params cannot be DETERMINED
 - [ ] Read `ontology.json`: note CONTRADICTED behavior_match as PRIMARY diagnostic signals
 - Gate: ALL evidence loaded before ANY hypothesis
@@ -123,11 +128,10 @@ Conclusions limited by weakest rank. Every non-observation cites its rank.
 
 ### STEP D: Exclusion
 - [ ] Physical exclusion: IMPOSSIBLE checks, magnitude IMPLAUSIBLE, Arrhenius negligible
-- [ ] Quality reset exclusion: NO_RESET on component (single most powerful test)
-- [ ] Statistical exclusion: no validated correlation, direction contradiction
+- [ ] A failed reset can exclude a mechanism only where the intervention, exposure, expected response time and measurement sensitivity are verified.
+- [ ] Check whether sign and magnitude contradict a specific prediction after controlling for lag and production state. A non-significant correlation alone leaves the hypothesis unresolved.
 - [ ] Ontology exclusion: CONTRADICTED with strong physics
-- [ ] Verify **≥2 hypotheses EXCLUDED**
-- Gate: <2 excluded → default to COMPETING_SET
+- [ ] DETERMINED requires one supported survivor and ≥2 evidence-based exclusions. Keep viable alternatives in COMPETING_SET. Use NEEDS_DATA if the evidence cannot support a comparison.
 
 ### STEP E: Conclusion
 - [ ] DETERMINED / COMPETING_SET (specify discriminating data) / NEEDS_DATA (specify needed measurements)
@@ -183,18 +187,16 @@ Conclusions limited by weakest rank. Every non-observation cites its rank.
 
 ## Phase 7: Schema Validation
 
+On repair, search all downstream artifacts for superseded values, rounded variants and the earlier interpretation. Update affected passages, graphs and exclusions together. Preserve the original review history. If a number remains solely to document a correction, label it as superseded.
+
 **Schema authority (single source)**: `$SKILL_PATH/schemas/` is the ONLY authoring authority for the four diagnostic outputs — build and validate against it. `pipeline-finalize.mjs` re-checks with a byte-equivalent copy under `industrial-analysis-auto/schemas/`. `$SHARED_PATH/schemas/` keeps looser legacy duplicates (consumed by `schema-validation-loop.mjs` fallback and older docs) — passing them is necessary but NOT sufficient; never author against them.
 
 ```bash
-node "$SHARED_PATH/scripts/validate.mjs" "$SKILL_PATH/schemas/diagnosis_schema.json" "$RUN_DIR/04_diagnostics/diagnosis.json"
-node "$SHARED_PATH/scripts/validate.mjs" "$SKILL_PATH/schemas/evidence_schema.json" "$RUN_DIR/04_diagnostics/evidence.json"
-node "$SHARED_PATH/scripts/validate.mjs" "$SKILL_PATH/schemas/confidence_schema.json" "$RUN_DIR/04_diagnostics/confidence.json"
-node "$SHARED_PATH/scripts/validate.mjs" "$SKILL_PATH/schemas/reasoning_chain_schema.json" "$RUN_DIR/04_diagnostics/reasoning_chain.json"
-node "$SKILL_PATH/scripts/diagnostic-quality-check.mjs" "$RUN_DIR"
+node "$SKILL_PATH/scripts/schema-validation-loop.mjs" "$RUN_DIR" "$SKILL_PATH" diagnostician --quality
 ```
 
-- [ ] Quality check is COMPLETION GATE — fail → repair before declaring complete
-- [ ] Append pipeline event log to `RUN_DIR/.pipeline_events.jsonl`
+- [ ] The batch runs the four skill-side schemas, content checks and diagnostic-quality-check.mjs. A complete PASS is the COMPLETION GATE — fail → repair before declaring complete
+- [ ] If EVENT_OWNER=main-agent, return the artifact paths to the dispatcher. Otherwise record the specialist's start and completion once. Only the dispatcher records repair_spawn.
 
 ---
 

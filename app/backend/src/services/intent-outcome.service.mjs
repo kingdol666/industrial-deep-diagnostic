@@ -167,7 +167,18 @@ export function extractIntentOutcome(runDir, analysisIntent) {
     };
   }
 
-  // deep-diagnosis keeps its existing Judge Score extraction in the caller.
+  if (intent === 'deep-diagnosis') {
+    // The schema uses overall_score. Keep the legacy score alias and leave
+    // the caller's Markdown fallback available to older runs.
+    const rel = '05_review/judge_feedback.json';
+    const doc = readJson(join(dir, rel));
+    const field = doc?.overall_score != null ? 'overall_score' : 'score';
+    const score = doc?.[field];
+    if (!Number.isFinite(score) || score < 0 || score > 100) return { ...EMPTY };
+    const verdict = typeof doc.verdict === 'string' ? doc.verdict : null;
+    return { score, verdict, source: `${rel}#${field}` };
+  }
+
   return { ...EMPTY };
 }
 
@@ -183,7 +194,6 @@ export function deriveRunOutcome(run) {
   if (!TERMINAL.has(run.status)) return { ...EMPTY };
   if (run.score != null || run.judge_verdict != null) return { ...EMPTY };
   const intent = run.analysis_intent || 'deep-diagnosis';
-  if (intent === 'deep-diagnosis') return { ...EMPTY };
 
   const cached = outcomeCache.get(run.run_id);
   if (cached) return cached;

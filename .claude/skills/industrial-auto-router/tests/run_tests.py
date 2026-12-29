@@ -103,6 +103,9 @@ def run_all():
         out_dir.mkdir()
 
         cases = [
+            ("deep request on a trend window", ts_dir, "请做深度诊断并给出行动建议", "deep-diagnosis", "high", "industrial-analysis-auto", None, None),
+            ("deep request in English", ts_dir, "Deep diagnosis of this line", "deep-diagnosis", "high", "industrial-analysis-auto", None, None),
+            ("declined deep investigation", ts_dir, "不要做深度诊断，只做快筛", "quick-screen", "high", "industrial-sentinel", None, None),
             ("stability key words", ts_dir, "这条线这段数据稳不稳定，帮我出一份稳定性报告", "stability-report", "high", "industrial-line-stability-report", None, None),
             ("root cause overrides stability", ts_dir, "为什么温度波动这么大，帮我做根因诊断", "deep-diagnosis", "high", "industrial-analysis-auto", None, None),
             ("DOE keywords", design_dir, "帮我做 DOE 试验设计分析因子效应", "doe-analysis", "high", "industrial-doe-analyzer", None, None),

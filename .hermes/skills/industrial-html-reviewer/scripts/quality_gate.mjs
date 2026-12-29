@@ -79,12 +79,19 @@ if ('checks' in r) {
         fail('R6', `check name "${c.name}" not in the schema enum`);
       }
     }
+    if (r.verdict === 'pass' || r.verdict === 'warn') {
+      const seen = new Set(r.checks.map((c) => c?.name));
+      const missing = CHECK_NAMES.filter((name) => !seen.has(name));
+      if (missing.length) fail('R6', `required review checks missing: ${missing.join(', ')}`);
+      if (seen.size !== r.checks.length) fail('R6', 'duplicate review check names');
+    }
   }
 }
 // ── R7: verdict consistency (no silent contradictions) ─────────────────────
 const blockers = Array.isArray(r.blocking_issues) ? r.blocking_issues.length : 0;
 const failedChecks = Array.isArray(r.checks) ? r.checks.filter((c) => c && c.status === 'fail').length : 0;
 if (r.verdict === 'pass' && blockers > 0) fail('R7', 'verdict pass with non-empty blocking_issues');
+if (r.verdict === 'warn' && (blockers || failedChecks)) fail('R7', 'verdict warn with failed checks or blockers');
 if (r.verdict === 'fail' && blockers === 0 && failedChecks === 0) {
   fail('R7', 'verdict fail without a blocking issue or a failed check — fail must be substantiated');
 }

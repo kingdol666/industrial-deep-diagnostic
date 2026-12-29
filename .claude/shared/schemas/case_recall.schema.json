@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "case_recall.v1",
   "title": "Case Recall v1.0 — prior-case recall for one analysis run",
-  "description": "Written by case_library.mjs (recallCases) to <run_dir>/case_recall/prior_cases.json before the report is written: similar prior cases of the same production line, the occurrence timeline of every current problem, and the recurrence verdict (isolated / recurring / chronic). Deterministic; history is an L5 prior for comparison only.",
+  "description": "Same-line cases, timelines and recurrence verdicts. Legacy 1.0 records omit stats.unavailable. History is an L5 prior for comparison only.",
   "type": "object",
   "required": ["schema", "generated_at", "run_id", "intent", "line_key", "current", "library", "similar", "subjects", "history_only", "stats", "notes"],
   "properties": {
@@ -59,7 +59,7 @@
     },
     "subjects": {
       "type": "array",
-      "description": "One row per current problem subject, ordered chronic → recurring → isolated.",
+      "description": "One row per current problem subject, ordered chronic → recurring → isolated → unavailable.",
       "items": {
         "type": "object",
         "required": ["subject", "current", "incidents", "prior_incidents", "recurrence", "history"],
@@ -71,7 +71,7 @@
           "prior_incidents": { "type": "integer", "minimum": 0 },
           "same_incident_runs": { "type": "integer", "minimum": 0 },
           "exact_incidents": { "type": "integer", "minimum": 0 },
-          "recurrence": { "enum": ["isolated", "recurring", "chronic"] },
+          "recurrence": { "enum": ["isolated", "recurring", "chronic", "unavailable"], "description": "Unavailable means independent recurrence cannot be assessed. The current record is retained in incidents and coverage is null." },
           "first_seen": { "type": ["string", "null"] },
           "last_seen": { "type": ["string", "null"] },
           "trend": { "enum": ["escalating", "improving", "stable", "n/a"] },
@@ -110,6 +110,7 @@
         "chronic": { "type": "integer" },
         "recurring": { "type": "integer" },
         "isolated": { "type": "integer" },
+        "unavailable": { "type": "integer", "minimum": 0 },
         "first_window": { "type": ["string", "null"] },
         "last_window": { "type": ["string", "null"] }
       }

@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
+from pathlib import Path
 
 AUTO = "auto"
 ONTOLOGY = "ontology"
@@ -106,8 +108,18 @@ def discover_ontology(run_dir: str | None, explicit: str | None,
                       *, profile: str | None = None,
                       store_dir: str | None = None) -> dict:
     """Return {path, source, ontology|None, reason}."""
+    store_root = resolve_store_root(repo_root, store_dir)
+    bound = bool(os.environ.get("IDD_LINE_ID"))
+    if bound:
+        shared = str(Path(__file__).resolve().parents[5] / ".claude" / "shared" / "scripts")
+        if shared not in sys.path:
+            sys.path.insert(0, shared)
+        import ontology_prepare_common as oc
+
     candidates = []
     if explicit and os.path.isfile(explicit):
+        if bound:
+            oc.check_ontology_source(explicit, profile="stability", run_dir=run_dir, store_dir=store_root)
         return _load(explicit, "explicit")
     if run_dir:
         candidates += [
@@ -116,9 +128,15 @@ def discover_ontology(run_dir: str | None, explicit: str | None,
         ]
     for cand in candidates:
         if os.path.isfile(cand):
+            if bound:
+                oc.check_ontology_source(cand, profile="stability", run_dir=run_dir, store_dir=store_root)
             return _load(cand, "run_dir")
-    store_root = resolve_store_root(repo_root, store_dir)
-    if scene_hint and store_root:
+    if bound and scene_hint and store_root:
+        # Directory scans and cross-profile fallbacks have no line grant.
+        entry = oc.lookup(store_root, profile="stability", scene_key=scene_hint, context_fp=None)["entry"]
+        if entry:
+            return _load(os.path.join(store_root, entry["path"]), "asset_store")
+    elif scene_hint and store_root:
         for path in _store_asset_candidates(store_root, scene_hint, profile):
             loaded = _load(path, "asset_store")
             if loaded["ontology"] is not None:

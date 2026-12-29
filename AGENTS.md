@@ -403,7 +403,8 @@ input/editor/approval, zh/en keys `hil.*`, testids `hil-*`). Unattended runs (wa
 - `physics_check.py` / `dp_toolkit.py` — physical constraint validation
 - `visual_analysis.py` — VLM visual analysis
 - `uv_env_setup.mjs` — Python venv manager
-- `proc_cache.mjs` — 数据处理缓存（零 LLM、内容寻址：数据 sha256 + 预处理 profile + 本体指纹；同窗重复分析免重算——`get` 命中恢复 02_processed 脚本产物与 `data_analysis_conclusion.json` 并写 `proc_cache_hit.json`，`put` 只收白名单内脚本产物；`PROC_CACHE_DIR` 可覆盖存储）——data-processor 协议 Phase 2.0-CACHE 强制查存
+- `proc_cache.mjs` — `population_stats.py` 通过 `stats/run.py` 自动按产线、统计输入字节、本体、脚本、运行环境和参数查存。仅复用校验通过的统计结果，所有分析结论与审查均需重新完成。稳态和全窗的命中来源分别写入 `proc_cache_hit.json` 和 `proc_cache_hit_full.json`。缺失本体或产线直接重算。`IDD_PROC_CACHE=0` 关闭缓存，`PROC_CACHE_DIR` 覆盖存储位置。
+- 单表 full 深诊断见 `industrial-analysis-auto/references/dispatch.md`。`deep-steps.mjs` 分组处理准备、章节、收尾校验，`pipeline-timing.mjs RUN_DIR` 按真实事件统计时长，扣除并发段的重复计时。复杂输入继续执行完整预处理协议。
 - `industrial-html-visualizer/scripts/render_page.py` — 深度报告页**确定性渲染器**（html-builder-protocol v3.1）：Agent 只做 Understand+Model（manifest 每个图表带 `echarts_option`），页面组装/9 项 selfcheck 由脚本完成（design-system 壳逐字携带，advisory/case-recall 章节逐字嵌入）——实测替代 ~11 分钟的手写整页生成
 
 ### Evidence System
@@ -443,5 +444,5 @@ The default output language is **Chinese**. Reports, diagnostic conclusions and 
 - **Image fallback**: `image_captions.json` is the fallback when PNG rendering is unavailable
 - **Automatic HTML build**: after CP-8 ENDORSED, `diagnostic-report.html` is produced automatically and non-interactively by default (Step 8→8.5→9); only a pre-existing `00_input/html_opt_out` can skip it
 - **VLM Agent**: the only agent that uses `model: vision`; it needs a vision-capable model to read chart PNGs
-- **Agent initialization**: every pipeline analysis agent reads the skill-side `references/agent-protocol.md`, not `agents/<self>.md` (self-reference bug fixed). Presentation subagents (`html-*`, `enhanced-*`) read their protocol too; the VLM subagent reads `industrial-data-processor/resources/visual_analysis_framework.md` + the two visual schemas (its canonical protocol). Static audit: `node scripts/audit/skill-design.mjs` (24 skills / 16 agents / schemas / protocol refs).
+- **Agent initialization**: every pipeline analysis agent reads the skill-side `references/agent-protocol.md` once. Presentation subagents (`html-*`, `enhanced-*`) read their protocol too. The VLM subagent reads `industrial-data-processor/resources/visual_analysis_framework.md` and both visual schemas. Run `node scripts/audit/skill-design.mjs` to check the 29 skills, 17 agents, schemas and protocol references.
 - **Four numbering schemes**: Pipeline Step / Agent Phase / Reasoning Segment / Method Stage are each independent and must not be mixed

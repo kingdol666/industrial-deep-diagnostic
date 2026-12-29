@@ -25,7 +25,9 @@ uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/scripts/analyze.py" 
      --run-dir "$RUN_DIR" --mode auto
    ```
    `auto` = store lookup by `profile=doe` + `scene_key` + `context_fp` → reuse /
-   extend / build. It writes `01_ontology/{ontology.json,ontology_brief.json,
+   extend / build. Line-bound runs search only the backend-authorized scene
+   and pinned source (if any). On a miss, build locally and keep the inherited
+   scope unchanged. It writes `01_ontology/{ontology.json,ontology_brief.json,
    ontology_brief.md,ontology_coverage.json}`.
    **Read `01_ontology/ontology_brief.md` and write `01_profile/analysis_plan.md`**
    (scene / factors / responses / units / expected directions / confounders /

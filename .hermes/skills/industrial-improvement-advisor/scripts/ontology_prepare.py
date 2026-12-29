@@ -348,6 +348,7 @@ def prepare(run_dir, *, data=None, context=None, mode="auto", scene_key=None,
     adopted = None
     if ontology:
         p = Path(ontology)
+        oc.check_ontology_source(p, profile=PROFILE, run_dir=run_dir_v, store_dir=store)
         if not p.is_file():
             raise SystemExit(f"ONTOLOGY_NOT_FOUND: {ontology}")
         adopted = _read_json(p)

@@ -90,7 +90,9 @@ def analyze_observational(df, run_dir, ctx, idp_scripts):
         loo_map[(c.get("target"), c.get("parameter"))] = c
     for c in val.get("time_trend_confounding", []) or []:
         trend_map[(c.get("target"), c.get("parameter"))] = c
-    for c in val.get("simpson_paradox", []) or []:
+    # anti_spurious only summarizes top pairs. Keep eligibility for every
+    # stratified pair, including invalid checks outside that shortlist.
+    for c in (corr.get("stratified_analysis") or []) + (val.get("simpson_paradox") or []):
         if isinstance(c, dict) and not c.get("_meta"):
             simpson_map[(c.get("target"), c.get("parameter"))] = c
 
@@ -120,7 +122,9 @@ def analyze_observational(df, run_dir, ctx, idp_scripts):
             best = (ta.get("best_lags") or {}).get(param) or {}
             detrended = (ta.get("detrended_correlations") or {}).get(param) or {}
             det_r = detrended.get("detrended_r")
-            if detrended.get("trend_confounded") is not None:
+            if detrended.get("valid") is False:
+                trend_confounded = None
+            elif detrended.get("trend_confounded") is not None:
                 trend_confounded = bool(detrended["trend_confounded"])
             else:
                 trend_confounded = bool(det_r is not None
@@ -142,10 +146,16 @@ def analyze_observational(df, run_dir, ctx, idp_scripts):
             if tc or trend_confounded:
                 verdict_codes.append("CAUTION")
                 notes.append("shared time trend confounds the raw correlation")
+            if trend_confounded is None:
+                verdict_codes.append("CAUTION")
+                notes.append("detrended correlation is not testable")
             sc = simpson_map.get((target, param))
             if sc and (sc.get("simpson_paradox") or sc.get("direction_reversal")):
                 verdict_codes.append("FAIL")
                 notes.append("Simpson paradox / direction reversal across strata")
+            elif sc and sc.get("severity") == "UNTESTABLE":
+                verdict_codes.append("CAUTION")
+                notes.append("within-group correlations are not testable in every stratum")
             lag_ok = None
             if best:
                 lag_ok = bool(param in (ta.get("lag_window_consistency") or {}))
@@ -166,7 +176,8 @@ def analyze_observational(df, run_dir, ctx, idp_scripts):
                     "loo_leverage": (bool(lc and lc.get("loo_unstable")) if lc else None),
                     "time_trend": (tc.get("severity") if tc else
                                    ("CONFOUNDED" if trend_confounded else None)),
-                    "simpson": (sc.get("paradox_type") if sc else None),
+                    "simpson": ("UNTESTABLE" if sc and sc.get("severity") == "UNTESTABLE"
+                                else sc.get("paradox_type") if sc else None),
                 },
                 "anti_spurious_verdict": verdict,
                 "evidence_level": "L3" if (verdict == "PASS" and abs(r) >= 0.3) else "L4",

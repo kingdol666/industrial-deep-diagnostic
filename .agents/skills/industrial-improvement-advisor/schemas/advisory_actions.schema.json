@@ -18,7 +18,9 @@
       "type": "object",
       "required": ["mode", "targets"],
       "properties": {
-        "mode": { "enum": ["explicit", "inferred"] },
+        "mode": { "enum": ["explicit", "inferred", "unconfirmed"] },
+        "source": { "type": "string" },
+        "confirmation_checks": { "type": "array", "items": { "type": "string" } },
         "targets": {
           "type": "array",
           "items": {

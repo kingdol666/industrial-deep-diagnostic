@@ -46,6 +46,8 @@ Generates the 10-section pyramid-structure Chinese diagnostic report `report.md`
 
 ## Pipeline Event Logging
 
+With EVENT_OWNER=main-agent the dispatcher logs each start and completion. Only use the commands below when the specialist owns logging.
+
 **MANDATORY** — log lifecycle events for pipeline-finalize.mjs execution proof verification:
 
 ```bash
@@ -168,7 +170,7 @@ Full protocol in `references/agent-protocol.md`. On-demand references at `resour
 - No data dependency with upstream/downstream agents → parallelize proactively
 - Use deterministic scripts instead of LLM reasoning for predictable results
 - Large-file sampling strategy: systematic sampling for >100K rows
-- Agent stall >600s → inspect existing artifacts; proceed with partially usable outputs
+- Agent stall >600s → inspect existing artifacts and resume the missing steps. Require the upstream approvals and a complete report before handoff.
 
 ## Failure Recovery
 

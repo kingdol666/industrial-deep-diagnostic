@@ -72,6 +72,7 @@ RULES = {
         (r"经验挖掘|调优经验|经验库|经验检索|动作日志|历史调优|动作归因|playbook|tuning memory|experience mining", 12),
     ],
     "deep-diagnosis": [
+        (r"深度(?:根因)?诊断|深度故障分析|\bdeep[ -]diagnos(?:is|tics?)\b", 18),
         (r"根因|根本原因|为什么|为何|原因分析|导致|故障诊断|异常排查|根因分析|机理追溯|\bwhy\b|root cause|competing hypothesis", 12),
         (r"诊断|排查", 4),
     ],
@@ -279,10 +280,13 @@ def profile_data(data_path: Path | None, online_flag: bool) -> dict:
 def score_question(question: str) -> tuple[dict, dict]:
     scores, matched = {}, {}
     for intent, rules in COMPILED.items():
+        query = question
+        if intent == "deep-diagnosis":
+            query = re.sub(r"(?:不要|不用|无需|不必|不做|跳过)(?:再|做|进行)?深度(?:根因)?诊断|(?:no|skip) deep diagnosis", "", query, flags=re.I)
         total = 0
         hits = []
         for pattern, weight in rules:
-            if pattern.search(question):
+            if pattern.search(query):
                 total += weight
                 hits.append(pattern.pattern)
         scores[intent] = total

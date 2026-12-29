@@ -5,7 +5,7 @@
 // (empty candidate / ambiguity / claimed or pre-existing dirs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { WORKSPACE_DIR } from '../src/engine/claude-client.mjs';
@@ -26,11 +26,11 @@ function makeRunDir(name, { artifacts = [], report = false } = {}) {
   return full;
 }
 
-/** knownDirs = everything currently on disk EXCEPT the given fixture names,
- *  so exactly those names are "new during this run". */
+/** Only these fixtures belong to this test's simulated run interval. A
+ *  parallel worker can create directories after we build the filter. */
 function knownExcept(...names) {
   const open = new Set(names);
-  return new Set(readdirSync(WORKSPACE_DIR).filter((e) => !open.has(e)));
+  return { has: (entry) => !open.has(entry) };
 }
 
 test('exact run: single wrong-named dir WITH required artifacts is adopted (#39)', async () => {
@@ -71,6 +71,15 @@ test('intent without required artifacts: exact run keeps legacy refusal', async 
   makeRunDir('1599999900008_run_fix39f', {});
   const got = await findLatestRunDir('iddline_fix39f', knownExcept('1599999900008_run_fix39f'), true, null);
   assert.equal(got, null, 'no artifacts to vouch for the candidate → refuse');
+});
+
+test('resume cannot use a concurrent job’s single new directory, even with matching products', async () => {
+  const name = '1599999900009_other_job';
+  makeRunDir(name, { artifacts: QUICK_SCREEN_ARTIFACTS, report: true });
+  for (const exact of [false, true]) {
+    assert.equal(await findLatestRunDir('resume_owner', knownExcept(name), exact,
+      QUICK_SCREEN_ARTIFACTS, { allowFallback: false }), null);
+  }
 });
 
 test.after(() => {

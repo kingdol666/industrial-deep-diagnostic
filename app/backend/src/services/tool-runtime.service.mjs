@@ -54,7 +54,10 @@ export async function bindToolRuntime({ run, actor = null, lineActor = null, act
   // no workspace_path can still read the ontology it produces.
   const resolveAttemptDir = () => resolvedDir
     || findLineRunDir(PROJECT_ROOT, run, config.data?.workspace_dir || 'workspace/diagnostic-runs');
-  const modules = [createOntologyModule({ ontologyService, sceneVisibleToLine })];
+  const modules = [createOntologyModule({
+    ontologyService,
+    sceneVisibleToLine: (key, lineId) => sceneVisibleToLine(key, lineId, { allowLegacy: Boolean(sceneKey) }),
+  })];
   if (actor) modules.push(createKnowledgeModule(createKnowledgeHandlers(run, actor, active)));
   // Line-data self-fetch (claude/omp only): named sources for the run's line.
   // Authorization is the run's line binding, NOT the memory policy — a run with

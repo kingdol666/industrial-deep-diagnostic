@@ -71,47 +71,34 @@ Write `RUN_DIR/02_processed/scenario_classification.json` per `schemas/scenario_
 
 ## Phase 1.5: Production State Detection (v6.5)
 
-### Run Production Regime Detector
+### Prepare one checked input
+
+Use the shared venv on a canonical UTF-8 CSV. This command also performs 2.1–2.2.5. Supply actual headers. Omit absent options. Do not pass `--data-view-mode` to preprocess.
 
 ```bash
-# Resolve Python via shared uv setup
-PYTHON=$(node "$SHARED_PATH/scripts/uv_env_setup.mjs" 2>/dev/null | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{const j=JSON.parse(d.trim().split('\\n').pop());process.stdout.write(j.python||'')}catch(e){process.stdout.write('')}})")
-"$PYTHON" "$SKILL_PATH/scripts/production_regime_detector.py" "$DATA_PATH" "$RUN_DIR/02_processed" \
-  --group-col <primary_group_col_if_exists> \
-  --time-col <time_col_if_exists> \
-  --window-minutes 10 \
-  --variance-threshold 3.0 \
-  --min-steady-ratio 0.4
+PYTHON=$(node "$SHARED_PATH/scripts/uv_env_setup.mjs" | node -e "process.stdout.write(JSON.parse(require('fs').readFileSync(0,'utf8')).python)")
+"$PYTHON" "$SKILL_PATH/scripts/dp_toolkit.py" preprocess "$DATA_PATH" "$RUN_DIR/02_processed" \
+  --prepare-stats [--time-col <time>] [--group-col <group>]
 ```
 
-Alternative via dp_toolkit:
-```bash
-"$PYTHON" "$SKILL_PATH/scripts/dp_toolkit.py" regime-filter "$DATA_PATH" "$RUN_DIR/02_processed" \
-  --group-col <primary_group_col> --time-col <time_col>
-```
+`cleaning_integrity_check.py` runs before JSON export. On accepted cleaned data, the detector uses only original columns in cleaned row order. The command writes `stats_inputs.json` with the selected source, headers and file digests. Keep these inputs unchanged. No second conversion or standalone regime run is needed.
 
 ### Consume Output
 
-Read `RUN_DIR/02_processed/production_regime_filter.json`:
+For accepted cleaned input, read `RUN_DIR/02_processed/production_regime_filter.json`:
 - `regime_distribution`: steady-state ratio and regime counts
-- `steady_row_indices`: filter ALL downstream analysis rows with these
+- `steady_row_indices`: checked against labels and the selected CSV by the population runner
 - `filter_recommendation.exclude_regimes`: exclude startup, shutdown, transition rows
 - `filter_recommendation.caution_regimes`: flag abnormal, marginal rows
 - `per_product_anomaly_analysis.focus_product`: MANDATORY when not null — isolate and deeply analyze
 - `per_product_anomaly_analysis.focus_product_directive`: print verbatim
 
-### Steady-State-Only Data Selection
+### Choose the population
 
-```bash
-STEADY_DATA="$RUN_DIR/02_processed/cleaned_data_steady_only.csv"
-if [ -s "$STEADY_DATA" ]; then
-  STATS_INPUT="$STEADY_DATA"
-  echo "[data-processor] Using steady-state subset for analysis: $(wc -l < "$STEADY_DATA") rows"
-else
-  STATS_INPUT="$DATA_PATH"
-  echo "[data-processor] WARNING: No steady-state subset available — using full data"
-fi
-```
+- Default to `--population steady` on a verified time series. The full window remains available for comparison, including startup and transitions.
+- If the detector reports insufficient rows or warnings, disclose the limitation and use `--population all` for full-window screening only. Do not infer stability from incomplete detection. For snapshots use `all` and omit lag claims.
+- If cleaning selected `raw_fallback`, use `--population raw` only, record the reason, and do not claim any steady filtering.
+- A stale hash, wrong count, index mismatch or changed CSV requires re-preparation. Do not use old output after a failed command.
 
 ---
 
@@ -129,32 +116,12 @@ fi
 | < 50 rows | `input_manifest.json.rows` < 50 | Statistical tests unreliable. Visual inspection + simple trend only. Flag "low data confidence" |
 | Process-only data | No true quality/inspection targets | Do not force dual-drive. Pass `--data-view-mode process_only`, leave `--target-cols` empty |
 | Multiple products exist | Group column with 2+ distinct values | v6.5 MANDATORY: identify focus product, isolate steady-state rows, within-product analysis |
-| Low steady-state ratio | `steady_state_ratio < 0.4` | WARNING: too few steady rows. Flag in conclusion. Consider lowering threshold |
-| Production regime data available | `production_regime_filter.json` exists | Use `steady_row_indices` to filter all Phase 2 analysis rows |
+| Low steady-state ratio | `steady_state_ratio < 0.4` | Report insufficient evidence. Use explicit full-window screening only. |
+| Production regime data available | `production_regime_filter.json` exists | Compare verified steady rows against the full-window control. |
 
-### 2.1 Convert Data to JSON
+### 2.1–2.2 Input verification
 
-```bash
-if [ ! -s "$RUN_DIR/02_processed/data.json" ] || [ "$DATA_PATH" -nt "$RUN_DIR/02_processed/data.json" ]; then
-  node "$SHARED_PATH/scripts/convert.mjs" "$DATA_PATH" --output "$RUN_DIR/02_processed/data.json"
-fi
-```
-
-### 2.2 Preprocess
-
-```bash
-PYTHON=$(node "$SHARED_PATH/scripts/uv_env_setup.mjs" 2>/dev/null | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{const j=JSON.parse(d.trim().split('\\n').pop());process.stdout.write(j.python||'')}catch(e){process.stdout.write('')}})")
-if [ ! -s "$RUN_DIR/02_processed/cleaned_data.csv" ] || [ "$DATA_PATH" -nt "$RUN_DIR/02_processed/cleaned_data.csv" ]; then
-  "$PYTHON" "$SKILL_PATH/scripts/dp_toolkit.py" preprocess "$DATA_PATH" "$RUN_DIR/02_processed" --group-col <primary_group_col>
-fi
-```
-
-Convert cleaned CSV to JSON:
-```bash
-if [ ! -s "$RUN_DIR/02_processed/cleaned_data.json" ] || [ "$RUN_DIR/02_processed/cleaned_data.csv" -nt "$RUN_DIR/02_processed/cleaned_data.json" ]; then
-  node "$SHARED_PATH/scripts/convert.mjs" "$RUN_DIR/02_processed/cleaned_data.csv" --output "$RUN_DIR/02_processed/cleaned_data.json"
-fi
-```
+The preparation command above produces `data.json`, `cleaned_data.csv`, `cleaned_data.json`, and `data_quality_report.json`. The direct legacy preprocessing command without `--prepare-stats` does not build the verified inputs.
 
 ### Derived Features Based on Data Shape
 
@@ -167,138 +134,47 @@ fi
 | Profile data | CD profile mean/std/skew, edge-center-edge gradient |
 | Time-series with events | time-since-last-event, cumulative-time-in-current-regime |
 
-Add features inline with pandas, extending the cleaned CSV.
+Keep any custom features in a separate derived table. Editing the checked CSV invalidates its recorded digest.
 
 ### 2.2.5 Cleaning Integrity Verification (MANDATORY GATE)
 
-**Four checks** (run inline pandas, write to `data_quality_report.json.cleaning_integrity`):
+Read `cleaning_integrity.json` and the matching block in `data_quality_report.json` before selecting a population.
 
-| Check | Pass condition | Fail action |
-|-------|---------------|-------------|
-| `row_count_check` | `len(cleaned) ≤ len(raw)`, drop rate < 0.05 | 5-20%: record and continue; >20%: raw fallback |
-| `type_integrity` | Numeric columns: `pd.to_numeric(errors='coerce')` success ≥50% | String leak → coerce repair; still <50% → raw fallback |
-| `range_fidelity` | Cleaned min/max/mean vs raw: mean relative deviation <10% | >10% deviation → raw fallback |
-| `batch_identity_integrity` (v6.6) | No duplicate batch/lot IDs across rows | Merge dup batches, write `duplicate_batch_report.json` |
+| Gate | Required review |
+|---|---|
+| Row count | Compare raw and cleaned counts. Investigate drops ≥5% and disclose fallback for losses >20%. |
+| Numeric types | Check repairs and any column with <50% coercible readings. |
+| Range fidelity | Inspect mean drift >10% and independently review ranges of critical indicators. |
+| Batch identity | Review duplicate batch IDs and resolve split records before drawing batch conclusions. |
 
-**Data source decision**:
-- Default: `data_source = "cleaned"`, use `cleaned_data.csv`
-- Fallback: any check triggers `raw_fallback` when beyond repair threshold → use raw `DATA_PATH`, record `fallback_reason` + `repair_attempts`
-- In-place repair (e.g., string-to-numeric coercion) → keep cleaned, record in `repair_attempts`
-- All Phase 2.3+ analysis and Phase 5 plotting reads from `cleaning_integrity.data_source`
-
-Reference implementation — inline pandas:
-
-```python
-import pandas as pd, json
-raw = pd.read_csv(DATA_PATH)
-cleaned = pd.read_csv(f"{RUN_DIR}/02_processed/cleaned_data.csv")
-numeric_cols = [...]  # from ontology/input_manifest
-
-# 1. row count
-dropped = len(raw) - len(cleaned)
-row_check = {"raw_rows": len(raw), "cleaned_rows": len(cleaned),
-             "dropped": dropped, "drop_rate": round(dropped/len(raw), 4)}
-
-# 2. type integrity
-type_issues = {}
-for c in numeric_cols:
-    if c not in cleaned.columns: continue
-    if cleaned[c].dtype not in ("float64", "int64"):
-        coerced = pd.to_numeric(cleaned[c], errors="coerce")
-        ok_rate = coerced.notna().mean()
-        if ok_rate >= 0.5:
-            cleaned[c] = coerced
-            type_issues[c] = {"leaked": True, "repaired": True, "stray_tokens_sample": cleaned[c].isna().sum()}
-        else:
-            type_issues[c] = {"leaked": True, "repaired": False, "ok_rate": round(ok_rate, 3)}
-
-# 3. range fidelity
-range_drift = {}
-for c in numeric_cols:
-    if c in cleaned.columns and cleaned[c].dtype in ("float64", "int64") and c in raw.columns:
-        raw_n = pd.to_numeric(raw[c], errors="coerce")
-        rel = abs(cleaned[c].mean() - raw_n.mean()) / (abs(raw_n.mean()) + 1e-9)
-        range_drift[c] = round(float(rel), 4)
-
-# 4. batch identity integrity
-batch_cols = [c for c in cleaned.columns if str(c).lower() in ("batch_id","batch","lot","lot_id","batchno","批次")]
-batch_dup = {"applicable": False, "id_col": None, "duplicate_batches": [], "split_record_count": 0, "action": "none"}
-if batch_cols:
-    bid = batch_cols[0]
-    vc = cleaned[bid].astype(str).value_counts()
-    dups = vc[vc > 1].index.tolist()
-    batch_dup = {"applicable": True, "id_col": bid, "duplicate_batches": dups,
-                 "split_record_count": int(vc[vc > 1].sum() - len(dups)),
-                 "action": "merge_or_flag" if dups else "none"}
-    if dups:
-        dup_rows = cleaned[cleaned[bid].astype(str).isin(dups)].sort_values(bid)
-        dup_rows.to_csv(f"{RUN_DIR}/02_processed/duplicate_batch_report.csv", index=False)
-
-# decision
-trigger_fallback = (row_check["drop_rate"] > 0.20 or
-                    any(v["leaked"] and not v["repaired"] for v in type_issues.values()) or
-                    any(v > 0.10 for v in range_drift.values()))
-result = {"row_count_check": row_check, "type_integrity": type_issues, "range_fidelity": range_drift,
-          "batch_identity_integrity": batch_dup,
-          "data_source": "raw_fallback" if trigger_fallback else "cleaned",
-          "repair_attempts": [], "fallback_reason": None}
-```
+Document any repair or fallback. If inputs change, rerun preparation on the corrected source. Never change the selected population by overwriting `cleaned_data.json`.
 
 ### 2.3 Unified Statistical Analysis & Validation (v7.0 merged pipeline)
 
-**Single entry point** replaces the old `stats.mjs` / `stats_analysis.py` / `stats_validate.mjs` trio.
-The pipeline runs correlation analysis, anti-spurious validation, and batch integrity checks in one pass.
+Read `analysis_parameter_selection.json`. Supply the selected predictors, exclusions and any real targets. For process-only data omit the target option when there is no observed target. The example assumes the plan requires correlation, anti-spurious checks and batch integrity together. Otherwise use the selected mode only.
 
-**Before running**: Read `analysis_parameter_selection.json` from Phase 0.4. Extract `predictor_cols` and `exclude_cols`. Do NOT feed all numeric columns.
-
-Read Phase 0.4 selection:
 ```bash
-if [ -f "$RUN_DIR/02_processed/analysis_parameter_selection.json" ]; then
-  PREDICTOR_COLS=$(node -e "const j=JSON.parse(require('fs').readFileSync('$RUN_DIR/02_processed/analysis_parameter_selection.json','utf-8')); process.stdout.write((j.predictor_cols||[]).join(','))")
-  EXCLUDE_COLS=$(node -e "const j=JSON.parse(require('fs').readFileSync('$RUN_DIR/02_processed/analysis_parameter_selection.json','utf-8')); process.stdout.write((j.exclude_cols||[]).join(','))")
-  QUALITY_COLS=$(node -e "const j=JSON.parse(require('fs').readFileSync('$RUN_DIR/02_processed/analysis_parameter_selection.json','utf-8')); process.stdout.write((j.quality_targets||[]).join(','))")
-  echo "[data-processor] Phase 0.4 selection: predictors=${PREDICTOR_COLS}, excluded=${EXCLUDE_COLS}, targets=${QUALITY_COLS}"
-else
-  echo "[data-processor] WARNING: analysis_parameter_selection.json not found — Phase 0.4 was skipped. All numeric columns will be analyzed."
-  PREDICTOR_COLS=""
-  EXCLUDE_COLS=""
-  QUALITY_COLS=""
-fi
+"$PYTHON" "$SKILL_PATH/scripts/population_stats.py" --run-dir "$RUN_DIR" \
+  --population steady --mode full --data-view-mode <view> \
+  --predictor-cols "<predictors>" [--exclude-cols "<exclusions>"] [--target-cols "<targets>"]
 ```
 
-Build args and run unified pipeline:
-```bash
-PREDICTOR_ARG=""
-[ -n "$PREDICTOR_COLS" ] && PREDICTOR_ARG="--predictor-cols $PREDICTOR_COLS"
-EXCLUDE_ARG=""
-[ -n "$EXCLUDE_COLS" ] && EXCLUDE_ARG="--exclude-cols $EXCLUDE_COLS"
+One invocation handles verified selection, caching and report formatting. Time and grouping come from preparation. Each report records `statistics_input.population`, `sample_size`, `full_rows`, input digest, gaps and actual cache use.
 
-"$PYTHON" "$SKILL_PATH/scripts/stats/run.py" --run-dir "$RUN_DIR" --mode full \
-  --target-cols "$QUALITY_COLS" $PREDICTOR_ARG $EXCLUDE_ARG \
-  --group-col <group_col> --time-col <time_col> \
-  --max-lag 20 --alpha 0.05 \
-  --data-view-mode <process_plus_inspection|process_only|inspection_only|unknown>
-```
-
-This single command produces:
-- Correlation analysis (Pearson, Spearman, detrended, CCF, MI, Granger, stratified)
-- Anti-spurious validation (Simpson's Paradox, outlier sensitivity, leave-one-out leverage,
-  trend confounding, change-point detection, Pearson-Spearman divergence, distribution check)
-- Batch integrity check (duplicate batch ID detection)
-- Output: `RUN_DIR/02_processed/validate_report.json`
+- `validate_report.json` is the selected population. `validate_report_full.json` is the full-window control. A steady selection also writes `cleaned_data_steady_only.json`. If every row is steady, the statistics are calculated once.
+- `proc_cache_hit.json` and `proc_cache_hit_full.json` record hits for the primary and full-window calculations respectively. No cache hit substitutes for the cleaning gate.
+- Compare both populations. For `index_gaps > 0` or multiple products, recheck temporal relationships within contiguous segments. Do not interpret a lag spanning gaps as elapsed process time.
+- Direct `stats/run.py` reads the entire `cleaned_data.json`. Multiple modes run sequentially overwrite the same output, and standalone `spurious` has no paired correlation results. Do not chain modes or write a second report wrapper.
 
 See `resources/anti_spurious_rules.md` for detailed validation criteria (v6.4–v6.7).
 
 ### 2.5 Anomaly Detection
 
+For steady analysis use `cleaned_data_steady_only.json`. Use `cleaned_data.json` for all cleaned rows or `data.json` for raw fallback. Review excluded transitions separately on the original timeline.
+
 ```bash
-if [ ! -s "$RUN_DIR/02_processed/anomaly_report.json" ] || [ "$RUN_DIR/02_processed/cleaned_data.json" -nt "$RUN_DIR/02_processed/anomaly_report.json" ]; then
-  "$PYTHON" "$SKILL_PATH/scripts/dp_toolkit.py" anomaly "$RUN_DIR/02_processed/cleaned_data.json" "$RUN_DIR/02_processed" \
-    --data-view-mode <process_plus_inspection|process_only|inspection_only|unknown> \
-    --target-cols <quality_cols_comma_separated> \
-    --process-cols <process_cols_comma_separated> \
-    --group-col <group_col>
-fi
+"$PYTHON" "$SKILL_PATH/scripts/dp_toolkit.py" anomaly "$RUN_DIR/02_processed/cleaned_data_steady_only.json" "$RUN_DIR/02_processed" \
+  --data-view-mode <view> [--target-cols "<targets>"] --process-cols "<predictors>" [--group-col <group>]
 ```
 
 ### 2.6 Time-Lag Auto-Compensation (v6.4)
@@ -650,7 +526,7 @@ node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" --event agent_c
 | `anomaly` | Dual-drive anomaly detection |
 | `visualize` | Universal plots + causal evidence map generation |
 
-All commands accept `--data-view-mode` (one of: `process_plus_inspection`, `process_only`, `inspection_only`, `unknown`).
+Only `anomaly` and `visualize` accept `--data-view-mode`. Use `--time-col` on `preprocess` or `regime-filter`.
 
 ---
 

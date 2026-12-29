@@ -19,6 +19,7 @@
       ],
       "additionalProperties": {
         "type": "object",
+        "required": ["score"],
         "properties": {
           "score": {"type": "integer", "minimum": 0, "maximum": 10},
           "notes": {"type": "string"}

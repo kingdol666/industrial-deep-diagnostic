@@ -149,7 +149,7 @@ Score each of the 10 dimensions 0-10, compute overall. Each check with BLOCKING 
 Write `judge_feedback.json` with:
 - `verdict`: pass | needs_repair | major_issues | fail
 - `overall_score`: 0-100
-- `dimension_scores`: per-dimension scoring
+- `criteria_scores`: ten named criteria with integer `score` and notes per dimension
 - `blocking_issues`: each with repair_instruction
 - `warnings`: non-blocking issues
 - `physics_source_audit`: from Step 0.65

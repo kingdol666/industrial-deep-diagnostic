@@ -37,7 +37,8 @@ const firstExisting = (o, keys) => { for (const k of keys) if (o && o[k] !== und
 const manifest = j('00_input/input_manifest.json') || {};
 const ontology = j('01_ontology/ontology.json') || {};
 const tl = j('02_processed/time_lag_analysis.json') || {};
-const vr = j('02_processed/validate_report.json') || {};
+const report = j('02_processed/validate_report.json') || {};
+const vr = report.pipeline_raw || report;
 const aps = j('02_processed/analysis_parameter_selection.json');
 const scenario = j('02_processed/scenario_classification.json');
 const anomaly = j('02_processed/anomaly_report.json');
@@ -72,7 +73,7 @@ if (scenario) {
   let fix = false;
   if (!scenario.scene_type) { scenario.scene_type = (manifest.scene || 'industrial_process'); fix = true; }
   if (!scenario.process_category) { scenario.process_category = (scenario.category || 'continuous_process'); fix = true; }
-  if (!scenario.confidence) { scenario.confidence = (scenario.classification_confidence || 'high'); fix = true; }
+  if (scenario.confidence == null && scenario.classification_confidence != null) { scenario.confidence = scenario.classification_confidence; fix = true; }
   if (fix) save('02_processed/scenario_classification.json', scenario);
 }
 
@@ -148,13 +149,10 @@ if (dac) {
         tier_2: { label: 'secondary_or_adjacent', status: 'observed' },
         tier_3: { label: 'excluded_or_unverified', status: 'excluded' },
       },
-      pruned_pairs: [
-        { pair: (categorical[0] || 'identifier') + '~quality_targets', reason: 'identifier/balanced — pruned from causal analysis' },
-        { pair: (categorical[1] || 'constant_channels') + '~quality_targets', reason: 'near-constant or confounder-only — see exclusion table' },
-      ],
+      pruned_pairs: (aps?.pruned || []).map(p => ({pair: [p.predictor, p.target].filter(Boolean).join('~'), reason: p.reason})),
       predictor_cols: predictorCols,
       exclude_cols: excludeCols,
-      _sources: { predictor_cols: 'time_lag pair analyses + validate_report correlations', pruned_pairs: 'scenario categorical columns' },
+      _sources: { predictor_cols: 'time_lag pair analyses + validate_report correlations', pruned_pairs: 'analysis_parameter_selection.pruned' },
     };
     fix = true;
   }
@@ -192,15 +190,15 @@ if (aps) {
   if (!aps.analysis_tiers || !Array.isArray(aps.analysis_tiers.tier_1) || (aps.analysis_tiers.tier_1[0] && typeof aps.analysis_tiers.tier_1[0] === 'string')) {
     const tierPairs = [];
     corrPairs.filter(p => p && p.target && qualityTargets.includes(p.target)).slice(0, 4).forEach(p => {
-      tierPairs.push({ target: p.target, predictor: p.parameter, justification: 'r=' + p.r + ' survives stratification/detrend per validate_report' });
+      tierPairs.push({ target: p.target, predictor: p.parameter, justification: 'r=' + p.r + ' from validate_report; check stratification and detrending separately' });
     });
     tlPairs.slice(0, 3).forEach(p => {
       tierPairs.push({ target: p.target, predictor: p.predictor, justification: 'lag-compensated r=' + (p.ccf_at_optimal ? p.ccf_at_optimal.r : '?') + ' @ ' + (p.optimal_lag ? p.optimal_lag.steps : '?') + ' steps' });
     });
     aps.analysis_tiers = {
-      tier_1: tierPairs.slice(0, 4).length ? tierPairs.slice(0, 4) : [{ target: qualityTargets[0] || 'target', predictor: predictorCols[0] || 'predictor', justification: 'primary validated pair' }],
+      tier_1: tierPairs.slice(0, 4),
       tier_2: tierPairs.slice(4, 7),
-      tier_3: [{ target: qualityTargets[0] || 'target', predictor: categorical[0] || 'identifier', justification: 'identifier/constant — pruned from causal analysis' }],
+      tier_3: [],
     };
     fix = true;
   }
@@ -218,10 +216,16 @@ const causalPath = path.join(RUN, '02_processed', 'causal_evidence_map.json');
 if (!fs.existsSync(causalPath)) {
   const edges = [];
   tlPairs.filter(p => p.ccf_at_optimal && Math.abs(p.ccf_at_optimal.r) >= 0.5).slice(0, 12).forEach(p => {
-    edges.push({ from: p.predictor, to: p.target, r: p.ccf_at_optimal.r, p_value: 0.00096, method: 'pearson', method_note: 'lag-compensated CCF (Pearson r at optimal alignment); p is the Bonferroni significance bound from validate_report' });
+    const pv = p.ccf_at_optimal.p_value ?? p.ccf_at_optimal.p;
+    if (Number.isFinite(pv) && pv >= 0 && pv <= 1 && Number.isFinite(p.ccf_at_optimal.r) && Math.abs(p.ccf_at_optimal.r) <= 1) {
+      edges.push({ from: p.predictor, to: p.target, r: p.ccf_at_optimal.r, p_value: pv, method: 'pearson', method_note: 'observed lagged correlation, not proof of causation' });
+    }
   });
   corrPairs.filter(p => p && p.parameter && p.target && typeof p.r === 'number' && Math.abs(p.r) >= 0.5).slice(0, 8).forEach(p => {
-    edges.push({ from: p.parameter, to: p.target, r: p.r, p_value: 0.00096, method: 'pearson', method_note: 'zero-lag validated correlation' });
+    const pv = p.p_value ?? p.p;
+    if (Number.isFinite(pv) && pv >= 0 && pv <= 1 && Math.abs(p.r) <= 1) {
+      edges.push({ from: p.parameter, to: p.target, r: p.r, p_value: pv, method: 'pearson', method_note: 'zero-lag correlation' });
+    }
   });
   const groups = {};
   edges.forEach(e => {
@@ -234,12 +238,11 @@ if (!fs.existsSync(causalPath)) {
   const candidates = (diagnosis && diagnosis.hypotheses)
     ? [].concat(diagnosis.hypotheses.surviving || [], diagnosis.hypotheses.eliminated || []).map(h => ({
       parameter: (h.physical_logic_chain && h.physical_logic_chain[0] && String(h.physical_logic_chain[0].link || '').split('→')[0].trim().slice(0, 60)) || h.name || h.id,
-      score: (confidence && confidence.confidence_breakdown && confidence.confidence_breakdown[h.id])
-        ? Number(((confidence.confidence_breakdown[h.id].confidence_score) / 100).toFixed(2))
-        : (h.confidence ? Number((h.confidence / 100).toFixed(2)) : 0.5),
+      score: confidence?.confidence_breakdown?.[h.id]?.confidence_score ?? h.confidence,
       reason: String(h.root_physical_cause || h.name || '').slice(0, 220),
       status: h.status || h.verdict || undefined,
-    }))
+    })).filter(h => Number.isFinite(h.score) && h.score >= 0 && h.score <= 100)
+      .map(h => ({ ...h, score: h.score / 100 }))
     : [];
   save('02_processed/causal_evidence_map.json', {
     scenario: manifest.scene || 'run',
@@ -412,16 +415,24 @@ if (causalNow && Array.isArray(causalNow.colinear_groups)) {
   causalNow.colinear_groups = causalNow.colinear_groups.map((g, i) => {
     const members = g.members || g.parameters || [];
     const rs = [];
-    corrAll.forEach(p => { if (members.includes(p.parameter) && members.includes(p.target) && typeof p.r === 'number') rs.push(Math.abs(p.r)); });
+    corrAll.forEach(p => { if (members.includes(p.parameter) && members.includes(p.target) && Number.isFinite(p.r) && Math.abs(p.r) <= 1) rs.push(Math.abs(p.r)); });
+    if (!rs.length && !Number.isFinite(g.mean_intra_r)) {
+      // No measured within-group coefficient. Keep the unscored hypothesis
+      // separately instead of assigning it an invented numeric score.
+      (causalNow.unscored_groups ??= []).push(g);
+      fix = true;
+      return null;
+    }
     const out = {
+      ...g,
       group_id: /^CG[0-9]+$/.test(String(g.group_id)) ? g.group_id : 'CG' + (i + 1),
       members,
-      mean_intra_r: typeof g.mean_intra_r === 'number' ? g.mean_intra_r : (rs.length ? Number((rs.reduce((a, b) => a + b, 0) / rs.length).toFixed(4)) : 0.75),
+      mean_intra_r: typeof g.mean_intra_r === 'number' ? g.mean_intra_r : Number((rs.reduce((a, b) => a + b, 0) / rs.length).toFixed(4)),
     };
-    if (g.description) out.physical_interpretation = g.description;
+    if (g.description && out.physical_interpretation == null) out.physical_interpretation = g.description;
     if (Object.keys(out).some(k => JSON.stringify(out[k]) !== JSON.stringify(g[k]))) fix = true;
     return out;
-  });
+  }).filter(Boolean);
   if (fix) save('02_processed/causal_evidence_map.json', causalNow);
 }
 console.log(JSON.stringify({ ok: true, round2_normalized: touched }, null, 2));

@@ -167,9 +167,11 @@ describe('diagnosis run native HIL', () => {
     assert.equal(resultEv.data.status, 'answered');
     assert.ok(after.events.some((e) => e.type === 'user_message' && /Line B/.test(e.data?.content || '')));
 
-    const responses = traceLines().filter((t) => t.kind === 'response');
-    assert.ok(responses.length >= 1, 'fake OMP received the native response');
-    assert.deepEqual(responses[0].response.data, { line: 'Line B', notes: 'check drive drift' });
+    // The service emits hil_result before the asynchronous RPC write has
+    // reached the child. Wait for independent transport evidence too.
+    const received = await waitFor(() => traceLines().find((t) => t.kind === 'response'),
+      10000, 'fake OMP received the native response');
+    assert.deepEqual(received.response.data, { line: 'Line B', notes: 'check drive drift' });
     await api('POST', `/api/diagnosis/stop/${runId}`).catch(() => {});
   });
 
@@ -195,8 +197,8 @@ describe('diagnosis run native HIL', () => {
     const cancelled = snap.events.find((e) => e.type === 'hil_result' && e.data?.response?.reason === 'unattended');
     assert.equal(cancelled.data.status, 'cancelled');
     assert.ok(snap.events.some((e) => e.type === 'system' && (e.subtype === 'hil_unattended' || e.data?.subtype === 'hil_unattended')));
-    const responses = traceLines().filter((t) => t.kind === 'response');
-    const last = responses[responses.length - 1];
+    const last = await waitFor(() => traceLines().find((t) => t.kind === 'response' && t.response?.cancelled),
+      10000, 'fake OMP received the cancellation');
     assert.equal(last.response.cancelled, true);
     await waitFor(async () => {
       const r = await api('GET', `/api/diagnosis/status/${runId}`);

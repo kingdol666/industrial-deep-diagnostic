@@ -4,10 +4,9 @@
 // them to lowercase marked a FAILED enhancement as completed (triggered=1).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 
 const work = mkdtempSync(join(tmpdir(), 'idd-enh-trigger-'));
 process.env.DATABASE_PATH = join(work, 'enh.db');
@@ -16,7 +15,7 @@ process.env.ENGINE_CLOSE_RUN_DELAY = '0';
 const ROOT = join(import.meta.dirname, '..', '..', '..');
 const svc = await import('../src/services/diagnosis.service.mjs');
 const { db } = await import('../src/db/database.mjs');
-const { getStatus } = await import('../src/engine/diagnosis-engine.mjs');
+const { getStatus, subscribe } = await import('../src/engine/diagnosis-engine.mjs');
 const { INTERNAL } = await import('../src/services/tenancy.mjs');
 
 const VENV_PY = ['.venv/Scripts/python.exe', '.venv/bin/python']
@@ -82,24 +81,33 @@ describe('enhancement trigger', () => {
       (e) => e.status === 400 && /report\.md/.test(e.message));
   });
 
-  test('spawns the orchestrator on a completed baseline; a FAILED enhancement is not marked triggered', { skip: HAS_PYTHON ? false : 'python venv unavailable in this environment' }, async () => {
+  const pollTimeoutMs = 180_000;
+  test('spawns the orchestrator on a completed baseline; a FAILED enhancement is not marked triggered', {
+    skip: HAS_PYTHON ? false : 'python venv unavailable in this environment',
+    timeout: pollTimeoutMs + 10_000,
+  }, async t => {
     minimalBaseline(ws);
     insertRun(runId, 'completed', ws);
+    let terminal;
+    t.after(subscribe(runId, event => {
+      if (event.type === 'complete' && event.data.phase === 'enhancement') terminal = event.data;
+    }));
     const res = await svc.triggerEnhancement(runId, INTERNAL);
     assert.equal(res.status, 'running');
     assert.equal(res.phase, 'enhancement');
 
     const statusPath = join(ws, 'enhancement', 'enhancement_status.json');
-    const deadline = Date.now() + 180000;
+    const deadline = Date.now() + pollTimeoutMs;
     while (Date.now() < deadline) {
-      // The exit handler sets 'completed' and then closeRun drops the in-memory
-      // record (getStatus → null). "Not running anymore + status file on disk"
-      // is the terminal signal.
-      if (existsSync(statusPath) && getStatus(runId) !== 'running') break;
+      if (terminal && existsSync(statusPath) && getStatus(runId) !== 'running') break;
       await new Promise((r) => setTimeout(r, 500));
     }
+    assert.ok(terminal, 'orchestrator did not exit within the polling deadline');
+    assert.notEqual(getStatus(runId), 'running');
+    assert.equal(terminal.enhancementStatus, 'FAILED');
     assert.ok(existsSync(join(ws, 'enhancement', 'enhancement_manifest.json')), 'E0 manifest written');
     assert.ok(existsSync(statusPath), 'enhancement_status.json written');
+    assert.equal(JSON.parse(readFileSync(statusPath, 'utf8')).status, 'FAILED');
     const row = db.prepare('SELECT enhancement_triggered FROM diagnostic_runs WHERE run_id=?').get(runId);
     // The minimal synthetic baseline fails the enhancement review gate honestly
     // (status FAILED) — the bug compared FAILED to lowercase 'failed' and set 1.

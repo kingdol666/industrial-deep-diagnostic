@@ -106,11 +106,36 @@ describe('extractIntentOutcome — per-intent artifact contracts', () => {
     assert.equal(extractIntentOutcome(dir, 'optimizer-campaign').verdict, 'exploiting · round 2');
   });
 
-  test('deep-diagnosis is untouched (Judge Score stays the only source)', () => {
+  test('deep-diagnosis ignores unrelated specialist scores', () => {
     const dir = runDir({
       'line_report/stability_report.json': { conclusion: { score: 65.8, grade: 'C' } },
     });
     assert.deepEqual(extractIntentOutcome(dir, 'deep-diagnosis'), { score: null, verdict: null, source: null });
+  });
+
+  test('deep and auto → deep use the Judge artifact, including earlier completed rows', () => {
+    const dir = runDir({
+      'auto_route_decision.json': { selected_intent: 'deep-diagnosis' },
+      '05_review/judge_feedback.json': { overall_score: 95, score: 80, verdict: 'pass' },
+    });
+    for (const intent of ['deep-diagnosis', 'auto']) {
+      const outcome = extractIntentOutcome(dir, intent);
+      assert.equal(outcome.score, 95);
+      assert.equal(outcome.verdict, 'pass');
+      assert.match(outcome.source, /judge_feedback\.json#overall_score$/);
+      const row = { run_id: `judge-${intent}-${seq}`, workspace_path: dir, status: 'completed', analysis_intent: intent };
+      assert.equal(enrichRunOutcome(row).score, 95);
+      assert.equal(enrichRunOutcome({ ...row, score: 88 }).score, 88);
+    }
+  });
+
+  test('a legacy Judge score is supported but invalid scores are never used', () => {
+    const legacy = runDir({ '05_review/judge_feedback.json': { score: 92, verdict: 'pass' } });
+    assert.equal(extractIntentOutcome(legacy, 'deep-diagnosis').score, 92);
+    for (const value of [true, -5, 101, '95']) {
+      const dir = runDir({ '05_review/judge_feedback.json': { overall_score: value, verdict: 'pass' } });
+      assert.equal(extractIntentOutcome(dir, 'deep-diagnosis').score, null);
+    }
   });
 
   test('missing / malformed artifacts degrade to null, never throw', () => {
@@ -150,7 +175,7 @@ describe('deriveRunOutcome / enrichRunOutcome — read-time only, never overwrit
     assert.equal(enrichRunOutcome(run), run);
   });
 
-  test('non-terminal runs and deep-diagnosis rows are never derived', () => {
+  test('non-terminal runs and deep rows without Judge artifacts are never derived', () => {
     const dir = runDir({
       'line_report/stability_report.json': { conclusion: { score: 65.8, grade: 'C' } },
     });

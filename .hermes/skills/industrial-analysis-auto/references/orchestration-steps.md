@@ -66,12 +66,12 @@ the canonical time axis) form ONE chained command — E-1H runs immediately
 after E-1 and can never be skipped on its own:
 
 ```bash
-uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/../../industrial-data-preprocessor/scripts/data_preprocessor.py" \
+uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/../industrial-data-preprocessor/scripts/data_preprocessor.py" \
   --data-path <data_file_or_dir> --output "$RUN_DIR/00_input" --name <scene_name> \
-&& node "$SKILL_PATH/../../industrial-data-preprocessor/scripts/quality_gate.mjs" --run-dir "$RUN_DIR" \
-&& uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/../../industrial-hetero-preprocessor/scripts/build.py" \
+&& node "$SKILL_PATH/../industrial-data-preprocessor/scripts/quality_gate.mjs" --run-dir "$RUN_DIR" \
+&& uv run --project "$SHARED_PATH/scripts" python "$SKILL_PATH/../industrial-hetero-preprocessor/scripts/build.py" \
   --raw-path <data_file_or_dir> --run-dir "$RUN_DIR" \
-&& node "$SKILL_PATH/../../industrial-hetero-preprocessor/scripts/quality_gate.mjs" --run-dir "$RUN_DIR" --raw-path <data_file_or_dir>
+&& node "$SKILL_PATH/../industrial-hetero-preprocessor/scripts/quality_gate.mjs" --run-dir "$RUN_DIR" --raw-path <data_file_or_dir>
 ```
 
 E-1 writes `00_input/preprocessed_data.csv` (canonical table), a
@@ -197,7 +197,7 @@ The logger mirrors the skip into execution_policy for finalizer verification. In
 Post-processing after agent completes:
 ```bash
 SKILL_PATH_DATA_PROCESSOR="$PROJECT_ROOT/.claude/skills/industrial-data-processor"
-node "$SKILL_PATH_DATA_PROCESSOR/scripts/data-processor-finalize.mjs" "$RUN_DIR"
+node "$SKILL_PATH_DATA_PROCESSOR/scripts/data-processor-finalize.mjs" "$RUN_DIR" --handoff
 ```
 
 Event proof (deterministic remediation to guard against OMP sub-agents omitting execution events — idempotent and harmless if the sub-agent already emitted them):
@@ -215,7 +215,7 @@ node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" \
 
 Read `skill://industrial-diagnostician` and dispatch via `Agent({subagent_type: "diagnostician", ...})`. Fuses data + ontology + physics + VLM + time-lag → diagnosis/evidence/confidence/reasoning_chain.
 
-For repair loops, pass `REPAIR_INSTRUCTIONS=<instructions>`; for rounds 2/3 also pass `REPAIR_SCOPE=<files>` (from the repair_scope mapping in judge_feedback.json, see Step 5a). Files outside the scope are restored from the best_round snapshot and marked `carried_over: true` — **not recomputed**.
+For repair loops, pass `REPAIR_INSTRUCTIONS=<instructions>`; for rounds 2/3 also pass `REPAIR_SCOPE=<files>` (from the repair_scope mapping in judge_feedback.json, see Step 5a). Expand the scope to dependent claims. Carry over only evidence unaffected by the correction, preserving the original source and round.
 
 **CP-5**: All 4 diagnosis outputs schema-valid + quality-check passes
 
@@ -239,11 +239,15 @@ This is a skip of a redundant pre-report pass only; it never skips the final phy
 
 > **Repair loop (Best-of-3 + anti-oscillation)**: see `references/repair-loop-and-gates.md`.
 
+### Steps 5c and 5d
+
+After CP-6, run `node "$SKILL_PATH/scripts/deep-steps.mjs" chapters "$RUN_DIR"` for improvement advisory and prior cases as specified in SKILL.md. On repair regenerate both. Disclose skipped, empty or failed status.
+
 ### Step 6: Reporter
 
-Read `skill://industrial-reporter` and dispatch via `Agent({subagent_type: "reporter", ...})`. **Judge-gated**: only proceed if verdict==pass ∧ score≥90 OR `judge_repair_summary` proves 3 rounds exhausted.
+Read `skill://industrial-reporter` and dispatch via `Agent({subagent_type: "reporter", ...})`. **Judge-gated**: proceed only on pass with overall_score ≥90, no blockers and, in full mode, PREFLIGHT_PASS. Exhausting repairs leaves a failed draft.
 
-**Section contract (inline into the dispatch prompt — lint L5 enforces it)**: report.md MUST contain 9 keyword sections — 执行摘要 / 核心证据(对齐图) / 诊断结论 / 证据全景 / 竞争假设(排除逻辑) / 详细推导(推理过程) / 推理链 / 统计(数据统计) / 行动方案(局限). Fast mode additionally caps: ≤250 lines, ≤6 embedded figures.
+**Section contract (inline into the dispatch prompt — lint L5 enforces it)**: report.md MUST contain 11 keyword sections — 执行摘要 / 核心证据(对齐图) / 诊断结论 / 证据全景 / 竞争假设(排除逻辑) / 详细推导(推理过程) / 推理链 / 统计(数据统计) / 行动方案(局限) / **改善建议与验证计划** (= the verbatim content of `advisory/chapter.md`; when the step was skipped/failed, a one-line honest disclosure instead) / **历史案例对照（案例回溯）** (= the verbatim content of `case_recall/chapter.md` + the Reporter's own comparison paragraph; when the step was skipped/failed, a one-line honest disclosure instead). Fast mode additionally caps: ≤250 lines, ≤6 embedded figures.
 
 **CP-7**: `report.md` + `run_summary.json` exist
 
@@ -273,7 +277,7 @@ Read `skill://industrial-html-visualizer` and dispatch via `Agent({subagent_type
 
 ### Step 8.5: HTML Reviewer
 
-Read `skill://industrial-html-reviewer` and dispatch via `Agent({subagent_type: "html-reviewer", ...})`. Review → pass/needs_revision.
+Read `skill://industrial-html-reviewer` and dispatch via `Agent({subagent_type: "html-reviewer", ...})`. Review → pass, warn or fail. Only pass clears CP-9.
 
 **CP-9**: `diagnostic-report.html` ≥5120B + `html_review.json` verdict=pass
 

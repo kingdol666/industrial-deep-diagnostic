@@ -221,7 +221,7 @@ def load_doe_artifacts(doe_run_dir):
     return recs, stab
 
 
-def load_ontology_windows(ontology_path):
+def load_ontology_windows(ontology_path, run_dir=None):
     """Declared windows from an ontology's signals.normal_range (schema [lo, hi]).
 
     Declaration-only: every window carries confirmation_needed=true so the
@@ -230,7 +230,7 @@ def load_ontology_windows(ontology_path):
     stage never writes dictionary typical_ranges there). The ontology never
     contributes to store["indicators"] — that channel stays DOE-only.
     """
-    doc = _io.read_json(_io._contained(ontology_path))
+    doc = _io.read_ontology(ontology_path, run_dir)
     signals = doc.get("signals") if isinstance(doc.get("signals"), dict) else {}
     source = str(_io._contained(ontology_path))
     windows = []
@@ -276,6 +276,7 @@ def apply_doe_artifacts(store, recs, stab):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="industrial-sentinel baseline builder")
     ap.add_argument("--history-csv", required=True)
+    ap.add_argument("--run-dir", help="run containing the prepared 01_ontology/ontology.json")
     ap.add_argument("--doe-run-dir", default=None)
     ap.add_argument("--ontology", default=None,
                     help="ontology.json path; without --doe-run-dir its declared "
@@ -321,7 +322,9 @@ def main(argv=None):
                   f"AC A7 copy); --ontology {args.ontology} ignored for windows/indicators")
     elif args.ontology:
         try:
-            ontology_windows = load_ontology_windows(args.ontology)
+            run_dir = args.run_dir or _io.infer_ontology_run_dir(
+                Path(args.out).parent if args.out else None, history_path.parent)
+            ontology_windows = load_ontology_windows(args.ontology, run_dir)
         except Exception as exc:  # noqa: BLE001
             print(f"[build_baseline] bad input: cannot load ontology: {exc}")
             return 2
@@ -377,7 +380,8 @@ def main(argv=None):
             "window_rows": args.window_rows,
         },
         "fingerprint": fingerprint.baseline_fingerprint(
-            time_col, group_col, cols, baseline_groups),
+            time_col, group_col, cols, baseline_groups,
+            source_columns=list(df.columns) if args.parameters else None),
         "groups": baseline_groups,
         "state": None,
         "provenance": {

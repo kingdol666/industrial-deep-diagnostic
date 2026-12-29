@@ -322,7 +322,7 @@ router.post('/diff', (req, res) => {
 // POST /api/ontology/recommend — {dataPath?, scene?} → 是否存在高度相关的可复用本体
 router.post('/recommend', (req, res) => {
   try {
-    ok(res, recommend({ dataPath: req.body?.dataPath || req.body?.data_path, scene: req.body?.scene }));
+    ok(res, recommend({ dataPath: req.body?.dataPath || req.body?.data_path, scene: req.body?.scene, actor: req.user }));
   } catch (err) { fail(res, err); }
 });
 

@@ -36,7 +36,7 @@ Core rule: **diagnosis = elimination**. Every conclusion satisfies the four cond
 
 ## Pipeline Event Logging
 
-**MANDATORY** — log lifecycle events for pipeline-finalize.mjs execution proof verification:
+If `EVENT_OWNER=main-agent` the dispatcher records lifecycle events. Otherwise log the following start and completion exactly once. Only the dispatcher records `repair_spawn`.
 
 ```bash
 # On start (before any work)
@@ -71,7 +71,7 @@ and execute Phase 0-7. Fuse data+ontology+physics+VLM+time-lag.
 Key constraints:
 - Three drivers: physics-led + data-verified + visually-supplemented
 - Every hypothesis must have a physical mechanism — governing equation and causal chain
-- At least 3 competing hypotheses (H1, H2, H3), at least 2 eliminated
+- Test at least 3 competing hypotheses. DETERMINED requires at least 2 supported exclusions.
 - A COMPETING_SET must not contain only one hypothesis
 - The reasoning chain must be complete R1-R8
 - If time_lag_analysis.json exists, it must be read
@@ -93,7 +93,7 @@ Full protocol in `references/agent-protocol.md`. On-demand references at `resour
 | 2 | Product stratification — read scenario_classification, determine focus_product, detect Simpson inversions |
 | 3 | Hypothesis generation — 3+ competing hypotheses, each with a physical chain (governing equation) + supporting evidence + opposing evidence + falsification conditions |
 | 4 | Data discriminability — evaluate the discriminability_matrix pairwise; INDISTINGUISHABLE → confidence_ceiling ≤ 65 |
-| 5 | Hypothesis elimination — eliminate at least 2, exclusion_confidence ≥ 90, record revival_condition |
+| 5 | Record supported exclusions with exclusion_confidence ≥ 90 and revival_condition. DETERMINED requires at least two. |
 | 6 | Confidence assessment — 5-factor decomposition (statistical/physical/temporal/confounds/symptom) + adjustment_log + ceilings |
 | 7 | Write outputs + Schema validation — 4 JSON files, each validated by validate.mjs; done only when all pass |
 
@@ -144,22 +144,13 @@ Full protocol in `references/agent-protocol.md`. On-demand references at `resour
 - No data dependency with upstream/downstream agents → parallelize proactively
 - Use deterministic scripts instead of LLM reasoning for predictable results
 - Large-file sampling strategy: systematic sampling for >100K rows
-- Agent stall >600s → inspect existing artifacts; proceed with partially usable outputs
+- Agent stall >600s → inspect existing artifacts and resume missing checks. Require a complete CP-5 pass.
 
 ## Verification
 
 ```bash
 SKILL_PATH="<path-to-.claude/skills/industrial-diagnostician>"
-SHARED_PATH="<path-to-.claude/shared>"
-
-for f in diagnosis evidence confidence reasoning_chain; do
-  node "$SHARED_PATH/scripts/validate.mjs" \
-    "$SKILL_PATH/schemas/${f}_schema.json" \
-    "$RUN_DIR/04_diagnostics/${f}.json" || exit 1
-done
-
-node "$SKILL_PATH/scripts/diagnostic-quality-check.mjs" "$RUN_DIR"
-node "$SKILL_PATH/scripts/schema-validation-loop.mjs" "$RUN_DIR" "$SKILL_PATH" diagnostician
+node "$SKILL_PATH/scripts/schema-validation-loop.mjs" "$RUN_DIR" "$SKILL_PATH" diagnostician --quality
 ```
 
 ## Failure Recovery
@@ -191,6 +182,6 @@ node "$SKILL_PATH/scripts/schema-validation-loop.mjs" "$RUN_DIR" "$SKILL_PATH" d
 
 A repair-round dispatch (2nd/3rd round) may carry `REPAIR_SCOPE=<files>` (from judge_feedback.json repair_scope):
 
-- Recompute only the diagnostic files within scope; files outside scope are restored verbatim from the best_round snapshot, and the corresponding segments in reasoning_chain.json are annotated `"carried_over": true, "carried_from": "best_round_N"`.
+- Recompute the affected evidence and any dependent fields, including repeated claims in nested arrays, charts, notes and verdicts. Preserve unchanged evidence with its source round. Never restore a value superseded by a source correction.
 - When recomputing, repair_scope.instructions from the previous round's judge_feedback.json must be read and applied as repair constraints.
 - Full recomputation is performed only when REPAIR_SCOPE is absent (backward compatible).

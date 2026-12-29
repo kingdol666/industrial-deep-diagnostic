@@ -10,6 +10,8 @@ import fs from 'fs';
 import { join, basename, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
+import { runSchemaValidation } from '../../industrial-analysis-auto/scripts/stage-validation.mjs';
+import { normalizeCausalEvidenceMap, normalizeValidationReport } from './validation_report.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 // <repo>/.claude/skills/industrial-data-processor/scripts → repo root (resolved, no dot-dot segments in source)
@@ -649,13 +651,13 @@ function synthesizeDataAnalysisConclusion(runDir) {
       known_caveats: hasTrueDualDriveEvidence ? [] : ['No strong integrated process-inspection links were extracted automatically.']
     });
   }
-  if (validateReport.summary || validateReport.validation_summary) {
+  if (validateReport.validations?.some(v => Number.isFinite(v.pearson_r) && Number.isFinite(v.p_value))) {
     conclusions.push({
       conclusion: 'Statistical validation completed and should bound confidence for any causal claim.',
       supporting_sources: ['02_processed/validate_report.json'],
-      evidence_strength: 'strong',
-      diagnostic_relevance: 'Validated findings should be prioritized over raw correlations.',
-      known_caveats: []
+      evidence_strength: 'weak',
+      diagnostic_relevance: 'Check each tested pair for confounding and robustness before relying on it.',
+      known_caveats: ['Pairwise association alone does not establish causation.']
     });
   }
   if (conclusions.length === 0) {
@@ -828,6 +830,7 @@ function writeStageDigest(runDir) {
   const anomaly = readJson(P('02_processed/anomaly_report.json'), {}) || {};
   const scenario = readJson(P('02_processed/scenario_classification.json'), {}) || {};
   const validate = readJson(P('02_processed/validate_report.json'), {}) || {};
+  const causal = readJson(P('02_processed/causal_evidence_map.json'));
   const conclusion = readJson(P('02_processed/data_analysis_conclusion.json'), {}) || {};
   const alignment = readJson(P('02_processed/time_alignment.json'), {}) || {};
   const chartPlan = readJson(P('03_figures/adaptive_chart_plan.json'), {}) || {};
@@ -872,6 +875,13 @@ function writeStageDigest(runDir) {
     top_anomalies: topAnomalies.length ? topAnomalies : fluctTop,
     fluctuation_top_cv: fluctTop,
     top_correlations: corrPairs.sort((a, b) => Math.abs(b.r) - Math.abs(a.r)).slice(0, 5),
+    ...(causal?.evidence_limitations ? { causal_evidence_limits: {
+      source: '02_processed/causal_evidence_map.json',
+      unverified_associations: causal.unverified_associations?.length ?? 0,
+      not_evaluated: causal.evidence_limitations.not_evaluated ?? [],
+      interpretation: causal.evidence_limitations.interpretation,
+      association_caveat: causal.evidence_limitations.association_caveat,
+    } } : {}),
     segment_contrast: segment.detected_window
       ? { window: segment.detected_window, key_deltas: Object.fromEntries(
           ['Volume Flow RateRMS', 'Current', 'Pressure', 'Accelerometer1RMS', 'Accelerometer2RMS']
@@ -903,6 +913,8 @@ function writeStageDigest(runDir) {
 // Main
 // ============================================================================
 
+console.log('[data-processor-finalize] Statistical validation:', normalizeValidationReport(runDir));
+console.log('[data-processor-finalize] Causal evidence:', normalizeCausalEvidenceMap(runDir));
 console.log('[data-processor-finalize] Step 1: Normalize anomaly report...');
 const normalizeResult = normalizeAnomalyReport(runDir);
 console.log(JSON.stringify({ step: 'normalize', ...normalizeResult }, null, 2));
@@ -1052,6 +1064,7 @@ function writeEvidencePack(runDir) {
     }),
     top_anomalies: (digest.top_anomalies || []).slice(0, 8),
     top_correlations: (digest.top_correlations || []).slice(0, 12),
+    causal_evidence_limits: digest.causal_evidence_limits,
     quality_reset_verdict: anomaly.quality_reset_analysis?.verdict ?? anomaly.quality_reset_analysis?.summary ?? null,
     transitions: (anomaly.transition_events || []).slice(0, 15).map(t => ({ ts: t.ts || t.timestamp, type: t.event_type || t.type, desc: String(t.description || '').slice(0, 80) })),
     event_windows: eventWindows.slice(0, 4).map((e, i) => ({
@@ -1102,4 +1115,16 @@ try {
 } catch (e) { console.log('[schema_conformance] failed:', String(e.stderr || e.message).slice(0, 160)); }
 console.log(JSON.stringify({ step: 'downstream_readiness', ...step4 }, null, 2));
 
-console.log(JSON.stringify({ ok: true, steps: ['normalize', 'synthesize', 'stage_digest', 'downstream_readiness'] }, null, 2));
+// Phase 3 may call this helper before plots exist. At the CP-4 handoff, run
+// the same schema checks as Step 9 now, while the author still has context.
+const pipeline = readJson(join(runDir, 'run_manifest.json'), {});
+const atHandoff = args.includes('--handoff') || (pipeline?.delivery_contract?.strict_pipeline_required
+  && fs.existsSync(join(runDir, '03_figures', 'plot_manifest.json')));
+const defects = atHandoff ? runSchemaValidation(runDir, resolve(scriptDir, '../../industrial-analysis-auto'),
+  { processingOnly: true }).details.filter(row => row.critical && row.status !== 'VALID') : [];
+if (atHandoff && !readJson(join(runDir, '03_figures/plot_manifest.json'), {})?.plots?.length) {
+  defects.push({ path: '03_figures/plot_manifest.json', status: 'No plots' });
+}
+console.log(JSON.stringify({ ok: defects.length === 0, steps: ['normalize', 'synthesize', 'stage_digest', 'downstream_readiness'],
+  ...(atHandoff ? { checkpoint: 'CP-4', defects } : {}) }, null, 2));
+if (defects.length) process.exitCode = 1;

@@ -671,6 +671,8 @@ def prepare(run_dir, *, data=None, context=None, mode="auto", scene_key=None,
     if resolved_mode == "off":
         return _skipped_result(oc.timed_result(started))
 
+    if ontology:
+        oc.check_ontology_source(ontology, profile=PROFILE, run_dir=run_dir_v, store_dir=store)
     explicit_asset = _resolve_explicit_asset(ontology) if ontology else None
 
     table = None

@@ -339,8 +339,8 @@ def screen(df, factor_info, ctx, profile, responses):
             a, b = vals[mask], dv[mask]
             if float(np.std(a)) <= 0 or float(np.std(b)) <= 0:
                 continue
-            r = float(core_stats.pearson(a.tolist(), b.tolist()).get("r") or 0.0)
-            if abs(r) >= 0.999:
+            r = core_stats.pearson(a.tolist(), b.tolist()).get("r")
+            if r is not None and abs(r) >= 0.999:
                 return name, r
         return None
 

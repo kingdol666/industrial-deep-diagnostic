@@ -23,7 +23,7 @@ description: "产线优化改善指导 skill：给定一份生产数据 + 用户
 输入：  生产时序表（CSV/TSV；≥50 行）× 优化目标 objective.json（显式，或模糊 → 脚本推断回显）
 协同：  doe 操作窗（--doe-run-dir，可选）· 动作日志归因（--action-log，可选）· line-memory 共识先验（L5 注入）
 输出：  <run>/advisory/advisory_actions.json     建议清单（contract improvement-advisory/1.0）
-        <run>/advisory/objective_resolved.json   目标回显（显式镜像 / inferred 候选）
+        <run>/advisory/objective_resolved.json   目标回显（explicit 显式 / inferred 推断 / unconfirmed 待确认）
         <run>/advisory/optimizer_seed.json       B 级 top-1 序列化为 optimizer-loop objective（一键升闭环）
         <run>/advisory/charts.json               图表数据束
         <run>/advisory/improvement_advisory.html 自包含中文落地页
@@ -31,7 +31,7 @@ description: "产线优化改善指导 skill：给定一份生产数据 + 用户
         <run>/advisory/html_selfcheck.json       HTML 自检
         <run>/02_evidence/                       dose_response / window_check / attributions
         <run>/01_ontology/                       本体四件套（Phase 0.5 制备）
-退出码：0 有建议且门禁全过 | 1 有建议但含降级/not_estimable 证据腿 | 2 not_actionable（处方清单输出）| 3 输入/objective/门禁失败
+退出码：0 有建议且门禁全过 | 1 有建议但含降级/not_estimable 证据腿 | 2 not_actionable（处方或核验清单）| 3 输入/objective/门禁失败
 ```
 
 三条铁律：
@@ -44,6 +44,8 @@ description: "产线优化改善指导 skill：给定一份生产数据 + 用户
 - **门 A · 数据门**：杠杆有变异（非时间不变量）· 样本达标（基线≥10 有效点；AR(1) 有效 n 披露）· 方向证据四条件——滞后 CCF 显著且峰落在 dead-time 内（dead-time 缺省 → `not_assessable`，**禁止假设 0 放行**，相关动作 cap B）／BH-FDR 后显著（族=每 KPI 内全部 (杠杆×滞后) 对）／分层+LOO 后效应仍在／C3 工况分段后方向不翻转。
 - **门 B · 物理门**：本体机制图谱存在 参数→KPI 边且方向一致（known 可冲 A；same_domain 封顶 B；unknown 封顶 C + `[MECHANISM_UNKNOWN]`）；与 line-memory 反方向共识冲突不得晋级。
 - **门 C · 归因门**：动作日志必须归因；estimable 且 CI95 不跨 0 可冲 A；direction_uncertain/truncated/not_estimable 封顶 C；无动作日志时观察数据最高 B。
+
+**嵌入深度诊断时**，仅接受用户明确给出的目标指标和方向，写入 `00_input/objective.json`。缺少目标或方向时保留 `unconfirmed`，仅列待确认和核验事项。不得从诊断中提及的过程测点猜测优化目标。稳定性和 DOE 报告自动派生的目标标为 `inferred`，按 `goal.source` 披露来源。
 
 **分级**：A 可立即执行（三重门全过 + 干预性证据：归因 E2+ 或设计试验工作窗）· B 需小试验证（门 A+B 过、收益 CI 不跨 0、纯观察外推；产 optimizer_seed.json）· C 仅方向参考 · 处方区（触发清单 8 条，见 method_notes）。**推断目标未确认 → 全建议 cap B**。
 

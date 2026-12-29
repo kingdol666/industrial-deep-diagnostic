@@ -18,6 +18,7 @@ temp dir, so nothing is written into the repo's data/ontology_store.
 
 import copy
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -591,7 +592,8 @@ def case_p1_surfaces():
            and "profile: 'doe'" in service,
            "DOE intent does not carry the doe ontology profile")
     record("P1-6.execution_passthrough",
-           "'doe-analysis', 'stability-report', 'quick-screen'].includes(runIntent)" in service,
+           bool(re.search(r"ontology:\s*\[[^\]]*'doe-analysis'[^\]]*\]\.includes\(runIntent\)"
+                          r"\s*\?\s*\(meta\.ontology\s*\|\|\s*null\)", service)),
            "execution pass-through still blanks the DOE ontology")
     record("P1-6.off_refused_source",
            "refused_off" in service and "ontologyDevOverride" in service,

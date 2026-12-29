@@ -15,6 +15,7 @@ import { createHash } from 'crypto';
 import { join, dirname, basename, resolve, relative, isAbsolute } from 'path';
 import { PROJECT_ROOT } from '../../../../config/loader.mjs';
 import { db } from '../db/database.mjs';
+import { ontologySceneOwners } from './knowledge-promote.service.mjs';
 import logger from '../utils/logger.mjs';
 import { resolveInside, isInside, PathViolationError } from '../utils/pathGuard.mjs';
 import {
@@ -31,11 +32,7 @@ const RUNS_DIR = join(PROJECT_ROOT, 'workspace', 'diagnostic-runs');
 // line, but the console/HTTP reads did not: any authenticated user could read
 // another line's owned ontology. Same rule as the tool: unowned (legacy)
 // scenes stay visible to everyone; owned scenes are visible only to members of
-// the owning line. Admins see everything. Legacy schemas without the ownership
-// or membership tables fail open (backward compatible, never 500).
-function ownershipRows() {
-  try { return db.prepare('SELECT scene_key, line_id FROM ontology_scene_lines').all(); } catch { return null; }
-}
+// the owning line. Admins see everything.
 function memberLineIds(actorId) {
   try {
     return new Set(db.prepare('SELECT line_id FROM production_line_members WHERE user_id = ?').all(actorId).map((r) => r.line_id));
@@ -48,16 +45,10 @@ export function sceneVisibility(actor) {
   // it was before tenancy existed; with auth on, req.user is always present.
   if (!actor) return () => true;
   if (actor.role === 'admin') return () => true;
-  const rows = ownershipRows();
-  if (!rows || rows.length === 0) return () => true;
+  let owners;
+  try { owners = ontologySceneOwners(); } catch { return () => false; }
   const mine = memberLineIds(actor.id);
-  if (mine === null) return () => true;
-  const owners = new Map();
-  for (const r of rows) owners.set(r.scene_key, r.line_id);
-  return (sceneKey) => {
-    const owner = owners.get(String(sceneKey || ''));
-    return !owner || mine.has(owner);
-  };
+  return (sceneKey) => !owners.has(sceneKey) || Boolean(mine?.has(owners.get(sceneKey)));
 }
 
 // ────────────────────────── 错误 ──────────────────────────
@@ -1598,13 +1589,15 @@ export function adoptCandidate({ runDir, runName, scene, title, tags, notes, qua
 
 // ────────────────────────── 复用推荐（前端） ──────────────────────────
 
-export function recommend({ dataPath, scene } = {}) {
+export function recommend({ dataPath, scene, actor } = {}) {
   let abs = null;
   if (dataPath) {
     abs = isAbsolute(dataPath) ? dataPath : join(PROJECT_ROOT, dataPath);
     if (!existsSync(abs)) throw new OntologyError(404, 'DATA_NOT_FOUND', `数据路径不存在: ${dataPath}`);
   }
-  const result = guardedStore(() => recommendReuse({ dataPath: abs || undefined, scene: scene || undefined }));
+  const result = guardedStore(() => recommendReuse({
+    dataPath: abs || undefined, scene: scene || undefined, sceneFilter: sceneVisibility(actor),
+  }));
   // 补充可读的列信息，帮助用户判断「是否与场景高度相关」
   let columns = null;
   if (abs) {

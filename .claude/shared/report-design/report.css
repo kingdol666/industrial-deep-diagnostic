@@ -58,9 +58,9 @@
   color:var(--ink);max-width:36em}
 .rpt-verdict blockquote em{font-style:normal;border-bottom:2px solid rgba(194,103,58,.45);
   padding-bottom:1px}
-.rpt-seal{width:132px;justify-self:end;border:2px solid var(--ink);padding:3px}
+.rpt-seal{width:148px;max-width:100%;justify-self:end;border:2px solid var(--ink);padding:3px;overflow-wrap:anywhere}
 .rpt-seal-in{border:1px solid var(--ink);padding:12px 8px 10px;text-align:center}
-.rpt-seal-num{font-family:var(--serif);font-size:42px;line-height:1;font-weight:600;letter-spacing:-.01em}
+.rpt-seal-num{font-family:var(--serif);font-size:28px;line-height:1.16;font-weight:600;letter-spacing:-.01em}
 .rpt-seal-grade{margin-top:7px;font-size:12px;letter-spacing:.18em;color:var(--ink-soft)}
 .rpt-seal-cap{margin-top:6px;font-size:10.5px;letter-spacing:.1em;color:var(--muted)}
 .rpt-seal.is-c{border-color:#9a6a45}
@@ -260,6 +260,14 @@ table.rpt-table{border-collapse:collapse;width:100%;font-size:13px}
   .rpt-body-grid,.rpt-finding{grid-template-columns:44px minmax(0,1fr)}
   .rpt-margin,.rpt-f-mech{grid-column:2;margin-top:10px}
   .rpt-grid-2{grid-template-columns:1fr}
+}
+@media screen and (max-width:640px){
+  .rpt-page{grid-template-columns:minmax(0,1fr);padding-inline:12px;row-gap:20px}
+  .rpt-main{padding-top:8px;overflow-wrap:anywhere}
+  .rpt-main code{white-space:pre-wrap;overflow-wrap:anywhere}
+  .rpt-verdict{grid-template-columns:minmax(0,1fr);gap:16px}
+  .rpt-verdict blockquote{font-size:17px}
+  .rpt-seal{justify-self:start}
 }
 @media print{
   .rpt-scope{background:#fff;font-size:11pt}

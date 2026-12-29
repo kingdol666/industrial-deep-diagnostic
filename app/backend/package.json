@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node --watch src/index.mjs",
     "start": "node src/index.mjs",
-    "test": "node --test --test-timeout=40000 test/*.test.mjs"
+    "test": "node --test --test-concurrency=3 --test-timeout=40000 test/*.test.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.221",

@@ -128,7 +128,7 @@ def reverse_causality(df, lever, kpi, max_lag):
     pos = [e for e in ccf if e["lag"] >= 0 and e.get("r") is not None]
     neg = [e for e in ccf if e["lag"] < 0 and e.get("r") is not None]
     if not pos or not neg:
-        return {"reverse": False, "available": True}
+        return {"reverse": False, "available": False}
     best_pos = max(pos, key=lambda e: abs(e["r"]))
     best_neg = max(neg, key=lambda e: abs(e["r"]))
     reverse = (abs(best_neg["r"]) > abs(best_pos["r"])

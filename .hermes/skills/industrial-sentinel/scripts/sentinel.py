@@ -173,7 +173,7 @@ def resolve_ontology(explicit, run_dir):
         if not p.exists():
             return None, None, f"--ontology not found: {explicit}"
         try:
-            doc = _io.read_json(p)
+            doc = _io.read_ontology(p, run_dir)
         except Exception as exc:  # noqa: BLE001
             return None, None, f"cannot load --ontology {p}: {exc}"
         return doc, _ontology_block(doc, p), None
@@ -181,7 +181,7 @@ def resolve_ontology(explicit, run_dir):
         candidate = _io._contained(run_dir) / "01_ontology" / "ontology.json"
         if candidate.is_file():
             try:
-                doc = _io.read_json(candidate)
+                doc = _io.read_ontology(candidate, run_dir)
             except Exception as exc:  # noqa: BLE001
                 return None, None, f"cannot load {candidate}: {exc}"
             return doc, _ontology_block(doc, candidate), None
@@ -884,8 +884,9 @@ def cmd_watch(args):
     checks_cfg.update(cfg.get("checks") or {})
 
     # optional ontology consumption: explicit --ontology > 01_ontology discovery
-    ont_doc, ontology_block, ont_error = resolve_ontology(
-        getattr(args, "ontology", None), run_dir)
+    explicit_ontology = getattr(args, "ontology", None)
+    ontology_run = run_dir or (explicit_ontology and _io.infer_ontology_run_dir(out_dir, data_path.parent))
+    ont_doc, ontology_block, ont_error = resolve_ontology(explicit_ontology, ontology_run)
     if ont_error:
         print(f"[sentinel] bad input: {ont_error}")
         return EXIT_UNDETERMINED
@@ -963,10 +964,14 @@ def cmd_watch(args):
         # baseline) so an added/removed parameter column is detected as drift.
         current_schema_cols = _io.numeric_columns(df, exclude=[time_col, group_col])
         baseline, baseline_reject_reason = fingerprint.reconcile_prior_baseline(
-            baseline, time_col, group_col, current_schema_cols, list(groups))
+            baseline, time_col, group_col, current_schema_cols, list(groups),
+            source_columns=list(df.columns), parameters=cfg.get("parameters"))
         if baseline is None:
             baseline_path = None
             print(f"[sentinel] prior baseline discarded: {baseline_reject_reason}")
+            if args.no_self_baseline:
+                print("[sentinel] undetermined: self baseline disabled")
+                return EXIT_UNDETERMINED
             checks_skipped.append({
                 "check": CHECK["baseline"],
                 "reason": f"prior baseline rejected: {baseline_reject_reason}",

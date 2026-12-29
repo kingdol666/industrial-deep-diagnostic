@@ -17,10 +17,14 @@
 //   node append-pipeline-event.mjs <run_dir> --event agent_start --agent data-processor
 //   node append-pipeline-event.mjs <run_dir> --event agent_complete --agent reporter --files report.md,run_summary.json
 //   node append-pipeline-event.mjs <run_dir> --event repair_spawn --agent main-agent --step diagnostician --data '{"source":"judge","diag_iters_total":1}'
+//   node append-pipeline-event.mjs <run_dir> --event report_repair --agent main-agent --step reporter --data '{"reason":"chapter mismatch"}'
 //   node append-pipeline-event.mjs <run_dir> --event artifact_check_complete --agent main-agent --step present --status PASS
 
 import fs from 'fs';
 import { join, resolve, basename } from 'path';
+import { createHash } from 'node:crypto';
+import { currentPreflightPassed, hasFinalEndorsement } from './audit-verdict.mjs';
+import { validateFiles } from './validate.mjs';
 
 const args = process.argv.slice(2);
 const runDir = args[0];
@@ -36,6 +40,7 @@ const VALID_EVENTS = new Set([
   'clarification_auto_inferred',
   'clarification_user_confirmed',
   'repair_spawn',
+  'report_repair',
   'repair_cap_reached',
   'artifact_finalize_start',
   'artifact_finalize_complete',
@@ -152,6 +157,23 @@ const PIPELINE_STEPS = [
 ];
 const STEP_OWNER = new Map(PIPELINE_STEPS.map((item) => [item.step, item.owner]));
 
+// A report correction leaves the diagnostic evidence and CP-6 approvals intact.
+function reopenSteps(steps, eventName) {
+  const affected = ['reporter', 'audit', 'present'];
+  if (eventName === 'repair_spawn') affected.push('diagnostician', 'judge');
+  for (const rec of steps) {
+    if (!affected.includes(rec.step)) continue;
+    Object.assign(rec, {status:'pending', started_at:null, completed_at:null, last_event:eventName, outputs:[]});
+  }
+}
+
+function ownsStep(step, agent, data) {
+  // Preflight and HTML subagents log evidence without completing the final
+  // audit or the main-agent presentation stage.
+  return !isPreReportAudit(step,agent,data)
+    && !(step === 'present' && ['html-visualizer','html-reviewer'].includes(agent));
+}
+
 // delivery_contract 是常量契约（setup.mjs 写入的同一清单），事件无法证明它；
 // 留空会让 pipeline-finalize 的 delivery-contract 检查静默空转（required=[] →
 // 永远 VALID），因此按契约默认值重建，并用 rebuilt_from_events 标记来源。
@@ -195,6 +217,7 @@ function rebuildManifestFromEvents({ manifestPath, corruptText }) {
   const skippedStages = [];
   let diagIters = 0;
   let repairSpawns = 0;
+  let reportRepairs = 0;
   let finalizeRuns = 0;
   let capReached = false;
   let lastArtifactCheck = null;
@@ -205,7 +228,15 @@ function rebuildManifestFromEvents({ manifestPath, corruptText }) {
   let currentOwner = init?.agent || null;
 
   for (const ev of events) {
-    if (ev.step) {
+    if (ev.event === 'repair_spawn' && ev.agent === 'main-agent' && ev.step === 'diagnostician') reopenSteps(steps.values(), ev.event);
+    if (ev.event === 'report_repair' && ev.agent === 'main-agent' && ev.step === 'reporter') {
+      reopenSteps(steps.values(), ev.event);
+      reportRepairs += 1;
+      currentStep = currentOwner = 'reporter';
+      lastArtifactCheck = null;
+      runFailed = false;
+    }
+    if (ev.step && ownsStep(ev.step, ev.agent, ev)) {
       if (!steps.has(ev.step)) {
         steps.set(ev.step, {
           step: ev.step,
@@ -258,7 +289,12 @@ function rebuildManifestFromEvents({ manifestPath, corruptText }) {
         else skippedStages.push(record);
       }
     }
-    if (ev.event === 'run_completed') runCompleted = true;
+    if (ev.event === 'run_completed') {
+      runCompleted = true;
+      if (reportRepairs && steps.has('present')) {
+        Object.assign(steps.get('present'), {status:'completed', completed_at:ev.timestamp, last_event:ev.event});
+      }
+    }
     if (ev.event === 'run_failed') runFailed = true;
     lastEvent = ev;
   }
@@ -266,7 +302,7 @@ function rebuildManifestFromEvents({ manifestPath, corruptText }) {
   const stepList = PIPELINE_STEPS.map((item, index) => {
     const rec = steps.get(item.step) || {
       step: item.step, owner: item.owner, status: 'pending', attempts: 0,
-      started_at: null, completed_at: null, last_event: null, outputs: [], notes: []
+      started_at: null, completed_at: null, last_event: reportRepairs && ['audit','present'].includes(item.step) ? 'report_repair' : null, outputs: [], notes: []
     };
     return { index, ...rec };
   });
@@ -298,6 +334,7 @@ function rebuildManifestFromEvents({ manifestPath, corruptText }) {
       current_owner: currentOwner,
       diag_iters_total: diagIters,
       repair_spawn_count: repairSpawns,
+      ...(reportRepairs ? { report_repair_count: reportRepairs } : {}),
       artifact_finalize_runs: finalizeRuns,
       integrity: {
         repair_cap_reached: capReached,
@@ -395,15 +432,8 @@ function enforceStepPrerequisites(manifest, step, eventName, agent, extraData) {
 }
 
 function judgeGateIssues() {
-  // Best-effort bypass: if judge_repair_summary.json proves 3 repair rounds
-  // exhausted without reaching 90, the pipeline proceeds with [BEST_EFFORT]
-  // (see SKILL.md §Best-of-Judge Protocol). Gate passes in that case.
-  const summaryPath = join(runDir, '05_review', 'judge_repair_summary.json');
-  const summary = readJson(summaryPath, null);
-  if (summary && summary.converged === false && Number(summary.rounds_attempted) >= 3) {
-    return [];
-  }
-
+  // An exhausted repair budget only authorizes a failed draft. A fresh
+  // Judge pass cannot clear a separate preflight rejection.
   const judgePath = join(runDir, '05_review', 'judge_feedback.json');
   if (!fs.existsSync(judgePath)) {
     return ['05_review/judge_feedback.json is missing'];
@@ -426,6 +456,15 @@ function judgeGateIssues() {
     : Number(noOverClaimingValue ?? 0);
   const issues = [];
 
+  const schema = join(import.meta.dirname, '../schemas/judge_feedback_schema.json');
+  const validation = validateFiles(schema, judgePath);
+  if (!validation.valid) issues.push('judge schema: ' + JSON.stringify(validation.errors.slice(0,3)));
+  const mode = readJson(join(runDir, '00_input/run_config.json'))?.run_mode;
+  if (mode !== 'fast' || manifest.execution_policy?.run_mode === 'full') {
+    if (!currentPreflightPassed(runDir)) {
+      issues.push('CP-6 requires PREFLIGHT_PASS. Dispatch report-reviewer with PRE_REPORT_AUDIT=true on the revised evidence before reporting.');
+    }
+  }
   if (!Number.isFinite(score) || score < 90) issues.push(`judge overall_score ${Number.isFinite(score) ? score : 'missing'} < 90`);
   if (verdict !== 'pass') issues.push(`judge verdict is ${verdict || 'missing'}, not pass`);
   if (blockingIssues > 0 || reasoningBlocking > 0 || noOverClaimingBlocking > 0) {
@@ -486,6 +525,188 @@ function enforceCompletionJudgeGate(step, eventName, status) {
   }
 }
 
+// Only runs with a report repair require a new chain of role-specific receipts.
+// Bind each completion to the actual files, including the reviewed report.
+const reportRoles = [
+  ['reporter', 'reporter', 'report.md', 'run_summary.json'],
+  ['report-reviewer', 'audit', 'optimizer.md'],
+  ['html-visualizer', 'present', 'diagnostic-report.html', 'render_manifest.json', 'html_selfcheck.json'],
+  ['html-reviewer', 'present', '05_review/html_review.json'],
+];
+const repairInputs = [
+  '04_diagnostics/diagnosis.json', '04_diagnostics/evidence.json',
+  '04_diagnostics/confidence.json', '04_diagnostics/reasoning_chain.json',
+  '05_review/judge_feedback.json', '05_review/optimizer_preflight.md',
+];
+
+function rejectRepair(reason) {
+  console.error(JSON.stringify({ok:false, error:'REPORT_REPAIR_GATE', reason}));
+  process.exit(1);
+}
+
+function fileVersion(file) {
+  const path = join(runDir, file);
+  if (!fs.existsSync(path)) return null;
+  return createHash('sha256').update(fs.readFileSync(path)).digest('hex');
+}
+
+// Only the diagnostic inputs and CP-6 decisions are frozen. The finalizer
+// may rewrite its own closure, inventory, manifest and event files.
+function inputVersion(file) {
+  const path = join(runDir, file);
+  if (!fs.existsSync(path)) {
+    if (file.endsWith('optimizer_preflight.md')) return null; // fast mode
+    rejectRepair('Missing diagnostic input: ' + file);
+  }
+  let text = fs.readFileSync(path, 'utf8').replace(/\r\n/g, '\n').trim();
+  if (file.endsWith('.json')) {
+    try {
+      text = JSON.stringify(JSON.parse(text), (_, value) =>
+        value && typeof value === 'object' && !Array.isArray(value)
+          ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+    } catch { rejectRepair('Invalid diagnostic input: ' + file); }
+  }
+  return createHash('sha256').update(text).digest('hex');
+}
+
+function failedFinalization(events) {
+  const check = events.at(-2);
+  const failure = events.at(-1);
+  const report = readJson(join(runDir, 'pipeline_finalize_report.json'));
+  const verified = Date.parse(report?.verified_at);
+  return manifest.status === 'failed' && stepStatus(manifest, 'audit') === 'completed' &&
+    !manifest.steps.some(step => step.status === 'in_progress') &&
+    check?.event === 'artifact_check_complete' && check.agent === 'main-agent' && check.step === 'present' &&
+    check.artifact === 'pipeline_finalize_checks' && check.integrity_check === 'CHECKED' &&
+    failure?.event === 'run_failed' && failure.agent === 'main-agent' && failure.step === 'present' &&
+    failure.status === 'FAIL' && failure.finalize_report === 'pipeline_finalize_report.json' &&
+    report?.overall === 'FAIL' && Date.parse(check.timestamp) <= verified && verified <= Date.parse(failure.timestamp) &&
+    Object.values(report.steps_summary || {}).some(stage => stage?.pass === false);
+}
+
+function beginReportRepair(events, count) {
+  if (flag('--agent') !== 'main-agent' || inferredStep !== 'reporter' ||
+      typeof event.reason !== 'string' || !event.reason.trim()) {
+    rejectRepair('Expected --agent main-agent --step reporter and a nonempty reason');
+  }
+  if (count >= 2) rejectRepair('Maximum two report repairs per run');
+  if (['diagnostician','judge','reporter'].some(step => stepStatus(manifest, step) !== 'completed')) {
+    rejectRepair('A completed diagnosis, Judge and Reporter are required');
+  }
+  const present = stepStatus(manifest,'present');
+  const busy = new Set();
+  for (const e of events) {
+    if (e.event === 'run_completed') rejectRepair('Run already delivered');
+    if (e.event === 'artifact_finalize_start') busy.add('finalize');
+    if (e.event === 'artifact_finalize_complete') busy.delete('finalize');
+    const preflight = isPreReportAudit(e.step,e.agent,e);
+    if (present !== 'completed' && (!['audit', 'present'].includes(e.step) || preflight)) continue;
+    const task = preflight ? 'preflight' : e.agent;
+    if (e.event === 'agent_start') busy.add(task);
+    if (e.event === 'agent_complete') busy.delete(task);
+  }
+  if (busy.size || stepStatus(manifest,'audit') === 'in_progress' || manifest.status === 'completed' ||
+      present === 'in_progress' || (present === 'completed' && !failedFinalization(events))) {
+    rejectRepair('Audit or delivery active or completed without verified finalization failure');
+  }
+  const issues = judgeGateIssues();
+  if (issues.length) rejectRepair('CP-6: ' + issues.join(', '));
+  event.repair_round = count + 1;
+  event.html_opt_out = fs.existsSync(join(runDir,'00_input/html_opt_out'));
+  event.input_versions = Object.fromEntries(repairInputs.map(file => [file, inputVersion(file)]));
+  event.archive = '05_review/report_repair_' + event.repair_round;
+  const archive = join(runDir, event.archive);
+  fs.mkdirSync(archive);
+  if (present === 'completed') {
+    for (const file of ['pipeline_finalize_report.json','evidence_closure_report.json']) {
+      if (fs.existsSync(join(runDir,file))) fs.copyFileSync(join(runDir,file),join(archive,file));
+    }
+  }
+  for (const [, , ...files] of reportRoles) {
+    for (const file of files) {
+      if (fs.existsSync(join(runDir,file))) fs.copyFileSync(join(runDir,file),join(archive,basename(file)));
+    }
+  }
+  reopenSteps(manifest.steps, eventName);
+  manifest.status = 'initialized';
+  manifest.pipeline.report_repair_count = event.repair_round;
+  manifest.pipeline.current_step = manifest.pipeline.current_owner = 'reporter';
+  delete manifest.pipeline.integrity.last_artifact_check;
+}
+
+function enforceReportRepair() {
+  // A failed finalizer may follow a complete presentation. Require the old
+  // approval chain to still match before archiving it and starting over.
+  const retry = eventName === 'report_repair' && stepStatus(manifest, 'present') === 'completed';
+  const delivery = retry || ['artifact_finalize_complete','run_completed'].includes(eventName)
+    || (inferredStep === 'present' && (eventName === 'step_complete' || (eventName === 'agent_complete' && agent === 'main-agent')))
+    || (eventName === 'artifact_check_complete' && (event.artifact === 'pipeline_finalize_checks'
+      || event.status === 'PASS' || event.integrity_check === 'PASS'));
+  if (!delivery && !manifest.pipeline.report_repair_count && eventName !== 'report_repair' && event.event !== 'report_repair') return;
+  const {events, corruptLines} = readEventsFile(logPath);
+  const count = events.filter(e => e.event === 'report_repair').length;
+  if (!count && !manifest.pipeline.report_repair_count && eventName !== 'report_repair' && event.event !== 'report_repair') return;
+  if (corruptLines || count !== (manifest.pipeline.report_repair_count || 0) ||
+      event.event !== eventName || event.agent !== agent || event.step !== (inferredStep || undefined)) {
+    rejectRepair('Inconsistent repair event log or identity');
+  }
+  const lifecycle = ['agent_start','agent_complete','step_start','step_complete'].includes(eventName);
+  if (eventName !== 'report_repair' && !delivery && (!lifecycle || isPreReportAudit(inferredStep,agent,extraData))) return;
+  const role = reportRoles.findIndex(([owner]) => owner === agent);
+  if (eventName !== 'report_repair' && role < 0 && !delivery && !['reporter','audit','present'].includes(inferredStep)) return;
+  const lastReset = events.findLastIndex(e => ['report_repair','repair_spawn'].includes(e.event));
+  const reset = events[lastReset];
+  if (reset?.event === 'report_repair') {
+    const changed = repairInputs.find(file => reset.input_versions?.[file] !== inputVersion(file));
+    if (changed) rejectRepair('Diagnostic input changed; use repair_spawn: ' + changed);
+  }
+  if (eventName === 'report_repair' && !retry) return beginReportRepair(events, count);
+  if (!delivery && (role < 0 ? agent !== 'main-agent' || inferredStep !== 'present'
+    : reportRoles[role][1] !== inferredStep || !eventName.startsWith('agent_'))) {
+    rejectRepair('Use the assigned roles and agent_start / agent_complete for a report repair');
+  }
+  const latest = new Map();
+  for (const e of events.slice(lastReset + 1)) {
+    if (!['agent_start','agent_complete'].includes(e.event) || isPreReportAudit(e.step,e.agent,e)) continue;
+    const index = reportRoles.findIndex(([owner]) => owner === e.agent);
+    if (index < 0) continue;
+    // Rebuilding an upstream artifact invalidates all approvals of its old version.
+    if (e.event === 'agent_start') {
+      for (const [owner] of reportRoles.slice(index + 1)) latest.delete(owner);
+    }
+    latest.set(e.agent,e);
+  }
+  const skipHtml = (!count || events.find(e => e.event === 'report_repair').html_opt_out) && fs.existsSync(join(runDir,'00_input/html_opt_out'));
+  const required = delivery ? (skipHtml ? 2 : 4) : role < 0 ? 2 : role;
+  for (const [owner, , ...files] of reportRoles.slice(0, required)) {
+    const done = latest.get(owner);
+    if (done?.event !== 'agent_complete' || done.errors ||
+        files.some(f => count ? !done.versions?.[f] || done.versions[f] !== fileVersion(f) : !fileVersion(f))) {
+      rejectRepair('Missing or stale approval chain: ' + owner);
+    }
+    if (owner === 'report-reviewer' && !hasFinalEndorsement(fs.readFileSync(join(runDir,'optimizer.md'),'utf8'))) {
+      rejectRepair('Revised report needs ENDORSED');
+    }
+    if (owner === 'html-reviewer' && readJson(join(runDir,files[0]))?.verdict !== 'pass') rejectRepair('HTML review must pass');
+  }
+  if (retry) return beginReportRepair(events, count);
+  if (delivery || role < 0) return;
+  const [, , ...files] = reportRoles[role];
+  const previous = latest.get(agent);
+  if (eventName === 'agent_start') {
+    for (const [owner] of reportRoles.slice(role)) {
+      if (latest.get(owner)?.event === 'agent_start') rejectRepair('Role already running: ' + owner);
+    }
+    event.previous_version = fileVersion(files[0]);
+  } else {
+    if (previous?.event !== 'agent_start') rejectRepair('Missing new agent_start: ' + agent);
+    event.versions = Object.fromEntries(files.map(f => [f,fileVersion(f)]));
+    if (!errors && (files.some(f => !event.versions[f]) || previous.previous_version === event.versions[files[0]])) {
+      rejectRepair('Missing or unchanged output: ' + files[0]);
+    }
+  }
+}
+
 if (!runDir) {
   console.error('Usage: node append-pipeline-event.mjs <run_dir> --event <event> [--agent <agent>] [--step <pipeline_step>] [--files a,b] [--data <json>] [--errors <text>] [--status <status>]');
   process.exit(1);
@@ -542,7 +763,6 @@ manifest.pipeline.integrity = manifest.pipeline.integrity || {};
 const logPath = join(runDir, '.pipeline_events.jsonl');
 const agent = flag('--agent') || 'main-agent';
 let explicitStep = flag('--step');
-const inferredStep = explicitStep || AGENT_TO_STEP[agent] || null;
 // 防御：显式 --step 若不在 manifest 步骤清单且该 agent 有标准映射，则纠正为映射步骤
 // （历史事故：派发提示词写 --step report，而 manifest 步骤名为 reporter）。
 if (explicitStep && AGENT_TO_STEP[agent]) {
@@ -557,6 +777,7 @@ if (explicitStep && AGENT_TO_STEP[agent]) {
     explicitStep = AGENT_TO_STEP[agent];
   }
 }
+const inferredStep = explicitStep || AGENT_TO_STEP[agent] || null;
 const filesWritten = parseFiles(flag('--files'));
 const extraData = parseJsonFlag('--data', {});
 const errors = flag('--errors');
@@ -585,6 +806,7 @@ if (status) {
 enforceStepPrerequisites(manifest, inferredStep, eventName, agent, extraData);
 enforceReporterJudgeGate(inferredStep, eventName, agent);
 enforceCompletionJudgeGate(inferredStep, eventName, status);
+enforceReportRepair();
 
 if (filesWritten.length > 0 && ['agent_complete', 'step_complete', 'artifact_finalize_complete'].includes(eventName) && !allowMissingFiles) {
   const missingFiles = filesWritten.filter((filePath) => !fs.existsSync(join(runDir, filePath)));
@@ -605,7 +827,7 @@ if (filesWritten.length > 0 && ['agent_complete', 'step_complete', 'artifact_fin
   }
 }
 
-const shouldUpdateStepRecord = !isPreReportAudit(inferredStep, agent, extraData);
+const shouldUpdateStepRecord = ownsStep(inferredStep, agent, extraData);
 const stepRecord = inferredStep && shouldUpdateStepRecord ? getStepRecord(manifest, inferredStep) : null;
 
 if (stepRecord) {
@@ -626,7 +848,7 @@ if (stepRecord) {
         error: 'STEP_ALREADY_COMPLETED',
         step: inferredStep,
         status: stepRecord.status,
-        hint: 'append step_complete instead, or record a new attempt via repair_spawn'
+        hint: 'For report-only corrections use report_repair. Use repair_spawn only for a new diagnosis.'
       }, null, 2));
       process.exit(1);
     }
@@ -650,6 +872,11 @@ if (stepRecord) {
 }
 
 if (eventName === 'repair_spawn') {
+  if (agent !== 'main-agent' || inferredStep !== 'diagnostician') {
+    console.error('Use --event repair_spawn --agent main-agent --step diagnostician only for a new diagnosis attempt. Log reviews, audits and HTML work with agent_start and agent_complete.');
+    process.exit(1);
+  }
+  reopenSteps(manifest.steps, eventName);
   manifest.pipeline.diag_iters_total = (manifest.pipeline.diag_iters_total || 0) + 1;
   manifest.pipeline.repair_spawn_count = (manifest.pipeline.repair_spawn_count || 0) + 1;
 }

@@ -2,7 +2,7 @@
 """integrated_advisory.py — host-embedding adapter for the improvement advisory.
 
 One adapter for the three host flows (stability-report / deep-diagnosis / DOE):
-  1. resolves an objective  (explicit file > host-derived > imacore inference)
+  1. resolves an objective (diagnosis requires an explicit metric and direction)
   2. runs the SAME deterministic core as the standalone skill (imacore)
   3. writes the full advisory artifact set into `<run>/advisory/` including
      `chapter.md` (report chapter) and `step_status.json` (host audit record)
@@ -54,8 +54,6 @@ DATA_CANDIDATES = (
     "02_processed/cleaned_data_steady_only.csv",
     "02_processed/cleaned_data.csv",
 )
-_KPI_HINTS = ("thickness", "厚", "quality", "质量", "yield", "良率", "defect",
-              "不良", "cv", "std", "md_", "basis_weight", "moisture")
 
 
 def _read(path):
@@ -164,27 +162,6 @@ def _derive_stability_objective(run_dir, numeric_cols):
                              "direction": objective_mod.name_direction(worst[0])}],
                 "notes": "derived from stability_report.json (lowest-score parameter)"}, "stability_report.parameters[]"
     return None, None
-
-
-def _derive_diagnosis_objective(run_dir, numeric_cols):
-    texts = []
-    for rel in ("04_diagnostics/diagnosis.json", "04_diagnostics/evidence.json",
-                "04_diagnostics/confidence.json"):
-        doc = _read(run_dir / rel)
-        if doc is not None:
-            texts.append(json.dumps(doc, ensure_ascii=False))
-    if not texts:
-        return None, None
-    blob = "\n".join(texts)[:400000]
-    hits = [c for c in numeric_cols if c and c in blob]
-    if not hits:
-        return None, None
-    preferred = [c for c in hits if any(k in c.lower() for k in _KPI_HINTS)]
-    metric = (preferred or hits)[0]
-    return {"contract_version": "1.0",
-            "targets": [{"metric": metric,
-                         "direction": objective_mod.name_direction(metric)}],
-            "notes": "derived from 04_diagnostics artifacts (integration origin=diagnosis)"}, "04_diagnostics/*"
 
 
 def _derive_doe_objective(run_dir, numeric_cols):
@@ -326,21 +303,24 @@ def run(run_dir, *, origin, data=None, time_col=None, objective=None,
         _append_event(run_dir, "advisory_step_failed", "failed", [], payload)
         return payload
 
-    numeric_cols = _numeric_cols_from_data(data_path)
-    objective_doc, objective_source = None, None
     explicit_obj = Path(objective) if objective else (run_dir / "00_input" / "objective.json")
+    if not explicit_obj.is_absolute():
+        explicit_obj = (explicit_obj if explicit_obj.is_file() else run_dir / explicit_obj).resolve()
+    derived_path = run_dir / "advisory" / "_derived_objective.json"
+    objective_path = None
     if explicit_obj.is_file():
-        objective_doc, objective_source = None, "explicit"  # analyzer loads it itself
+        objective_source = "explicit"
         objective_path = explicit_obj
+    elif origin == "diagnosis":
+        # Process channels mentioned in a diagnosis are evidence, not a
+        # request to minimize or maximize any of those channels.
+        objective_source = "unconfirmed"
     else:
-        derivers = {"stability": _derive_stability_objective,
-                    "diagnosis": _derive_diagnosis_objective,
-                    "doe": _derive_doe_objective}
-        derive = derivers.get(origin)
-        objective_doc, objective_source = derive(run_dir, numeric_cols) if derive else (None, None)
-        objective_path = None
+        derive = {"stability": _derive_stability_objective, "doe": _derive_doe_objective}.get(origin)
+        objective_doc, objective_source = derive(run_dir, _numeric_cols_from_data(data_path)) if derive else (None, None)
         if objective_doc is not None:
-            objective_path = run_dir / "advisory" / "_derived_objective.json"
+            objective_path = derived_path
+            objective_doc.update(inferred=True, source=objective_source)
             try:
                 oc.write_json_strict(objective_path, objective_doc)
             except Exception as exc:
@@ -358,6 +338,8 @@ def run(run_dir, *, origin, data=None, time_col=None, objective=None,
 
     artifacts = []
     try:
+        if objective_path != derived_path:
+            derived_path.unlink(missing_ok=True)
         argv = _analyze_argv(run_dir, data_path=data_path,
                              objective_path=objective_path,
                              doe_run_dir=doe_dir, action_log=action_log,
@@ -367,6 +349,8 @@ def run(run_dir, *, origin, data=None, time_col=None, objective=None,
         # floor to the relation-level minimum for the doe origin.
         if origin == "doe":
             argv += ["--min-rows", "12"]
+        if origin == "diagnosis":
+            argv.append("--require-objective")
         code = improvement_analyzer.main(argv)
     except SystemExit as exc:  # analyzer's own strict input errors
         code = int(exc.code) if isinstance(exc.code, int) else 3
@@ -378,9 +362,10 @@ def run(run_dir, *, origin, data=None, time_col=None, objective=None,
         return payload
 
     advisory_json = run_dir / "advisory" / "advisory_actions.json"
-    report = _read(advisory_json)
+    report = _read(advisory_json) if code in (0, 1, 2) else None
     chapter_written = False
     if isinstance(report, dict):
+        objective_source = (report.get("goal") or {}).get("source") or objective_source
         # Projection for the stability-report builder: a fixed-name sibling of
         # stability_report.json keeps the host reader a same-directory read.
         line_dir = run_dir / "line_report"

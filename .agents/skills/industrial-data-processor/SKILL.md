@@ -43,6 +43,8 @@ Performs full-chain statistical analysis on industrial sensor/process data under
 
 ## Pipeline Event Logging
 
+With EVENT_OWNER=main-agent the dispatcher logs each start and completion. Only use the commands below when the specialist owns logging.
+
 **MANDATORY** — log lifecycle events for pipeline-finalize.mjs execution proof verification:
 
 ```bash

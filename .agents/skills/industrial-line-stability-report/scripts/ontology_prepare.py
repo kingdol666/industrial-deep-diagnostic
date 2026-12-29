@@ -754,6 +754,7 @@ def prepare(run_dir, *, data=None, context=None, mode="auto", scene_key=None,
     adopted = None
     if ontology:
         opath = Path(ontology)
+        oc.check_ontology_source(opath, profile=PROFILE, run_dir=run_dir_v, store_dir=store)
         if not opath.is_file():
             raise SystemExit(f"ONTOLOGY_NOT_FOUND: explicit --ontology file not found: {ontology}")
         try:

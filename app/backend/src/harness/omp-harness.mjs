@@ -42,30 +42,30 @@ export class OmpHarness extends BaseHarness {
     };
   }
 
-  async listRuns() {
-    return listOmpRuns();
+  async listRuns(viewer) {
+    return listOmpRuns(viewer);
   }
 
-  async getRun(name) {
-    return getOmpRun(name);
+  async getRun(name, viewer) {
+    return getOmpRun(name, viewer);
   }
 
-  async getArtifact(runId, kind) {
-    return getOmpArtifact(runId, kind);
+  async getArtifact(runId, kind, viewer) {
+    return getOmpArtifact(runId, kind, viewer);
   }
 
-  async getEnhancement(runId, kind) {
-    return getOmpEnhancement(runId, kind);
+  async getEnhancement(runId, kind, viewer) {
+    return getOmpEnhancement(runId, kind, viewer);
   }
 
-  async getHtml(runId, mode = 'baseline') {
+  async getHtml(runId, mode = 'baseline', viewer) {
     if (mode === 'enhanced') {
-      return getOmpEnhancement(runId, 'html')?.content ?? null;
+      return getOmpEnhancement(runId, 'html', viewer)?.content ?? null;
     }
-    return getOmpArtifact(runId, 'html')?.content ?? null;
+    return getOmpArtifact(runId, 'html', viewer)?.content ?? null;
   }
 
-  async getSummary(runId) {
-    return getOmpSummary(runId);
+  async getSummary(runId, viewer) {
+    return getOmpSummary(runId, viewer);
   }
 }

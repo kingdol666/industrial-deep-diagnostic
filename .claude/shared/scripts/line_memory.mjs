@@ -35,6 +35,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, rea
 import { dirname, join, resolve, relative, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { hasFinalEndorsement } from './audit-verdict.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const PROJECT_ROOT = resolve(__dirname, '..', '..', '..');
@@ -543,6 +544,61 @@ function extractQuickScreen(runDir, ctx) {
   return out;
 }
 
+// confidence_schema.json accepts an integer or { score, level, summary }.
+export function diagnosisConfidence(confidence) {
+  const overall = confidence?.overall_confidence;
+  const score = overall?.score ?? overall;
+  return Number.isInteger(score) && score >= 0 && score <= 100 ? score : null;
+}
+
+// Report corrections intentionally leave the diagnosis untouched. Only a
+// verified final delivery can supersede that original wording in a case card.
+export function repairedSummary(runDir, grade = null) {
+  const count = readJson(join(runDir, 'run_manifest.json'))?.pipeline?.report_repair_count;
+  const fallback = { source: 'report_repair', summary: `${grade || '深度诊断'}，报告已返修，请查看终审报告。` };
+  try {
+    const path = join(runDir, '.pipeline_events.jsonl');
+    const log = existsSync(path) ? readFileSync(path, 'utf8') : '';
+    if (!count && !log.includes('"report_repair"') && !existsSync(join(runDir, '05_review/report_repair_1'))) return null;
+    const events = log.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line));
+    const last = events.findLastIndex(e => e.event === 'report_repair' || e.event === 'repair_spawn');
+    const repair = events[last];
+    // Optional experience distillation / enhancement decisions follow CP-9.
+    const final = events.findLast(e => !(e.agent === 'main-agent' &&
+      (['experience_skipped', 'enhance_skipped'].includes(e.event) ||
+        (e.event === 'step_complete' && e.step === 'experience_distill'))));
+    if (repair?.event !== 'report_repair' || repair.agent !== 'main-agent' || repair.step !== 'reporter' ||
+        ![1, 2].includes(count) || repair.repair_round !== count ||
+        final?.event !== 'run_completed' || final.status !== 'PASS' || final.agent !== 'main-agent' ||
+        final.step !== 'present' || final.finalize_report !== 'pipeline_finalize_report.json' ||
+        readJson(join(runDir, final.finalize_report))?.overall !== 'PASS') return fallback;
+    let previous = last;
+    let summary;
+    for (const [agent, step, ...files] of [
+      ['reporter', 'reporter', 'report.md', 'run_summary.json'],
+      ['report-reviewer', 'audit', 'optimizer.md'],
+      ['html-visualizer', 'present', 'diagnostic-report.html', 'render_manifest.json', 'html_selfcheck.json'],
+      ['html-reviewer', 'present', '05_review/html_review.json'],
+    ]) {
+      const role = e => e.agent === agent && e.step === step && e.audit_mode !== 'pre_report' && !e.PRE_REPORT_AUDIT;
+      const start = events.findLastIndex(e => role(e) && e.event === 'agent_start');
+      const done = events.findLastIndex(e => role(e) && e.event === 'agent_complete');
+      if (start <= previous || done <= start || events[done].errors) return fallback;
+      previous = done;
+      for (const file of files) {
+        const bytes = readFileSync(join(runDir, file));
+        if (sha256(bytes) !== 'sha256:' + events[done].versions?.[file]) return fallback;
+        if (file === 'optimizer.md' && !hasFinalEndorsement(bytes.toString('utf8'))) return fallback;
+        if (file === 'render_manifest.json') summary = JSON.parse(bytes).conclusion?.plain_language;
+        if (file === '05_review/html_review.json' && JSON.parse(bytes).verdict !== 'pass') return fallback;
+      }
+    }
+    if (typeof summary === 'string') summary = summary.replace(/\s+/g, ' ').trim();
+    return typeof summary === 'string' && summary.trim()
+      ? { source: 'render_manifest.json#conclusion.plain_language', summary: summary.length > 300 ? summary.slice(0, 299) + '…' : summary } : fallback;
+  } catch { return fallback; }
+}
+
 function extractDeepDiagnosis(runDir, ctx) {
   const dPath = join(runDir, '04_diagnostics', 'diagnosis.json');
   const cPath = join(runDir, '04_diagnostics', 'confidence.json');
@@ -554,14 +610,19 @@ function extractDeepDiagnosis(runDir, ctx) {
   const confOf = (hid) => (c && c.confidence_breakdown && c.confidence_breakdown[hid]
     ? c.confidence_breakdown[hid].confidence_score : null);
 
-  if (d && typeof d.primary_finding === 'string' && d.primary_finding.trim()) {
+  const repaired = repairedSummary(runDir, d?.diagnosis_type);
+  const conclusion = repaired?.summary ?? d?.primary_finding;
+  if (d && typeof conclusion === 'string' && conclusion.trim()) {
+    const corrected = repaired?.source === 'render_manifest.json#conclusion.plain_language';
+    const extraSources = corrected ? ['render_manifest.json', 'pipeline_finalize_report.json'] : ['run_manifest.json'];
     out.push(mkFinding(ctx, {
       subject: '__line__', claim_type: 'diagnosis_conclusion', severity: 'info',
-      confidence: c && Number.isFinite(Number(c.overall_confidence)) ? Number(c.overall_confidence) : null,
+      confidence: diagnosisConfidence(c),
       evidence_level: 'L4',
-      detail: d.primary_finding,
+      detail: conclusion,
       payload: { diagnosis_type: d.diagnosis_type || null, four_condition_verdicts: d.four_condition_verdicts || null },
-      sources, srcId: 'primary_finding',
+      sources: repaired ? [...sources, ...extraSources.map(file => fileSource(runDir, join(runDir, file))).filter(Boolean)] : sources,
+      srcId: 'primary_finding',
     }));
   }
   // diagnosis_schema.json defines `hypotheses` as an OBJECT
@@ -592,7 +653,7 @@ function extractDeepDiagnosis(runDir, ctx) {
     const cause = hyp.root_physical_cause || hyp.summary || hyp.description || '';
     out.push(mkFinding(ctx, {
       subject: String(hid), claim_type: 'hypothesis', severity: 'high', evidence_level: 'L4',
-      confidence: Number.isFinite(Number(conf)) ? Number(conf) : null,
+      confidence: conf,
       detail: `${name}${name && cause ? ' — ' : ''}${cause}`.slice(0, 300),
       payload: {
         verdict, mechanism_class: hyp.mechanism_class || null, chain_quality: hyp.chain_quality || null,
@@ -937,18 +998,28 @@ function parseWindow(w) {
   const instant = complete(Date.parse(w.start), Date.parse(w.end));
   const clock = complete(wallClock(w.start), wallClock(w.end));
   if (!instant && !clock) return null;
-  return { instant, clock: clock || instant };
+  const zoned = [w.start, w.end || w.start].every((t) => /(?:Z|[+-]\d\d:?\d\d)$/i.test(String(t)));
+  return { instant, clock: clock || instant, zoned };
 }
 
-function sameIncident(a, b) {
-  const wa = parseWindow(a.data_window);
-  const wb = parseWindow(b.data_window);
+/** Exact window identity for case citations. Overlapping windows alone are not identical. */
+export function sameDataWindow(left, right) {
+  const a = parseWindow(left);
+  const b = parseWindow(right);
+  if (!a || !b) return false;
+  const key = a.zoned && b.zoned ? 'instant' : 'clock';
+  return Boolean(a[key] && b[key] && a[key].start === b[key].start && a[key].end === b[key].end);
+}
+
+function sameIncident(a, b, wa, wb) {
   if (wa && wb) {
     let comparable = false;
-    for (const key of ['clock', 'instant']) {
+    // Explicit offsets describe instants. Only ambiguous wall clocks need the fallback.
+    for (const key of wa.zoned && wb.zoned ? ['instant'] : ['clock', 'instant']) {
       if (!wa[key] || !wb[key]) continue;
       const overlap = Math.min(wa[key].end, wb[key].end) - Math.max(wa[key].start, wb[key].start);
       const union = Math.max(wa[key].end, wb[key].end) - Math.min(wa[key].start, wb[key].start);
+      if (union === 0 && wa[key].start === wb[key].start) return true;
       if (union <= 0) continue;
       comparable = true;
       if (overlap > 0 && overlap / union > INCIDENT_WINDOW_OVERLAP_RATIO) return true;
@@ -976,9 +1047,11 @@ export function clusterIncidents(observations, { separateWindowless = false } = 
   const clusters = [];
   const sorted = [...observations].sort((x, y) => String(x.observed_at).localeCompare(String(y.observed_at)));
   const hasWindow = (o) => Boolean(o && o.data_window && o.data_window.start);
-  const same = separateWindowless
-    ? (a, b) => (hasWindow(a) && hasWindow(b) ? sameIncident(a, b) : a.run_id === b.run_id)
-    : sameIncident;
+  // A long history can involve O(n²) comparisons. Parse each observation only once.
+  const windows = new Map(sorted.map((o) => [o, parseWindow(o.data_window)]));
+  const same = (a, b) => separateWindowless && !(hasWindow(a) && hasWindow(b))
+    ? a.run_id === b.run_id
+    : sameIncident(a, b, windows.get(a), windows.get(b));
   for (const obs of sorted) {
     let placed = false;
     for (const cluster of clusters) {
@@ -1028,7 +1101,9 @@ export function consolidate(storeDir, lineKey, opts = {}) {
   const groups = new Map();
   // `line_state` is a time series (one snapshot per run), not a stable claim:
   // it feeds `latest_state` only and must never be promoted to consensus.
-  const nonMinable = new Set(['line_state']);
+  // H1 / CS1 are local identifiers. Keep the findings for case recall, but
+  // multiple unresolved hypotheses must never become a line-wide consensus.
+  const nonMinable = new Set(['line_state', 'hypothesis', 'competing_set', 'diagnosis_conclusion']);
   for (const f of findings) {
     if (nonMinable.has(f.claim_type)) continue;
     const key = f.subject + '||' + f.claim_type;

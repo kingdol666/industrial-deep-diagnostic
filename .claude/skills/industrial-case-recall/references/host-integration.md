@@ -49,7 +49,7 @@
 
 - `case_recall/step_status.json` 存在且 `status ∈ {completed, skipped, empty, failed}`（`skipped` 仅当 `00_input/case_recall_opt_out` 存在）；
 - `status=completed` 时：`chapter.md` 非空且含标题 `历史案例对照`，`chapter.html` 含 `id="case-recall"`；章节被逐字写进了报告；`step_status` 的统计与 `prior_cases.json.stats` 一致；
-- 章节里的判定词只能来自 `反复出现 / 再现 / 孤例`，且与 `prior_cases.json.subjects[].recurrence` 一致。
+- 章节里的判定词来自 `反复出现 / 再现 / 孤例 / 暂无法判定`，且与 `prior_cases.json.subjects[].recurrence` 一致。深度诊断中未获独立匹配的假设及竞争假设集计入 `unavailable`，不进 `recurring_subjects`。旧版 `case-recall/1.0` 缺少 `stats.unavailable` 时按 0 读取。
 
 ## 5. 深度诊断链（Reporter 写 report.md）
 

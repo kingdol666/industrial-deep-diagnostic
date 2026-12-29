@@ -25,6 +25,7 @@ REPO_ROOT = SKILL_DIR.parents[2]
 sys.path.insert(0, str(SCRIPTS))
 
 import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
 
 import imacore  # noqa: E402
 from imacore import _io, evidence, levers, actions, objective as obj  # noqa: E402
@@ -80,6 +81,25 @@ def main(argv):
     shutil.copytree(FIXTURES, work)
     store_dir = work / "_store"
     try:
+        grouped = pd.DataFrame([{"group": i % 2, "setting": i % 2, "fixed": 3,
+                                 "y": 10 * (i % 2) + i % 5} for i in range(60)])
+        gate = evidence.confound_gate(grouped, "setting", "y", "group")
+        check("untestable strata cannot pass via pooled leave-one-out",
+              not gate["available"] and not gate["ok"], str(gate))
+        check("a constant lever has no measurable lag peak or reverse direction",
+              not evidence.peak_ccf(grouped, "fixed", "y", 3)["available"]
+              and not levers.reverse_causality(grouped, "fixed", "y", 3)["available"])
+        neutral = pd.DataFrame([{"g": g, "x": 100 * g + i, "y": -100 * g + [1, -1, -1, 1][i % 4]}
+                                for g in (0, 1) for i in range(20)])
+        gate = evidence.confound_gate(neutral, "x", "y", "g")
+        check("zero within-group correlations do not confirm a negative pooled direction",
+              evidence.pair_stats(neutral, "x", "y")["r"] < 0
+              and gate["available"] and gate["group_signs"] == [0, 0] and not gate["ok"], str(gate))
+        zero = neutral[neutral["g"] == 0]
+        pair = evidence.pair_stats(zero, "x", "y")
+        check("a valid pooled zero has no direction to confirm via leave-one-out",
+              pair["ok"] and pair["r"] == 0 and not evidence.confound_gate(zero, "x", "y")["ok"])
+
         # ------------------------------------------------ T1 explicit pipeline
         explicit = work / "explicit"
         code = run_analyzer(explicit)
@@ -343,6 +363,86 @@ def main(argv):
                   resolved == diag_landed, str(resolved))
         check("T14b fixed candidates alone do not match a landed diagnosis bundle",
               ia._pick_data(diag, None) is None, str(ia._pick_data(diag, None)))
+
+        # A diagnostic channel is evidence, not an optimization objective.
+        (diag / "04_diagnostics").mkdir()
+        (diag / "04_diagnostics" / "diagnosis.json").write_text(
+            json.dumps({"finding": "temp and thickness move together"}), encoding="utf-8")
+        adv = diag / "advisory"
+        adv.mkdir()
+        for name in ("_derived_objective.json", "optimizer_seed.json"):
+            (adv / name).write_text("{}", encoding="utf-8")
+        step = ia.run(diag, origin="diagnosis", store_dir=str(store_dir))
+        report = read_json(adv / "advisory_actions.json")
+        resolved = read_json(adv / "objective_resolved.json")
+        check("T15 no requested goal yields a completed confirmation checklist",
+              step["status"] == "used" and step["exit_code"] == 2
+              and report["status"] == "not_actionable" and step["chapter_written"]
+              and step["objective_source"] == report["goal"]["mode"] == resolved["mode"] == "unconfirmed"
+              and not resolved["inferred"] and not report["waterline"]["factors"]["objective_confirmed"])
+        check("T15 no invented KPI, prescriptions, actions or stale seed",
+              not resolved["targets"] and not report["goal"]["targets"]
+              and not report["actions"] and not report["prescriptions"]
+              and not (adv / "optimizer_seed.json").exists() and not (adv / "_derived_objective.json").exists())
+        checks = report["goal"]["confirmation_checks"]
+        check("T15 all surfaces show only the confirmation checklist",
+              bool(checks) and all("优化目标待确认" in body and "显式目标" not in body
+                                   and "处方区" not in body and all(item in body for item in checks)
+                                   for body in ((adv / "chapter.md").read_text(encoding="utf-8"),
+                                                (adv / "improvement_advisory.html").read_text(encoding="utf-8"),
+                                                ia.render.render_section(report))))
+        rc, out = node_gate(adv / "advisory_actions.json", adv)
+        check("T15 pending-goal report passes the full advisory gate", rc == 0, out)
+        objective = diag / "00_input" / "objective.json"
+        objective.write_text(json.dumps({"contract_version": "1.0", "targets": [{"metric": "temp"}]}),
+                             encoding="utf-8")
+        step = ia.run(diag, origin="diagnosis", store_dir=str(store_dir))
+        check("T15 incomplete directions cannot default to min",
+              step["objective_source"] == "unconfirmed" and not read_json(adv / "objective_resolved.json")["targets"])
+        shutil.copy2(explicit / "00_input" / "objective.json", objective)
+        step = ia.run(diag, origin="diagnosis", store_dir=str(store_dir))
+        report = read_json(adv / "advisory_actions.json")
+        check("T15 explicit diagnosis target and direction are retained",
+              step["status"] == "used" and step["objective_source"] == report["goal"]["mode"] == "explicit"
+              and report["waterline"]["factors"]["objective_confirmed"]
+              and report["goal"]["targets"][0]["metric"] == "thickness"
+              and report["goal"]["targets"][0]["direction"] == "min")
+        short = diag / "short.csv"
+        pd.read_csv(diag_landed).head(5).to_csv(short, index=False)
+        step = ia.run(diag, origin="diagnosis", data=str(short), store_dir=str(store_dir))
+        report = read_json(adv / "advisory_actions.json")
+        check("T15 too little data does not change an explicit goal into an inferred one",
+              step["exit_code"] == 2 and step["objective_source"] == report["goal"]["mode"] == "explicit"
+              and read_json(adv / "objective_resolved.json")["targets"] == report["goal"]["targets"])
+        objective.write_text(json.dumps(dict(read_json(objective), inferred=True)), encoding="utf-8")
+        step = ia.run(diag, origin="diagnosis", store_dir=str(store_dir))
+        check("T15 reusing an inferred goal cannot masquerade as user confirmation",
+              step["objective_source"] == "unconfirmed" and not read_json(adv / "objective_resolved.json")["targets"])
+
+        # The adapter's generated objective file cannot upgrade the evidence.
+        objective.unlink()
+        (diag / "conclusions").mkdir()
+        (diag / "conclusions" / "recommendations.json").write_text(
+            json.dumps({"response_specs": {"thickness": {"target": 13}}}), encoding="utf-8")
+        (stab / "00_input" / "objective.json").unlink()
+        (stab / "line_report" / "stability_report.json").write_text(
+            json.dumps({"data": {"path": str(landed), "inspection_cols": ["thickness"]}}), encoding="utf-8")
+        for host, run, source in (("stability", stab, "stability_report.inspection_cols"),
+                                  ("doe", diag, "recommendations.response_specs")):
+            step = ia.run(run, origin=host, store_dir=str(store_dir))
+            adv = run / "advisory"
+            report = read_json(adv / "advisory_actions.json")
+            resolved = read_json(adv / "objective_resolved.json")
+            check(f"T16 {host} derived objective is unconfirmed and cannot unlock A",
+                  step["status"] == "used" and resolved["inferred"]
+                  and report["goal"]["mode"] == resolved["mode"] == "inferred"
+                  and step["objective_source"] == report["goal"]["source"] == resolved["source"] == source
+                  and not report["waterline"]["factors"]["objective_confirmed"]
+                  and all(a["grade"] != "A" for a in report["actions"]))
+            check(f"T16 {host} provenance on both surfaces",
+                  all(source in body and "显式目标" not in body
+                      for body in ((adv / "chapter.md").read_text(encoding="utf-8"),
+                                   (adv / "improvement_advisory.html").read_text(encoding="utf-8"))))
     finally:
         if not keep:
             shutil.rmtree(work, ignore_errors=True)

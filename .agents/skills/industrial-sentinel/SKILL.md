@@ -127,6 +127,11 @@ python scripts/sentinel.py watch --data watch_window_last4d.csv --time-col 时�
   --baseline watch_baseline.json --config watch_config.json --out-dir sentinel_out
 ```
 
+For an explicit parameter baseline, use the same input columns and monitored parameters in both windows.
+Reordering is allowed. The fingerprint covers the complete input header and the selected numeric columns.
+Rebuild older subset baselines once from the original in-control history to record this header.
+Use `--no-self-baseline` to stop on a mismatch when monitoring requires a verified prior.
+
 `HX-*` columns must NOT enter the baseline default parameter set (auto numeric-column pick) and are forbidden
 in `fault_signature.anomalous_params` (industrial-tuning-memory): derived features would dilute playbook matching
 below the 0.55 threshold → silent `fallback_generic`. `HX-*` baseline coverage is explicit opt-in via

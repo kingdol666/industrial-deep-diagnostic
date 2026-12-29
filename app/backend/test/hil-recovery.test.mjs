@@ -75,12 +75,16 @@ async function startServer() {
   await waitHealthy();
 }
 
-async function killServer() {
+async function killServer({ crash = false } = {}) {
   const proc = server;
   server = null;
   if (!proc) return;
   const exited = new Promise((resolve) => proc.once('exit', resolve));
-  try { stopChildTree(proc); } catch { /* already gone */ }
+  // Windows taskkill /T can terminate OMP first, giving the still-running
+  // server time to persist a real CLI failure. Crash the server itself;
+  // fake-omp.mjs exits on stdin EOF when its parent vanishes.
+  if (crash) proc.kill('SIGKILL');
+  else stopChildTree(proc);
   await Promise.race([exited, delay(5000)]);
   if (proc.exitCode === null) {
     try { proc.kill('SIGKILL'); } catch { /* ignore */ }
@@ -155,7 +159,7 @@ describe('native HIL restart recovery', () => {
     }, 20000, 'chat pendingHil before restart');
 
     // 2. Crash the backend (simulates a production server restart mid-prompt).
-    await killServer();
+    await killServer({ crash: true });
     await startServer();
 
     // 3. Diagnosis: pending prompt survives as recoverable; answering resumes the session.

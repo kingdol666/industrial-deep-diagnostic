@@ -25,18 +25,18 @@ export class DemoHarness extends BaseHarness {
     };
   }
 
-  async listRuns() {
-    return listOmpRuns();
+  async listRuns(viewer) {
+    return listOmpRuns(viewer);
   }
 
-  async getRun(name) {
-    return getOmpRun(name);
+  async getRun(name, viewer) {
+    return getOmpRun(name, viewer);
   }
 
-  async getArtifact(runId, kind) {
+  async getArtifact(runId, kind, viewer) {
     // demo serves only the two kinds it declares
     if (!['report', 'optimizer'].includes(kind)) return null;
-    return getOmpArtifact(runId, kind);
+    return getOmpArtifact(runId, kind, viewer);
   }
 
   // getEnhancement / getHtml intentionally NOT overridden → BaseHarness

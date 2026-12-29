@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } fr
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recallCases, recordCase, detectIntent, detectRunId } from '../../../shared/scripts/case_library.mjs';
-import { renderChapterMd, renderChapterHtml, renderReferenceMd } from './case_render.mjs';
+import { renderChapterMd, renderChapterHtml, renderReferenceMd, RECURRENCE_ZH } from './case_render.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..', '..', '..', '..');
@@ -69,16 +69,15 @@ function appendEvent(runDir, event, summary, files) {
   } catch { /* never fatal */ }
 }
 
-const RECURRENCE = { chronic: '反复出现', recurring: '再现', isolated: '孤例' };
-
 function summarize(recall) {
   return {
     ok: true, status: 'completed', run_id: recall.run_id, intent: recall.intent, line_key: recall.line_key,
     library_cases: recall.library.cases, library_incidents: recall.library.incidents,
     similar: recall.stats.similar, subjects: recall.stats.subjects,
-    chronic: recall.stats.chronic, recurring: recall.stats.recurring, isolated: recall.stats.isolated,
+    chronic: recall.stats.chronic, recurring: recall.stats.recurring, isolated: recall.stats.isolated, unavailable: recall.stats.unavailable,
     out_dir: 'case_recall',
-    recurring_subjects: recall.subjects.filter((s) => s.recurrence !== 'isolated').slice(0, 12).map((s) => `${s.subject}:${RECURRENCE[s.recurrence]}×${s.incidents}`),
+    recurring_subjects: recall.subjects.filter((s) => s.recurrence === 'chronic' || s.recurrence === 'recurring')
+      .slice(0, 12).map((s) => `${s.subject}:${RECURRENCE_ZH[s.recurrence]}×${s.incidents}`),
   };
 }
 
@@ -89,10 +88,13 @@ function cmdRecall(args) {
     return 3;
   }
   const outDir = join(runDir, 'case_recall');
-  if (existsSync(join(runDir, '00_input', 'case_recall_opt_out'))) {
-    writeStatus(runDir, { status: 'skipped', reason: 'opt_out', note: '00_input/case_recall_opt_out 存在：本次不做历史案例对照。' });
-    appendEvent(runDir, 'case_recall_skipped', 'opt_out', ['case_recall/step_status.json']);
-    console.log(JSON.stringify({ ok: true, status: 'skipped', reason: 'opt_out', run_dir: runDir }));
+  const disabled = process.env.IDD_CASE_RECALL === '0';
+  if (disabled || existsSync(join(runDir, '00_input', 'case_recall_opt_out'))) {
+    const reason = disabled ? 'disabled' : 'opt_out';
+    const note = disabled ? 'IDD_CASE_RECALL=0，本次不做历史案例对照。' : '00_input/case_recall_opt_out 存在，本次不做历史案例对照。';
+    writeStatus(runDir, { status: 'skipped', reason, note });
+    appendEvent(runDir, 'case_recall_skipped', reason, ['case_recall/step_status.json']);
+    console.log(JSON.stringify({ ok: true, status: 'skipped', reason, run_dir: runDir }));
     return 0;
   }
   let recall;
@@ -117,10 +119,10 @@ function cmdRecall(args) {
     return 2;
   }
   // 还没有可回溯的结果（分析尚未产出）：如实记录，不写空章节
-  if (!recall.current.n_problems && !recall.library.cases) {
+  if (!recall.current.n_problems && !recall.current.verdict) {
     writeStatus(runDir, {
       status: 'empty', reason: 'no_result_yet', intent: recall.intent, run_id: recall.run_id, line_key: recall.line_key,
-      note: '本次还没有可识别的问题或结论产物，案例库也为空；待分析产物生成后重跑 recall。',
+      note: '本次还没有可识别的问题或结论产物，待分析产物生成后重跑 recall。',
     });
     appendEvent(runDir, 'case_recall_skipped', 'no_result_yet', ['case_recall/step_status.json']);
     console.log(JSON.stringify({ ok: true, status: 'empty', reason: 'no_result_yet', intent: recall.intent, run_id: recall.run_id }));
@@ -139,7 +141,7 @@ function cmdRecall(args) {
   }
   const summary = summarize(recall);
   const payload = writeStatus(runDir, { ...summary, artifacts: files, notes: recall.notes });
-  appendEvent(runDir, 'case_recall_completed', `${summary.library_cases} cases · ${summary.similar} similar · chronic ${summary.chronic} / recurring ${summary.recurring} / isolated ${summary.isolated}`, files);
+  appendEvent(runDir, 'case_recall_completed', `${summary.library_cases} cases · ${summary.similar} similar · chronic ${summary.chronic} / recurring ${summary.recurring} / isolated ${summary.isolated} / unavailable ${summary.unavailable}`, files);
   console.log(args.json ? JSON.stringify({ ...summary, subjects_detail: recall.subjects, similar_detail: recall.similar, notes: recall.notes }, null, 2) : JSON.stringify(summary));
   return 0;
 }

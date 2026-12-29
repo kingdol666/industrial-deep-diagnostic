@@ -9,15 +9,16 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   CASE_CONTRACT, RECALL_CONTRACT, TIME_SERIES_INTENTS,
-  buildCase, recordCase, readCases, recallCases, toProblems,
+  buildCase, recordCase, readCases, writeCases, recallCases, toProblems,
   detectIntent, detectRunId, normalizeRunId, detectRequestedWindow,
 } from '../../../.claude/shared/scripts/case_library.mjs';
 import {
-  extractFindingsForRun, resolveLineIdentity, registerLine, mergeLines,
+  extractFindingsForRun, resolveLineIdentity, registerLine, mergeLines, independentCount, ingestRun, consolidate,
 } from '../../../.claude/shared/scripts/line_memory.mjs';
-import { renderChapterMd, renderChapterHtml, MD_HEADING, timelineTags } from '../../../.claude/skills/industrial-case-recall/scripts/case_render.mjs';
+import { renderChapterMd, renderChapterHtml, renderReferenceMd, MD_HEADING, timelineTags } from '../../../.claude/skills/industrial-case-recall/scripts/case_render.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const ROOT = resolve(HERE, '..', '..', '..');
@@ -370,6 +371,88 @@ test('deep-diagnosis: canonical hypotheses object yields problem signatures; man
   }
 });
 
+test('repaired deep summaries use only the last verified delivery in cards and line memory', () => {
+  const runDir = join(RUNS, 'repaired');
+  const opts = { storeDir: STORE, runDir, runId: 'repair01', lineId: 'repair-test', intent: 'deep-diagnosis' };
+  const original = '批次缺口从 08:00 开始';
+  const revised = '批次缺口从 08:30 开始';
+  writeJson(join(runDir, '04_diagnostics/diagnosis.json'), {
+    diagnosis_type: 'NEEDS_DATA', primary_finding: original, hypotheses: [{ id: 'H1', name: '未补足数据' }],
+  });
+  const finding = () => extractFindingsForRun(opts).findings.find(f => f.claim_type === 'diagnosis_conclusion');
+  const before = finding();
+  assert.equal(before.detail, original);
+  assert.equal(buildCase(opts).summary, original);
+  const check = expected => {
+    const card = buildCase(opts);
+    const row = finding();
+    assert.equal(card.summary, expected);
+    assert.equal(card.verdict.summary, expected);
+    assert.equal(row.detail, expected);
+    assert.equal(row.finding_id, before.finding_id);
+    return row;
+  };
+  const fallback = 'NEEDS_DATA，报告已返修，请查看终审报告。';
+  writeJson(join(runDir,'run_manifest.json'), {pipeline:{report_repair_count:2}});
+  check(fallback);
+  const log = join(runDir,'.pipeline_events.jsonl');
+  const events = [1,2].map(repair_round => ({event:'report_repair',agent:'main-agent',step:'reporter',repair_round}));
+  const persist = () => writeFileSync(log, events.map(e => JSON.stringify(e)).join('\n')+'\n');
+  const review = '05_review/html_review.json';
+  const render = 'render_manifest.json';
+  const final = 'pipeline_finalize_report.json';
+  const save = (file, value) => {
+    const path = join(runDir, file);
+    if (typeof value === 'string') writeFileSync(path, value);
+    else writeJson(path, value);
+    return createHash('sha256').update(readFileSync(path)).digest('hex');
+  };
+  const role = (agent, step, outputs) => {
+    const versions = Object.fromEntries(Object.entries(outputs).map(([file,value]) => [file, save(file,value)]));
+    events.push({event:'agent_start',agent,step},{event:'agent_complete',agent,step,versions});
+    return versions;
+  };
+  role('reporter','reporter',{'report.md':revised,'run_summary.json':{primary_finding:original}});
+  role('report-reviewer','audit',{'optimizer.md':'ENDORSED'});
+  const page = role('html-visualizer','present',{'diagnostic-report.html':revised,[render]:{conclusion:{plain_language:revised}},'html_selfcheck.json':{}});
+  const checked = role('html-reviewer','present',{[review]:{verdict:'pass'}});
+  events.push({event:'run_completed',agent:'main-agent',step:'present',status:'PASS',finalize_report:final});
+  persist();
+  check(fallback);
+  save(final,{overall:'FAIL'});
+  check(fallback);
+  save(final,{overall:'PASS'});
+  const verified = check(revised);
+  assert.ok(verified.sources.some(s => s.path === render && s.sha256 === 'sha256:' + page[render]));
+  events.push({event:'step_complete',agent:'main-agent',step:'experience_distill'},{event:'enhance_skipped',agent:'main-agent'});
+  persist();
+  check(revised);
+  events.push({event:'run_failed',agent:'main-agent',step:'present',status:'FAIL'});
+  persist();
+  check(fallback);
+  events.splice(-3);
+  persist();
+  assert.equal(recordCase(opts).case.verdict.source, 'render_manifest.json#conclusion.plain_language');
+  for (const file of ['report.md','run_summary.json','optimizer.md','diagnostic-report.html',render,'html_selfcheck.json',review]) {
+    const bytes = readFileSync(join(runDir,file));
+    writeFileSync(join(runDir,file),Buffer.concat([bytes,Buffer.from(' ')]));
+    check(fallback);
+    writeFileSync(join(runDir,file),bytes);
+  }
+  checked[review] = save(review,{verdict:'warn'});
+  persist();
+  check(fallback);
+  checked[review] = save(review,{verdict:'pass'});
+  page[render] = save(render,{conclusion:{plain_language:'  ',primary_finding:original}});
+  persist();
+  check(fallback);
+  page[render] = save(render,{conclusion:{plain_language:revised}});
+  events.splice(-1,0,{event:'agent_start',agent:'html-visualizer',step:'present'});
+  persist();
+  check(fallback);
+  assert.equal(recordCase(opts).case.summary, fallback);
+});
+
 test('deep-diagnosis fast mode: line id and window come from the backend-landed sidecars beside the data file', () => {
   const bundle = join(RUNS, 'deep-bundle');
   mkdirSync(bundle, { recursive: true });
@@ -405,6 +488,235 @@ test('deep-diagnosis fast mode: line id and window come from the backend-landed 
   }
 });
 
+test('deep: confidence is sourced from the diagnosis, never from a Judge score or an untyped legacy card', () => {
+  const lineId = 'deep-confidence';
+  const make = (runId, overall, day = '2026-05-01') => {
+    const runDir = join(RUNS, runId);
+    writeJson(join(runDir, '04_diagnostics', 'diagnosis.json'), {
+      diagnosis_type: 'COMPETING_SET', primary_finding: '检测波动',
+      hypotheses: { surviving: [{ id: 'H4', name: '检测计量偏差' }] },
+    });
+    if (overall !== undefined) writeJson(join(runDir, '04_diagnostics', 'confidence.json'), { overall_confidence: overall });
+    writeJson(join(runDir, '00_input', 'input_manifest.json'), { data_profile: {
+      window: { from_utc: day + 'T00:00:00Z', to_utc: day + 'T06:00:00Z' },
+    } });
+    return { storeDir: STORE, runId, runDir, lineId, intent: 'deep-diagnosis',
+      observedAt: day + 'T10:00:00Z', extra: { score: 95, grade: 'PASS', source: 'completion-hook' } };
+  };
+  for (const [value, expected] of [[55, 55], [{ score: 62 }, 62], [{ score: 0 }, 0], [undefined, null], [{ score: 110 }, null]]) {
+    const opts = make('conf' + String(expected) + (value === undefined ? 'missing' : ''), value);
+    const card = buildCase(opts);
+    assert.equal(card.verdict.score, expected);
+    assert.equal(card.verdict.score_kind, 'diagnosis_confidence');
+    assert.equal(card.verdict.grade, 'COMPETING_SET');
+    const finding = extractFindingsForRun(opts).findings.find((f) => f.claim_type === 'diagnosis_conclusion');
+    assert.equal(finding.confidence, expected);
+  }
+  const legacy = buildCase(make('legacy01', undefined, '2026-05-02'));
+  delete legacy.verdict.score_kind;
+  legacy.verdict.score = 95;
+  writeCases(STORE, lineId, [legacy]);
+  recordCase(make('typed001', { score: 62 }));
+  const raw = readFileSync(join(STORE, lineId, 'cases.jsonl'), 'utf-8').trim().split('\n').map(JSON.parse);
+  assert.equal(raw.find((c) => c.case_id === 'legacy01').verdict.score, 95, 'stored legacy card stays untouched');
+  assert.equal(readCases(STORE, lineId).find((c) => c.case_id === 'legacy01').verdict.score, null);
+  const r = recallCases(make('compare1', 65, '2026-05-02'));
+  assert.equal(r.same_window[0].verdict.score, null);
+  assert.equal(r.subjects[0].history[0].verdict.score_kind, 'diagnosis_confidence');
+  for (const body of [renderChapterMd(r), renderReferenceMd(r), renderChapterHtml(r)]) {
+    assert.match(body, /COMPETING_SET · 根因置信度 62\/100/);
+    assert.match(body, /根因置信度未核实/);
+    assert.doesNotMatch(body, /根因置信度 95|95\s*\/\s*COMPETING_SET|PASS/);
+  }
+});
+
+test('deep: repeated local CSV runs without an observed interval are similar but never independent incidents', () => {
+  const lineId = 'deep-local-csv';
+  const make = (runId, window = null) => {
+    const runDir = join(RUNS, runId);
+    writeJson(join(runDir, '04_diagnostics', 'diagnosis.json'), {
+      diagnosis_type: 'COMPETING_SET', primary_finding: '检测波动',
+      hypotheses: { surviving: [{ id: 'H1', name: '检测计量偏差' }, { id: 'H2', name: '温度漂移', confidence: 0 }] },
+    });
+    writeJson(join(runDir, '00_input', 'input_manifest.json'), {
+      rows: 100, time_column: 'time', preview: [['2026-05-01 00:00:00', 5]], data_profile: { window },
+    });
+    return { storeDir: STORE, runId, runDir, lineId, intent: 'deep-diagnosis', observedAt: '2026-12-19T00:00:00Z' };
+  };
+  const first = recordCase(make('local001')).case;
+  assert.equal(first.problems[0].confidence, null);
+  assert.equal(first.problems[1].confidence, 0);
+  recordCase(make('local002'));
+  const third = recallCases(make('local003'));
+  assert.equal(third.stats.similar_cases, 2);
+  assert.equal(third.library.incidents, 0);
+  assert.equal(third.stats.chronic + third.stats.recurring, 0);
+  assert.equal(third.subjects[0].incidents, 1);
+  assert.equal(third.subjects[0].coverage, null);
+  assert.deepEqual(third.subjects[0].history, []);
+  assert.match(renderChapterMd(third), /无法判断是否复发/);
+  assert.match(renderChapterHtml(third), /无法判断是否复发/);
+
+  const day = (n) => ({ from_utc: '2026-05-0' + n + 'T00:00:00Z', to_utc: '2026-05-0' + n + 'T06:00:00Z' });
+  recordCase(make('badtime1', { from_utc: 'invalid', to_utc: day(1).to_utc }));
+  recordCase(make('badtime2', { from_utc: day(1).from_utc }));
+  recordCase(make('badtime3', { from_utc: day(1).to_utc, to_utc: day(1).from_utc }));
+  recordCase(make('valid001', day(1)));
+  const known = recallCases(make('valid002', day(2)));
+  assert.equal(known.library.incidents, 1);
+  assert.equal(known.subjects[0].recurrence, 'recurring');
+  assert.deepEqual(known.subjects[0].history.map((h) => h.case_ids), [['valid001']]);
+  recordCase(make('valid002', day(2)));
+  const unknown = recallCases(make('local004'));
+  assert.equal(unknown.library.incidents, 2);
+  assert.equal(unknown.subjects[0].prior_incidents, 0);
+  assert.equal(unknown.subjects[0].coverage, null);
+  assert.equal(unknown.subjects[0].recurrence, 'unavailable');
+});
+
+test('deep: incomplete, unmatched and local claims are unassessable even with other time-series windows', () => {
+  const lineId = 'deep-incomparable';
+  const runDir = join(RUNS, 'uncompared');
+  for (const day of ['01', '02']) {
+    const runId = 'unrelated' + day;
+    recordCase({ storeDir: STORE, runId, lineId, observedAt: '2026-05-04T10:00:00Z',
+      runDir: makeStability({ runId, start: '2026-05-' + day + 'T00:00:00Z', end: '2026-05-' + day + 'T06:00:00Z',
+        drift: [{ name: 'P1', perDay: 0.6 }] }) });
+  }
+  writeJson(join(runDir, '04_diagnostics', 'diagnosis.json'), {
+    diagnosis_type: 'NEEDS_DATA', hypotheses: {
+      surviving: [{ id: 'H1', name: '过滤器'.repeat(50) }, { id: 'H4', name: '纵拉辊扭矩持续异常' }],
+      competing_sets: [{ set_id: 'CS1', hypotheses: ['H1', 'H4'] }],
+    },
+  });
+  writeJson(join(runDir, '00_input', 'input_manifest.json'), { data_profile: {
+    window: { from_utc: '2026-05-03T00:00:00Z', to_utc: '2026-05-03T06:00:00Z' },
+  } });
+  writeJson(join(runDir, 'run_manifest.json'), { run_id: 'uncompared', created: '2026-05-05T10:00:00Z' });
+  const cli = spawnSync(process.execPath, [CLI, 'recall', '--run-dir', runDir, '--store-dir', STORE, '--line-id', lineId],
+    { encoding: 'utf-8', env: { ...process.env, IDD_CASE_RECALL: '1', IDD_DATA_PATH: '' } });
+  assert.equal(cli.status, 0, cli.stderr);
+  const read = (name) => readFileSync(join(runDir, 'case_recall', name), 'utf8');
+  const result = JSON.parse(read('prior_cases.json'));
+  for (const stats of [result.stats, JSON.parse(cli.stdout), JSON.parse(read('step_status.json'))]) {
+    assert.equal(stats.library_incidents, 2);
+    assert.equal(stats.unavailable, 3);
+    assert.equal(stats.isolated, 0);
+    assert.equal(stats.subjects, stats.chronic + stats.recurring + stats.isolated + stats.unavailable);
+  }
+  assert.deepEqual(JSON.parse(cli.stdout).recurring_subjects, []);
+  assert.ok(result.subjects.every((s) => s.recurrence === 'unavailable' && s.coverage === null));
+  assert.match(result.subjects.find((s) => s.subject === 'H1').current.detail, /…$/);
+  assert.equal(result.subjects.find((s) => s.subject === 'H4').current.detail, '纵拉辊扭矩持续异常');
+  for (const text of [read('chapter.md'), read('chapter.html')]) {
+    assert.match(text, /暂无法判定/);
+    assert.match(text, /假设表述不完整/);
+    assert.match(text, /同文假设/);
+    assert.match(text, /竞争集编号/);
+    assert.match(text, /历史高频指标，本次未做逐项对照/);
+    assert.doesNotMatch(text, /0 \/ 2|孤例|历史反复出现、本次未见|本次问题清单里没有它/);
+  }
+  const check = spawnSync(process.execPath, [join(SHARED, 'scripts', 'validate.mjs'), join(SHARED, 'schemas', 'case_recall.schema.json'),
+    join(runDir, 'case_recall', 'prior_cases.json')], { encoding: 'utf-8' });
+  assert.equal(check.status, 0, check.stdout + check.stderr);
+});
+
+test('recall: replay cuts off future observations before ranking, recurrence and history-only, independent of ingestion order', () => {
+  const line_key = 'as-of-line';
+  const row = (case_id, start, end) => ({
+    case_id, line_key, intent: 'deep-diagnosis', observed_at: '2026-12-01T00:00:00Z', window: { start, end },
+    problems: [{ subject: 'H1', claim_type: 'hypothesis', sig: 'H1::hypothesis', detail: '工段温度波动', severity: 'high' }],
+  });
+  const current = row('today', '2026-05-09T22:00:00Z', '2026-05-10T04:00:00Z');
+  const prior = row('prior', '2026-05-09T08:00:00+08:00', '2026-05-09T10:00:00+08:00');
+  const repeat = row('repeat', '2026-05-10T06:00:00+08:00', '2026-05-10T12:00:00+08:00');
+  const future = row('later', '2026-05-12 00:00:00', '2026-05-12 06:00:00');
+  writeCases(STORE, line_key, [
+    prior, repeat, future, { ...future, case_id: 'leak', intent: 'stability-report', also_seen: ['FUTURE::drift'] },
+    row('partial', '2026-05-09T23:00:00Z', '2026-05-10T04:10:00Z'),
+    row('laterUTC', '2026-05-09T23:00:00-07:00', '2026-05-10T01:00:00-07:00'),
+    row('unclear', '2026-05-10 01:00:00', '2026-05-10 02:00:00'),
+  ]);
+  const r = recallCases({ storeDir: STORE, current });
+  assert.equal(r.library.cases, 2);
+  assert.equal(r.library.incidents, 2);
+  assert.deepEqual(r.same_window.map((s) => s.case_id), ['repeat']);
+  assert.deepEqual(r.similar.map((s) => s.case_id).sort(), ['prior', 'repeat']);
+  assert.deepEqual(r.subjects[0].history.map((h) => h.case_ids), [['prior']]);
+  assert.equal(r.subjects[0].recurrence, 'recurring');
+  assert.equal(r.subjects[0].same_incident_runs, 1);
+  assert.equal(r.library.last_window, repeat.window.start);
+  assert.deepEqual(r.history_only, []);
+  assert.doesNotMatch(JSON.stringify(r), /FUTURE|2026-05-12/);
+  assert.match(renderChapterMd(r), /时区/);
+
+  const wall = row('wall', '2026-05-10 01:00:00', '2026-05-10 06:00:00');
+  writeCases(STORE, line_key, [future, row('earlier', '2026-05-09 20:00:00', '2026-05-09 22:00:00'),
+    row('next', '2026-05-10 06:00:00', '2026-05-10 07:00:00')]);
+  const naive = recallCases({ storeDir: STORE, current: wall });
+  assert.deepEqual(naive.similar.map((s) => s.case_id), ['earlier']);
+});
+
+test('deep: local identifiers never establish recurrence, same-window disagreements remain citable', () => {
+  const lineId = 'deep-identity';
+  const deep = (runId, day, id, name) => {
+    const runDir = join(RUNS, runId);
+    writeJson(join(runDir, '04_diagnostics', 'diagnosis.json'), {
+      diagnosis_type: 'COMPETING_SET', primary_finding: name,
+      hypotheses: { surviving: [{ id, name }], competing_sets: [{ set_id: 'CS1', hypotheses: [id] }] },
+    });
+    writeJson(join(runDir, '00_input', 'input_manifest.json'), { data_profile: {
+      window: { from_utc: day + 'T00:00:00Z', to_utc: day + 'T06:00:00Z' },
+    } });
+    return { storeDir: STORE, runId, runDir, lineId, intent: 'deep-diagnosis', observedAt: day + 'T12:00:00Z' };
+  };
+  for (const prior of [
+    deep('prev0001', '2026-05-01', 'H4', '下游温度波动'),
+    deep('prev0002', '2026-05-02', 'H5', '检测计量偏差'),
+    deep('prev0003', '2026-05-03', 'H4', '原料成分变化'),
+    deep('future01', '2026-05-04', 'H4', '检测计量偏差'),
+  ]) {
+    recordCase(prior);
+    ingestRun(prior);
+  }
+  assert.equal(consolidate(STORE, lineId).entries.length, 0);
+  const r = recallCases(deep('current1', '2026-05-03', 'H4', '检测计量偏差'));
+  assert.equal(r.library.incidents, 3);
+  assert.deepEqual(r.similar.map((c) => c.case_id), ['prev0002']);
+  assert.equal(r.similar[0].shared[0].prior_subject, 'H5');
+  assert.equal(r.subjects.find((s) => s.subject === 'H4').prior_incidents, 1);
+  assert.equal(r.subjects.find((s) => s.subject === 'H4').recurrence, 'recurring');
+  assert.equal(r.subjects.find((s) => s.subject === 'H4').coverage, null, 'case cards record survivors but not every evaluated hypothesis');
+  assert.equal(r.subjects.find((s) => s.subject === 'CS1').prior_incidents, 0);
+  assert.equal(r.subjects.find((s) => s.subject === 'CS1').recurrence, 'unavailable');
+  assert.deepEqual(r.same_window.map((c) => c.case_id), ['prev0003']);
+  assert.match(renderReferenceMd(r), /prev0003.*原料成分变化/);
+  assert.match(renderChapterHtml(r), /prev0003/);
+  assert.doesNotMatch(renderReferenceMd(r), /future01|218cb6b8/);
+});
+
+test('recall: unequal severity stays bounded, duplicates and windowless findings do not inflate coverage', () => {
+  const line_key = 'bounded';
+  const row = (case_id, day, severity) => ({
+    case_id, line_key, intent: day ? 'quick-screen' : 'doe-analysis', observed_at: '2026-12-12T00:00:00Z',
+    window: day ? { start: day + 'T00:00:00Z', end: day + 'T06:00:00Z' } : null,
+    problems: [{ subject: 'P', claim_type: 'drift', sig: 'P::drift', severity }],
+    also_seen: case_id === 'now' ? [] : ['Q::drift'],
+  });
+  const prior = row('past', '2026-05-01', 'info');
+  writeCases(STORE, line_key, [prior, { ...prior, case_id: 'repeat' }, row('trial', null, 'info'),
+    { ...prior, case_id: 'other', line_key: 'wrong-line' }, { ...prior, case_id: 'fake', harness: 'mock' }]);
+  const r = recallCases({ storeDir: STORE, current: row('now', '2026-05-02', 'high') });
+  assert.equal(r.library.cases, 3);
+  assert.ok(r.similar.length && r.similar.every((c) => c.similarity < 1 && c.match_prior <= 1));
+  assert.equal(r.history_only[0].cases, 1);
+  assert.deepEqual(r.subjects[0].coverage, { comparable: 1, with: 1 });
+  assert.match(renderChapterMd(r), /1 \/ 1 个可比窗口/);
+  assert.match(renderChapterHtml(r), /1 \/ 1 个可比窗口/);
+  const obs = (run_id, zone) => ({ run_id, data_window: { start: '2026-05-01T00:00:00' + zone, end: '2026-05-01T06:00:00' + zone } });
+  assert.equal(independentCount([obs('a', 'Z'), obs('b', '+08:00')]), 2);
+});
+
 test('mergeLines carries the case cards over (line_key rewritten, one card per case_id)', () => {
   registerLine(STORE, { lineKey: 'merge-from', aliases: [] });
   registerLine(STORE, { lineKey: 'merge-into', aliases: [] });
@@ -427,7 +739,7 @@ test('mergeLines carries the case cards over (line_key rewritten, one card per c
 
 test('CLI recall / record: artifacts, pipeline event, exit codes, opt-out, schema validation', () => {
   const line = 'cli-line';
-  const cli = (args, cwd = ROOT) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf-8', cwd, env: { ...process.env, LINE_MEMORY_DIR: STORE } });
+  const cli = (args, cwd = ROOT) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf-8', cwd, env: { ...process.env, LINE_MEMORY_DIR: STORE, IDD_CASE_RECALL: '1' } });
   const store = join(STORE, 'cli-store');
   const prior = makeStability({ runId: 'cli-prior', dirName: 'cli-prior', start: '2026-05-06 00:00:00', end: '2026-05-06 06:00:00', drift: [{ name: 'W1C89@PV1', perDay: 0.3 }] });
   const rec = cli(['record', '--run-dir', prior, '--run-id', 'cli-prior', '--line-id', line, '--harness', 'omp', '--observed-at', '2026-12-10T00:00:00.000Z', '--store-dir', store]);
@@ -465,6 +777,14 @@ test('CLI recall / record: artifacts, pipeline event, exit codes, opt-out, schem
   assert.equal(skip.status, 0);
   assert.equal(JSON.parse(skip.stdout).status, 'skipped');
   assert.equal(existsSync(join(opted, 'case_recall', 'chapter.md')), false);
+
+  const disabled = spawnSync(process.execPath, [CLI, 'recall', '--run-dir', prior, '--line-id', line], {
+    encoding: 'utf-8', env: { ...process.env, LINE_MEMORY_DIR: store, IDD_CASE_RECALL: '0' },
+  });
+  assert.equal(disabled.status, 0);
+  assert.equal(JSON.parse(disabled.stdout).reason, 'disabled');
+  assert.equal(JSON.parse(readFileSync(join(prior, 'case_recall', 'step_status.json'), 'utf-8')).status, 'skipped');
+  assert.equal(existsSync(join(prior, 'case_recall', 'prior_cases.json')), false);
 
   // nothing to recall yet → exit 2 and an honest empty status
   const bare = join(RUNS, 'bare');
@@ -522,7 +842,9 @@ test('report chapter: Markdown / HTML carry the contract; report-section-check e
   writeFileSync(join(current, 'report.md'), `# 报告\n\n${headings.join('\n\n正文\n\n')}\n\n正文\n\n${md.replace('30.00%/天', '3.00%/天')}\n`);
   const fail = check();
   assert.equal(fail.status, 1);
-  assert.deepEqual(JSON.parse(fail.stdout).fidelity_issues, ['case_recall_chapter_verbatim: report.md does not carry case_recall/chapter.md verbatim']);
+  const issues = JSON.parse(fail.stdout).fidelity_issues;
+  assert.equal(issues.length, 1);
+  assert.match(issues[0], /^case_recall_chapter_verbatim: report\.md .*case_recall\/chapter\.md verbatim$/);
 
   // without a recall step the checker only asks for the section (no fidelity comparison)
   rmSync(join(current, 'case_recall'), { recursive: true, force: true });

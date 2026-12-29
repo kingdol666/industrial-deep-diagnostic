@@ -9,18 +9,19 @@ Flow (deterministic; zero LLM):
              + objective_resolved.json + optimizer_seed.json
 
 Exit codes: 0 actionable & clean | 1 actionable with degradations |
-            2 not_actionable (prescriptions only) | 3 input/objective/gate fail
+            2 not_actionable (checks or prescriptions only) | 3 input/objective/gate fail
 
 CLI:
   python improvement_analyzer.py analyze --run-dir DIR [--data PATH]
       [--time-col COL] [--doe-run-dir DIR] [--action-log PATH]
-      [--objective PATH] [--max-actions N]
+      [--objective PATH] [--require-objective] [--max-actions N]
       [--ontology PATH] [--ontology-mode auto|full|reuse|extend|off]
       [--scene KEY] [--store-dir DIR]
 """
 
 import argparse
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -226,12 +227,51 @@ def run_analyze(args):
     if group_col not in df.columns:
         group_col = None
 
+    objective_path = Path(args.objective) if args.objective else run_dir / "00_input" / "objective.json"
+    if not objective_path.is_absolute():
+        objective_path = run_dir / objective_path
+    raw_obj = objective_mod.load_objective(run_dir) if not args.objective else None
+    if args.objective and objective_path.is_file():
+        try:
+            raw_obj = _io.read_json(objective_path)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"OBJECTIVE_INVALID: {objective_path} — {exc}")
+    targets = raw_obj.get("targets") if isinstance(raw_obj, dict) else None
+    derived = (objective_path.name == "_derived_objective.json"
+               or isinstance(raw_obj, dict) and (raw_obj.get("inferred") is True
+                                                 or raw_obj.get("mode") in ("inferred", "unconfirmed")))
+    if getattr(args, "require_objective", False):
+        if derived or not isinstance(targets, list) or not targets or not all(
+            isinstance(t, dict) and isinstance(t.get("metric"), str) and t["metric"].strip()
+            and t.get("direction") in ("min", "max", "target")
+            and (t["direction"] != "target" or (type(t.get("target_value")) in (int, float)
+                                                and math.isfinite(t["target_value"])))
+            for t in targets
+        ):
+            return _unconfirmed_objective(run_dir, data_path, df, time_col)
+
+    numeric_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    validated = objective_mod.validate_objective(raw_obj, numeric_cols) if targets else None
+    goal_mode = "explicit" if validated and not derived else "inferred"
+    source, inference_rationale = goal_mode, None
+    if derived and validated:
+        basis = {"stability_report.inspection_cols": "稳定性报告的检测列",
+                 "stability_report.parameters[]": "稳定性报告中评分最低的参数",
+                 "recommendations.response_specs": "试验分析的响应规格"}
+        origin = str(raw_obj.get("source") or "")
+        source = origin if origin in basis else "inferred"
+        label = f"{basis[source]}（{source}）" if source in basis else "派生目标文件"
+        inference_rationale = f"目标为系统推断，依据为{label}。用户确认前建议最高 B 级。"
     min_rows = int(getattr(args, "min_rows", 0)
                    or _io.CONSTANTS["min_analysis_rows"])
     if len(df) < min_rows:
         report = _minimal_report(run_dir, data_path, df,
                                  reason=f"n_rows={len(df)} < {min_rows}",
                                  kind="data")
+        if validated:
+            report["goal"].update(mode=goal_mode, source=source, targets=validated["targets"],
+                                  inferred_rationale=inference_rationale)
+            report["waterline"]["factors"]["objective_confirmed"] = goal_mode == "explicit"
         _write_outputs(run_dir, report, None, {"kpi_series": [], "dose_response": [],
                                                "windows": [], "levers": []})
         return 2
@@ -242,6 +282,11 @@ def run_analyze(args):
     ontology_mode = args.ontology_mode
     ontology_path = run_dir / "01_ontology" / "ontology.json"
     explicit_ont = Path(args.ontology) if args.ontology else None
+    if os.environ.get("IDD_LINE_ID"):
+        sys.path.insert(0, str(SCRIPT_DIR.parents[3] / ".claude" / "shared" / "scripts"))
+        from ontology_prepare_common import check_ontology_source
+        check_ontology_source(explicit_ont or ontology_path, profile="improvement",
+                              run_dir=run_dir, store_dir=args.store_dir)
     if explicit_ont and explicit_ont.is_file():
         ontology = _io.read_json(explicit_ont)
         ontology_meta = {"action": "adopted", "path": str(explicit_ont)}
@@ -265,35 +310,18 @@ def run_analyze(args):
                 ontology = {}
 
     # ---- objective resolution
-    objective_path = Path(args.objective) if args.objective else None
-    if objective_path and not objective_path.is_absolute():
-        objective_path = run_dir / objective_path
-    raw_obj = None
-    if objective_path and objective_path.is_file():
-        try:
-            raw_obj = _io.read_json(objective_path)
-        except (OSError, ValueError) as exc:
-            raise SystemExit(f"OBJECTIVE_INVALID: {objective_path} — {exc}")
-    elif objective_path is None:
-        raw_obj = objective_mod.load_objective(run_dir)
-
-    numeric_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
     roles = levers_mod.classify(df, time_col, group_col, ontology, raw_obj, context)
 
-    if raw_obj and isinstance(raw_obj, dict) and raw_obj.get("targets"):
-        validated = objective_mod.validate_objective(raw_obj, numeric_cols)
+    if validated:
         targets = validated["targets"]
-        goal_mode = "explicit"
         dead_time = validated.get("dead_time")
         constraints = validated.get("constraints") or []
         if validated.get("levers"):
             roles["levers"] = [c for c in validated["levers"] if c in df.columns]
-        inference_rationale = None
         candidates = []
     else:
         dead_time = _dead_time_from(raw_obj)
         constraints = []
-        goal_mode = "inferred"
         doe_leg_early = (evidence.load_doe_windows(args.doe_run_dir)
                          if args.doe_run_dir else {"status": "skipped", "windows": {}})
         specs = context.get("spec_limits") or {}
@@ -350,7 +378,7 @@ def run_analyze(args):
         "观察性结论为相关级；A 级需归因或设计窗的干预性证据。",
     ]
     if goal_mode == "inferred":
-        limitations.append("目标为系统推断（偏离度×传导强度×数据充分度），未确认前全建议封顶 B。")
+        limitations.append(inference_rationale)
     if dead_time is None:
         limitations.append("dead_time 未提供：时间先后条件未评估，滞后关系可能错配。")
 
@@ -373,6 +401,7 @@ def run_analyze(args):
         "memory_conflicts": _memory_conflicts(run_dir, roles["levers"]),
     }
     report = actions.build(state)
+    report["goal"]["source"] = source
     report["data"]["n_rows_used"] = int(len(df))
     report["goal"]["inferred_candidates"] = candidates
 
@@ -434,35 +463,59 @@ def _sha(path):
 
 
 def _objective_resolved(report, candidates, rationale):
+    mode = report["goal"]["mode"]
     return {
         "contract_version": "1.0",
         "artifact": "objective_resolved",
-        "mode": report["goal"]["mode"],
-        "inferred": report["goal"]["mode"] == "inferred",
+        "mode": mode,
+        "source": report["goal"].get("source", mode),
+        "inferred": mode == "inferred",
         "targets": report["goal"]["targets"],
         "candidates": candidates or [],
         "conflicts": report["goal"].get("conflicts") or [],
         "rationale": rationale,
-        "note": ("系统推断目标未确认前全部建议封顶 B；用户显式声明目标重跑可解锁 A 级路径"
-                 if report["goal"]["mode"] == "inferred" else "显式目标（objective.json）"),
+        "note": "显式目标（objective.json）" if mode == "explicit" else rationale,
     }
 
 
 def _write_outputs(run_dir, report, seed, chart_bundle, objective_resolved=None):
     advisory_dir = run_dir / "advisory"
     _io.write_json(advisory_dir / "advisory_actions.json", report)
-    if objective_resolved is not None:
-        _io.write_json(advisory_dir / "objective_resolved.json", objective_resolved)
+    if objective_resolved is None:
+        objective_resolved = _objective_resolved(report, [], report["goal"].get("inferred_rationale"))
+    _io.write_json(advisory_dir / "objective_resolved.json", objective_resolved)
     _io.write_json(advisory_dir / "charts.json", chart_bundle)
     if seed is not None:
         _io.write_json(advisory_dir / "optimizer_seed.json", seed)
+    else:
+        (advisory_dir / "optimizer_seed.json").unlink(missing_ok=True)
+
+
+def _unconfirmed_objective(run_dir, data_path, df, time_col):
+    reason = "优化目标待确认。诊断记录中的过程量用于核验异常，无法据此确定优化指标及方向。"
+    report = _minimal_report(run_dir, data_path, df, reason, "data")
+    report["data"]["time_col"] = time_col
+    report["goal"] = {
+        "mode": "unconfirmed", "source": "unconfirmed", "targets": [], "conflicts": [],
+        "confirmation_checks": [
+            "核对需要改善的指标、对应数据列和计量单位，区分质量指标与过程测点。",
+            "确认改善方向是降低、提高还是维持目标值。若需维持目标值，请给出目标值及允许偏差。",
+            "核验测点量程、适用工况和允许调整范围，将确认后的目标记录到 00_input/objective.json 再评估。",
+        ],
+    }
+    report["prescriptions"] = []
+    report["degradations"][0]["leg"] = "objective"
+    _write_outputs(run_dir, report, None, {"kpi_series": [], "dose_response": [], "windows": [], "levers": []},
+                   _objective_resolved(report, [], reason))
+    return 2
 
 
 def _minimal_report(run_dir, data_path, df, reason, kind):
     """Honest not_actionable report skeleton (schema-shaped)."""
+    digest = _sha(data_path)
     return {
         "contract_version": "improvement-advisory/1.0",
-        "report_id": "IMA-0-" + (str(abs(hash(reason))) or "0")[-6:],
+        "report_id": actions._report_id({"data_sha256": digest}),
         "generated_at": __import__("datetime").datetime.now(
             __import__("datetime").timezone.utc).isoformat(),
         "mode": "advisory",
@@ -470,7 +523,7 @@ def _minimal_report(run_dir, data_path, df, reason, kind):
         "goal": {"mode": "inferred", "targets": [], "conflicts": [],
                  "inferred_rationale": reason},
         "data": {
-            "path": str(data_path), "sha256": _sha(data_path),
+            "path": str(data_path), "sha256": digest,
             "n_rows": int(len(df)), "n_rows_used": int(len(df)),
             "time_col": None, "levers": [], "kpis": [], "sampled": False,
         },
@@ -509,6 +562,8 @@ def build_parser():
     a.add_argument("--doe-run-dir", default=None)
     a.add_argument("--action-log", default=None)
     a.add_argument("--objective", default=None)
+    a.add_argument("--require-objective", action="store_true",
+                   help="Require a confirmed metric and direction instead of inferring a diagnosis goal")
     a.add_argument("--max-actions", type=int, default=None)
     a.add_argument("--min-rows", dest="min_rows", type=int, default=None,
                    help="override the dataset row floor (designed DOE tables are "

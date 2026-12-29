@@ -11,6 +11,11 @@ import sys
 from collections import OrderedDict
 from pathlib import Path
 
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
 # --- Try scipy for distribution functions; fall back to pure Python ---
 try:
     from scipy.stats import t as scipy_t, f as scipy_f
@@ -158,13 +163,18 @@ def _safe_float(v):
         return float(v)
     if isinstance(v, str):
         try:
-            return float(v)
+            value = float(v)
+            return value if math.isfinite(value) else None
         except (ValueError, TypeError):
             return None
     return None
 
 
-def pearson(x, y):
+def _untestable(n, reason):
+    return {'r': None, 'p': None, 'n': n, 'valid': False, 'reason': reason}
+
+
+def pearson(x, y, *, min_pairs=3):
     """Pearson correlation with two-tailed p-value.
 
     Returns: dict with r, n, p
@@ -177,6 +187,12 @@ def pearson(x, y):
         yi = _safe_float(y[i])
         if xi is None or yi is None:
             continue
+        # Translate before summing. A constant decimal channel then has
+        # exactly zero spread, even on a large baseline or after pair deletion.
+        if not count:
+            x0, y0 = xi, yi
+        xi -= x0
+        yi -= y0
         sx += xi
         sy += yi
         sxy += xi * yi
@@ -184,12 +200,17 @@ def pearson(x, y):
         sy2 += yi * yi
         count += 1
 
-    if count < 3:
-        return {'r': 0.0, 'n': count, 'p': 1.0}
+    if count < min_pairs:
+        return _untestable(count, 'insufficient_pairs')
 
     num = count * sxy - sx * sy
-    den = math.sqrt((count * sx2 - sx * sx) * (count * sy2 - sy * sy))
-    r = num / den if den != 0 else 0.0
+    vx, vy = count * sx2 - sx * sx, count * sy2 - sy * sy
+    if vx <= 0 or vy <= 0:
+        return _untestable(count, 'zero_variance')
+    den = math.sqrt(vx) * math.sqrt(vy)
+    if not math.isfinite(num) or not math.isfinite(den) or not den:
+        return _untestable(count, 'nonfinite_correlation')
+    r = max(-1.0, min(1.0, num / den))
 
     # Two-tailed p-value
     try:
@@ -205,7 +226,7 @@ def spearman(x, y):
     """Spearman rank correlation (returns same dict format as pearson)."""
     # Remove null/NaN pairs
     valid_x, valid_y = [], []
-    for i in range(len(x)):
+    for i in range(min(len(x), len(y))):
         xi = _safe_float(x[i])
         yi = _safe_float(y[i])
         if xi is not None and yi is not None:
@@ -213,7 +234,7 @@ def spearman(x, y):
             valid_y.append(yi)
 
     if len(valid_x) < 3:
-        return {'r': 0.0, 'n': len(valid_x), 'p': 1.0}
+        return _untestable(len(valid_x), 'insufficient_pairs')
 
     rank_x = _rank_array(valid_x)
     rank_y = _rank_array(valid_y)
@@ -240,7 +261,7 @@ def _linear_detrend(arr):
         sx2 += idx * idx
 
     m = len(valid)
-    slope = (m * sxy - sx * sy) / (m * sx2 - sx * sx + 1e-12)
+    slope = (m * sxy - sx * sy) / (m * sx2 - sx * sx)
     intercept = (sy - slope * sx) / m
 
     detrended = arr[:]
@@ -260,6 +281,10 @@ def detrended_correlation(x, y):
     y_detrended = _linear_detrend(y)
     raw = pearson(x, y)
     det = pearson(x_detrended, y_detrended)
+    if raw['r'] is None or det['r'] is None:
+        return {'raw_r': raw['r'], 'raw_p': raw['p'], 'n': raw['n'],
+                'detrended_r': None, 'detrended_p': None, 'attenuation_pct': None,
+                'trend_confounded': None, 'valid': False, 'reason': raw.get('reason') or det['reason']}
     attenuation = (raw['r'] - det['r']) / abs(raw['r']) if raw['r'] != 0 else 0.0
     return {
         'raw_r': raw['r'],
@@ -297,11 +322,8 @@ def full_lag_ccf(x, y, max_lag):
 
 def find_best_lag(ccf):
     """Find the lag with the highest absolute correlation."""
-    best = ccf[0]
-    for entry in ccf:
-        if abs(entry['r']) > abs(best['r']):
-            best = entry
-    return best
+    return max((entry for entry in ccf if entry['r'] is not None),
+               key=lambda entry: abs(entry['r']), default=None)
 
 
 def lag_window_consistency(ccf, best_lag, max_lag, window_size=3):
@@ -324,6 +346,8 @@ def lag_window_consistency(ccf, best_lag, max_lag, window_size=3):
     best_sign = 1 if result['best_r'] > 0 else -1
     consistent_count = 0
     for adj in result['adjacent_r']:
+        if adj['r'] is None:
+            continue
         adj_sign = 1 if adj['r'] > 0 else -1
         if adj_sign == best_sign and abs(adj['r']) > 0.3 * abs(result['best_r']):
             consistent_count += 1
@@ -388,16 +412,10 @@ def _bonferroni_threshold(alpha, n_comparisons):
 
 def _multiple_testing_report(correlations_by_target, alpha=0.05):
     """Bonferroni correction report."""
-    total_tests = 0
-    significant_nominal = 0
-    for target, corrs in correlations_by_target.items():
-        if not corrs:
-            continue
-        total_tests += len(corrs)
-        for v in corrs.values():
-            p = v.get('p', 1.0) if isinstance(v, dict) else 1.0
-            if p < alpha:
-                significant_nominal += 1
+    p_values = [v['p'] for corrs in correlations_by_target.values()
+                for v in corrs.values() if v.get('p') is not None]
+    total_tests = len(p_values)
+    significant_nominal = sum(p < alpha for p in p_values)
 
     if total_tests == 0:
         return {
@@ -411,14 +429,7 @@ def _multiple_testing_report(correlations_by_target, alpha=0.05):
     expected_fp = total_tests * alpha
     corrected_threshold = _bonferroni_threshold(alpha, total_tests)
 
-    significant_corrected = 0
-    for target, corrs in correlations_by_target.items():
-        if not corrs:
-            continue
-        for v in corrs.values():
-            p = v.get('p', 1.0) if isinstance(v, dict) else 1.0
-            if p < corrected_threshold:
-                significant_corrected += 1
+    significant_corrected = sum(p < corrected_threshold for p in p_values)
 
     return {
         'total_tests': total_tests,
@@ -436,6 +447,10 @@ def _multiple_testing_report(correlations_by_target, alpha=0.05):
 def _stratified_analysis(col_data, target_cols, group_col_data, group_values):
     """Per-group correlation analysis to detect Simpson's Paradox."""
     results = []
+    groups = {g: [] for g in group_values}
+    for i, value in enumerate(group_col_data):
+        if value in groups:
+            groups[value].append(i)
     for target in target_cols:
         if target not in col_data:
             continue
@@ -448,15 +463,15 @@ def _stratified_analysis(col_data, target_cols, group_col_data, group_values):
             reversal = False
             max_attenuation = 0.0
 
-            for g_val in group_values:
-                indices = [i for i, g in enumerate(group_col_data) if str(g) == str(g_val)]
-                if len(indices) < 10:
-                    continue
-
+            testable = full_corr['r'] is not None and len(groups) >= 2
+            for g_val, indices in groups.items():
                 x_sub = [col_data[target][i] for i in indices]
                 y_sub = [param_values[i] for i in indices]
-                sub_corr = pearson(x_sub, y_sub)
-                strata[g_val] = {'r': sub_corr['r'], 'p': sub_corr['p'], 'n': len(indices)}
+                # Apply the existing ten-observation floor to paired observations.
+                sub_corr = strata[g_val] = pearson(x_sub, y_sub, min_pairs=10)
+                if full_corr['r'] is None or sub_corr['r'] is None:
+                    testable = False
+                    continue
 
                 if full_corr['r'] != 0 and sub_corr['r'] != 0 and (full_corr['r'] > 0) != (sub_corr['r'] > 0):
                     reversal = True
@@ -474,9 +489,9 @@ def _stratified_analysis(col_data, target_cols, group_col_data, group_values):
                     'full_r': full_corr['r'],
                     'full_p': full_corr['p'],
                     'strata': strata,
-                    'simpson_paradox': reversal,
-                    'max_attenuation_pct': round(max_attenuation * 100, 1),
-                    'severity': severity,
+                    'simpson_paradox': reversal if testable else None,
+                    'max_attenuation_pct': round(max_attenuation * 100, 1) if testable else None,
+                    'severity': severity if testable else 'UNTESTABLE',
                 })
 
     severity_order = {'CRITICAL': 0, 'SERIOUS': 1, 'MODERATE': 2, 'MILD': 3}
@@ -501,6 +516,30 @@ MI_MAX_N = 1200  # Kraskov kNN estimator is O(n^2); above this n a deterministic
                  # systematic subsample (fixed stride) is used. n~1200 preserves the
                  # estimator's accuracy for a nonlinear-dependency indicator while
                  # keeping 60+ column pairs tractable at DCS scale (64k rows).
+
+
+def _neighbor_counts(points, k):
+    """Exact Chebyshev k-NN. Keep the strict boundary even for tied points."""
+    if np is None:
+        for i, (x, y) in enumerate(points):
+            pairs = [(abs(x - a), abs(y - b)) for j, (a, b) in enumerate(points) if j != i]
+            eps = sorted(max(dx, dy) for dx, dy in pairs)[k - 1]
+            yield sum(dx < eps for dx, _ in pairs), sum(dy < eps for _, dy in pairs)
+        return
+
+    xs, ys = np.asarray(points, dtype=float).T
+    # Limit workspace to 128 rows at a time. The zero self-distance shifts
+    # the kth other distance to index k, even with repeated observations.
+    for start in range(0, len(points), 128):
+        dx = np.abs(xs[start:start + 128, None] - xs)
+        dy = np.abs(ys[start:start + 128, None] - ys)
+        d = np.maximum(dx, dy)
+        d.partition(k, axis=1)
+        eps = d[:, k]
+        self_count = eps > 0
+        nx = np.count_nonzero(dx < eps[:, None], axis=1) - self_count
+        ny = np.count_nonzero(dy < eps[:, None], axis=1) - self_count
+        yield from zip(nx.tolist(), ny.tolist())
 
 
 def _mutual_information(x, y, k=3):
@@ -531,26 +570,13 @@ def _mutual_information(x, y, k=3):
     x_range = x_max - x_min or 1.0
     y_range = y_max - y_min or 1.0
 
-    points = [{'xn': (v[0] - x_min) / x_range, 'yn': (v[1] - y_min) / y_range} for v in valid]
+    points = [((a - x_min) / x_range, (b - y_min) / y_range) for a, b in valid]
 
     sum_digamma_nx = 0.0
     sum_digamma_ny = 0.0
     digamma_n = _digamma(n)
 
-    for i in range(n):
-        dists = []
-        for j in range(n):
-            if i == j:
-                continue
-            dx = abs(points[i]['xn'] - points[j]['xn'])
-            dy = abs(points[i]['yn'] - points[j]['yn'])
-            dists.append({'dx': dx, 'dy': dy, 'dist': max(dx, dy)})
-
-        dists.sort(key=lambda d: d['dist'])
-        eps = dists[k - 1]['dist']
-
-        nx = sum(1 for d in dists if d['dx'] < eps)
-        ny = sum(1 for d in dists if d['dy'] < eps)
+    for nx, ny in _neighbor_counts(points, k):
         sum_digamma_nx += _digamma(nx + 1)
         sum_digamma_ny += _digamma(ny + 1)
 
@@ -715,8 +741,7 @@ def _interaction_analysis(col_data, target_cols, numeric_cols):
             r = pearson(y, col_data[col])['r']
             individual_r[col] = r
 
-        candidates = [c for c in numeric_cols
-                      if c != target and abs(individual_r.get(c, 0)) < 0.3]
+        candidates = [c for c, r in individual_r.items() if r is not None and abs(r) < 0.3]
         candidates.sort(key=lambda c: abs(individual_r.get(c, 0)), reverse=True)
         candidates = candidates[:min(len(candidates), 15)]
 
@@ -741,6 +766,8 @@ def _interaction_analysis(col_data, target_cols, numeric_cols):
                     continue
 
                 r_interaction = pearson(y, interaction)
+                if r_interaction['r'] is None:
+                    continue
                 r1 = individual_r[c1]
                 r2 = individual_r[c2]
                 synergy_gain = abs(r_interaction['r']) - max(abs(r1), abs(r2))
@@ -833,19 +860,19 @@ def run_correlation_analysis(rows, run_dir, *,
     effective_predictors = [p for p in predictor_cols if p in col_data] if predictor_cols else None
     analysis_predictors = effective_predictors or [c for c in numeric_cols if c not in effective_targets]
 
-    # --- Pearson Matrix ---
-    pearson_matrix = {}
-    for c1 in numeric_cols:
-        pearson_matrix[c1] = {}
-        for c2 in numeric_cols:
-            pearson_matrix[c1][c2] = pearson(col_data[c1], col_data[c2])['r']
-
-    # --- Spearman Matrix ---
-    spearman_matrix = {}
-    for c1 in numeric_cols:
-        spearman_matrix[c1] = {}
-        for c2 in numeric_cols:
-            spearman_matrix[c1][c2] = spearman(col_data[c1], col_data[c2])['r']
+    # Both matrices are symmetric. Rank complete channels once, but always
+    # re-rank after pairwise deletion if either channel has missing samples.
+    ranks = {c: _rank_array(values) for c, values in col_data.items()
+             if all(v is not None and math.isfinite(v) for v in values)}
+    pearson_matrix = {c: {} for c in numeric_cols}
+    spearman_matrix = {c: {} for c in numeric_cols}
+    for i, c1 in enumerate(numeric_cols):
+        for c2 in numeric_cols[i:]:
+            p = pearson(col_data[c1], col_data[c2])
+            s = (pearson(ranks[c1], ranks[c2]) if c1 in ranks and c2 in ranks
+                 else spearman(col_data[c1], col_data[c2]))
+            pearson_matrix[c1][c2] = pearson_matrix[c2][c1] = p['r']
+            spearman_matrix[c1][c2] = spearman_matrix[c2][c1] = s['r']
 
     # --- Per-target detailed analysis ---
     target_analysis = {}
@@ -864,8 +891,11 @@ def run_correlation_analysis(rows, run_dir, *,
             if col == target:
                 continue
 
-            analysis['pearson_correlations'][col] = pearson(col_data[target], col_data[col])
-            analysis['spearman_correlations'][col] = spearman(col_data[target], col_data[col])
+            for method, key in ((pearson, 'pearson_correlations'), (spearman, 'spearman_correlations')):
+                pair = method(col_data[target], col_data[col])
+                # Downstream anti-spurious checks use abs(pair.get('r', 0)).
+                # Absent coefficients are skipped; no placeholder counts as a test.
+                analysis[key][col] = {k: v for k, v in pair.items() if v is not None}
             analysis['detrended_correlations'][col] = detrended_correlation(col_data[target], col_data[col])
 
             ccf = full_lag_ccf(col_data[target], col_data[col], max_lag)
@@ -874,7 +904,7 @@ def run_correlation_analysis(rows, run_dir, *,
             best = find_best_lag(ccf)
             analysis['best_lags'][col] = best
 
-            if best['lag'] != 0 and abs(best['r']) > 0.3:
+            if best and best['lag'] != 0 and abs(best['r']) > 0.3:
                 analysis['lag_window_consistency'][col] = lag_window_consistency(ccf, best['lag'], max_lag)
 
         target_analysis[target] = analysis
@@ -889,7 +919,7 @@ def run_correlation_analysis(rows, run_dir, *,
     stratified_results = None
     group_values = []
     if group_col and group_col in all_keys:
-        group_data = [str(r.get(group_col, '')).strip() for r in rows]
+        group_data = [str(r[group_col]).strip() if r.get(group_col) is not None else '' for r in rows]
         group_values = sorted(set(v for v in group_data if v))
         if len(group_values) >= 2:
             stratified_results = _stratified_analysis(col_data, effective_targets, group_data, group_values)

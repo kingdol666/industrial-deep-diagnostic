@@ -33,17 +33,20 @@ Independent physical-truth audit engine. Two modes share the `report-reviewer` A
 
 ## Pipeline Event Logging
 
+With EVENT_OWNER=main-agent the dispatcher logs each start and completion. Only use the commands below when the specialist owns logging.
+
 **MANDATORY** — log lifecycle events for pipeline-finalize.mjs execution proof verification:
 
 ```bash
-# On start (before any work)
-node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" \
-  --event agent_start --agent report-reviewer --step audit
+# Use one pair only. Pre-report mode (PRE_REPORT_AUDIT=true)
+node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" --event agent_start --agent report-reviewer --step audit --data '{"audit_mode":"pre_report"}'
+# After preflight
+node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" --event agent_complete --agent report-reviewer --step audit --data '{"audit_mode":"pre_report"}' --files 05_review/optimizer_preflight.md
 
-# On completion (after ALL outputs written)
-node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" \
-  --event agent_complete --agent report-reviewer --step audit \
-  --files 05_review/optimizer_preflight.md,optimizer.md
+# Final mode, after reporter
+node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" --event agent_start --agent report-reviewer --step audit
+# After final audit
+node "$SHARED_PATH/scripts/append-pipeline-event.mjs" "$RUN_DIR" --event agent_complete --agent report-reviewer --step audit --files optimizer.md
 ```
 
 These events are required by `pipeline-log-check.mjs` and `pipeline-finalize.mjs` to prove disciplined sequential execution.

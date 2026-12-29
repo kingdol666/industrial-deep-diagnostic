@@ -139,7 +139,8 @@ import {
   findPendingByNative, resolveScopedHil,
 } from './hil.service.mjs';
 import { recordRunLocalObservations } from './knowledge-writeback.service.mjs';
-import { authorizeBoundInputs } from './line-input.service.mjs';
+import { authorizeBoundInputs, authorizeOntologySource } from './line-input.service.mjs';
+import { ontologySceneOwners, sceneVisibleToLine } from './knowledge-promote.service.mjs';
 import {
   normalizeKnowledgeBinding, requireLineAction,
 } from './production-line.service.mjs';
@@ -151,7 +152,8 @@ import {
 import logger from '../utils/logger.mjs';
 import { isInside } from '../utils/pathGuard.mjs';
 import { resolveEnhancementPolicy } from '../utils/enhance-intent.mjs';
-import { findMatch as ontologyFindMatch, reuse as ontologyReuse, appendPipelineEvent as ontologyAppendEvent, PROJECT_ROOT as ONTOLOGY_PROJECT_ROOT } from '../../../../.claude/shared/scripts/ontology_store.mjs';
+import { findMatch as ontologyFindMatch } from '../../../../.claude/shared/scripts/ontology_store.mjs';
+import { hasFinalEndorsement } from '../../../../.claude/shared/scripts/audit-verdict.mjs';
 
 // Guard: prevent double execution of the same run. Holds one execution slot per
 // run whose engine query is live — see MAX_CONCURRENT_RUNS below.
@@ -314,31 +316,49 @@ function resolveLineDataActor(run) {
 //   mode 'full'  — always build from scratch (user override)
 //   mode 'reuse'/'extend' with ontologySource — explicit directive
 // Returns the directive consumed by both engines' runtime protocol AND by the skill's Phase -1.
-function resolveOntologyDirective({ ontologyMode, ontologyScene, ontologySource, dataPath, folderPath, dataPaths }) {
+function resolveOntologyDirective({ ontologyMode, ontologyScene, explicitSource, input, dataPath, folderPath, dataPaths }) {
   const mode = ['full', 'reuse', 'extend'].includes(ontologyMode) ? ontologyMode : 'auto';
   const firstDataFile = Array.isArray(dataPaths) ? dataPaths[0] : (dataPath || null);
+  const scene = explicitSource?.scene_key || ontologyScene || undefined;
   try {
     if (mode === 'full') {
       return { mode: 'full', source: null, hit: 'built', reason: 'user forced full build' };
     }
-    if (mode === 'reuse' || mode === 'extend') {
-      return { mode, source: ontologySource || null, hit: mode === 'reuse' ? 'reused' : 'extended', reason: 'user explicit' };
+    if (explicitSource && (mode === 'reuse' || mode === 'extend')) {
+      return { mode, ...explicitSource, hit: mode === 'reuse' ? 'reused' : 'extended', reason: 'user explicit' };
     }
     // auto
     const target = firstDataFile || folderPath;
     if (!target) return { mode: 'full', source: null, hit: 'built', reason: 'no data file to fingerprint' };
-    const found = ontologyFindMatch(target, { scene: ontologyScene || undefined });
-    if (found.match === 'exact') {
-      return { mode: 'reuse', source: found.ontology_path, hit: 'reused', reason: found.reason, scene_key: found.scene_key, version: found.version };
-    }
-    if (found.match === 'extend') {
-      return { mode: 'extend', source: found.ontology_path, hit: 'extended', reason: found.reason, scene_key: found.scene_key, version: found.version };
+    const owners = ontologySceneOwners();
+    const found = ontologyFindMatch(target, {
+      scene,
+      requireUniqueScene: true,
+      sceneFilter: (key) => sceneVisibleToLine(key, input.line_id, { owners, allowLegacy: Boolean(scene) }),
+    });
+    if (found.match !== 'miss') {
+      const asset = authorizeOntologySource(input, found.ontology_path, { scene_key: found.scene_key, auto_scene: !scene });
+      if (explicitSource && explicitSource.source !== asset.source) {
+        return { mode: 'full', source: null, hit: 'built', reason: 'explicit source differs from fingerprint match' };
+      }
+      const reuse = found.match === 'exact';
+      return { ...asset, auto_scene: !scene, mode: reuse ? 'reuse' : 'extend', hit: reuse ? 'reused' : 'extended', reason: found.reason };
     }
     return { mode: 'full', source: null, hit: 'built', reason: found.reason };
   } catch (e) {
     logger.warn(`Ontology directive resolution failed (falling back to full): ${e.message}`, { context: 'Ontology' });
     return { mode: 'full', source: null, hit: 'built', reason: `fingerprint error: ${e.message}` };
   }
+}
+
+// Re-check the run's grant at every spawn, including queued runs, retries
+// and session resumes. Missing in-memory metadata grants no store access.
+function runtimeOntologyGrant(run, ontology) {
+  if (ontology?.source) return authorizeOntologySource(run, ontology.source, ontology);
+  if (ontology?.scene_key && sceneVisibleToLine(ontology.scene_key, run.line_id, { allowLegacy: !ontology.auto_scene })) {
+    return { scene_key: ontology.scene_key };
+  }
+  return {};
 }
 
 // Resolve the DOE ontology policy for a `doe-analysis` run (Phase 1 P1-6).
@@ -418,13 +438,13 @@ export function createDiagnosisRun(params) {
   const harness = normalizeHarness(params.harness);
   const knowledgeActor = params.ownerUserId && { id: resolveOwnerId(params.ownerUserId) };
   const knowledgeBinding = normalizeKnowledgeBinding(knowledgeActor, params.lineId, params.knowledgePolicy, params.datasetRefs);
+  const input = { line_id: knowledgeBinding.lineId, owner_user_id: knowledgeActor?.id, harness };
+  let authorizedPaths;
   if (knowledgeBinding.lineId) {
     assertKnowledgeHarness(harness, knowledgeBinding.knowledgePolicy);
     validateKnowledgeSelection(knowledgeActor, knowledgeBinding.lineId, knowledgeBinding.knowledgePolicy, knowledgeBinding.datasetRefs);
     if (params.executeImmediately === true) assertKnowledgeExecutionPolicy(knowledgeBinding.knowledgePolicy, knowledgeBinding.datasetRefs);
-    const input = { line_id: knowledgeBinding.lineId, owner_user_id: knowledgeActor.id, harness };
-    authorizeBoundInputs({ ...input, data_path: Array.isArray(dataPaths) && dataPaths.length ? JSON.stringify(dataPaths) : (folderPath || dataPath) });
-    if (params.ontologySource) authorizeBoundInputs({ ...input, data_path: params.ontologySource });
+    authorizedPaths = authorizeBoundInputs({ ...input, data_path: Array.isArray(dataPaths) && dataPaths.length ? JSON.stringify(dataPaths) : (folderPath || dataPath) });
   }
 
   // Analysis intent — every intent is executed by the real agent; a
@@ -482,28 +502,33 @@ export function createDiagnosisRun(params) {
   // a `doe-analysis` run gets the DOE-profile directive instead (P1-6);
   // watch-family intents (stability-report / quick-screen) get their own
   // profile directives (plan v2 P1.5/P2.4).
+  const ontologyScene = typeof params.ontologyScene === 'string' ? params.ontologyScene.trim() : '';
+  const profile = {
+    'deep-diagnosis': 'diagnosis', 'doe-analysis': 'doe', 'stability-report': 'stability',
+    'improvement-advisory': 'improvement', 'quick-screen': 'sentinel', 'online-diagnosis': 'sentinel',
+  }[analysisIntent];
+  const explicitSource = params.ontologySource && authorizeOntologySource(input, params.ontologySource,
+    { scene_key: ontologyScene, profile });
   const ontology = isDefaultIntent
     ? resolveOntologyDirective({
         ontologyMode: params.ontologyMode,
-        ontologyScene: params.ontologyScene,
-        ontologySource: params.ontologySource,
-        dataPath, folderPath, dataPaths,
+        ontologyScene,
+        explicitSource, input,
+        dataPath, folderPath, dataPaths: authorizedPaths || dataPaths,
       })
     : (analysisIntent === 'doe-analysis'
         ? resolveDoeOntologyDirective({
             ontologyMode: params.ontologyMode,
-            ontologyScene: params.ontologyScene,
+            ontologyScene: explicitSource?.scene_key || ontologyScene,
             ontologyDataStage: params.ontologyDataStage,
             ontologyDevOverride: params.ontologyDevOverride,
           })
-        : (analysisIntent === 'stability-report' || analysisIntent === 'quick-screen'
-          || analysisIntent === 'online-diagnosis' || analysisIntent === 'improvement-advisory')
+        : profile
           ? resolveWatchOntologyDirective({
-              profile: analysisIntent === 'stability-report' ? 'stability'
-                : (analysisIntent === 'improvement-advisory' ? 'improvement' : 'sentinel'),
+              profile,
               ontologyMode: params.ontologyMode,
-              ontologyScene: params.ontologyScene,
-              ontologySource: params.ontologySource,
+              ontologyScene: explicitSource?.scene_key || ontologyScene,
+              ontologySource: explicitSource?.source,
             })
           : null);
 
@@ -541,8 +566,10 @@ export function createDiagnosisRun(params) {
 
   // DOE / watch ontology directive: when no scene_key was supplied explicitly,
   // fall back to the run's scene name (deterministic and already sanitized).
-  if (ontology && ['doe', 'stability', 'sentinel'].includes(ontology.profile) && !ontology.scene_key) {
+  if (ontology?.profile === 'doe' && explicitSource) Object.assign(ontology, explicitSource);
+  if (ontology?.profile && !ontology.scene_key) {
     ontology.scene_key = scene;
+    ontology.auto_scene = true;
     ontology.reason = `${ontology.reason || ''}; scene_key defaulted to the run scene name`.trim();
   }
 
@@ -967,11 +994,10 @@ setStallAbortHandler((runId, info) => {
 
 // CP-5 machine visibility: the diagnostician quality gate was a prompt-only
 // check (run 9257ab5a: judge scored 92 while the gate reported 2 criticals).
-// Record the deterministic gate verdict on the manifest — observable, never
-// blocks (a blocking policy is a separate decision).
+// Persist the deterministic gate verdict before admitting the first delivery.
 export function recordRunQualityGate(runId, workspacePath) {
   const run = stmts.getRunById.get(runId);
-  if (!run || run.analysis_intent !== 'deep-diagnosis' || !workspacePath) return null;
+  if (!run || !workspacePath || effectiveIntent(workspacePath, run.analysis_intent) !== 'deep-diagnosis') return null;
   const runDir = isAbsolute(workspacePath) ? workspacePath : join(PROJECT_ROOT, workspacePath);
   if (!existsSync(join(runDir, '04_diagnostics', 'diagnosis.json'))) return null;
   const script = join(PROJECT_ROOT, '.claude', 'skills', 'industrial-diagnostician', 'scripts', 'diagnostic-quality-check.mjs');
@@ -1011,13 +1037,13 @@ export function recordRunQualityGate(runId, workspacePath) {
 }
 
 // Event-log proof visibility: pipeline-log-check was only ever run ad hoc.
-// Record its verdict on the manifest at completion (observable, non-blocking).
+// Record its verdict on the manifest before publishing the result.
 // Only the 9-step deep-diagnosis pipeline has this event contract — specialist
 // intents (quick-screen, stability-report, …) keep their own event protocols
 // (prepare_done / analysis_done / …) and must not be judged by it.
 export function recordRunEventLogCheck(runId, workspacePath) {
   const run = stmts.getRunById.get(runId);
-  if (!run || run.analysis_intent !== 'deep-diagnosis' || !workspacePath) return null;
+  if (!run || !workspacePath || effectiveIntent(workspacePath, run.analysis_intent) !== 'deep-diagnosis') return null;
   const runDir = isAbsolute(workspacePath) ? workspacePath : join(PROJECT_ROOT, workspacePath);
   const logPath = join(runDir, '.pipeline_events.jsonl');
   if (!existsSync(logPath)) return null;
@@ -1144,13 +1170,56 @@ function missingRequiredArtifacts(runDir, analysisIntent, harness = null) {
     const base = ['auto_route_decision.json'];
     if (!runDir) return base;
     const effective = effectiveIntent(runDir, 'auto');
-    const selected = effective === 'auto' ? [] : (REQUIRED_ARTIFACTS[effective] || []);
+    if (effective === 'auto') return base; // missing, malformed or unsupported decision
+    const selected = REQUIRED_ARTIFACTS[effective] || [];
     return [...base, ...selected].filter((rel) => !existsSync(join(runDir, rel)));
   }
   const required = REQUIRED_ARTIFACTS[analysisIntent];
   if (!required) return [];
   if (!runDir) return required.slice();
   return required.filter((rel) => !existsSync(join(runDir, rel)));
+}
+
+// Recheck the products of a new pipeline before it can enter the results and
+// case libraries. Keep this out of REQUIRED_ARTIFACTS: that map also authorizes
+// fallback adoption of a wrong-named line workspace.
+export function deepDeliveryIssues(runId, runDir) {
+  const html = !existsSync(join(runDir, '00_input/html_opt_out'));
+  const required = [
+    'run_manifest.json', '.pipeline_events.jsonl', '00_input/run_config.json',
+    '00_input/input_manifest.json', '01_ontology/ontology.json',
+    '02_processed/data_analysis_conclusion.json', '04_diagnostics/diagnosis.json',
+    '04_diagnostics/evidence.json', '04_diagnostics/confidence.json', '04_diagnostics/reasoning_chain.json',
+    '05_review/judge_feedback.json', 'report.md', 'run_summary.json', 'optimizer.md',
+    'pipeline_finalize_report.json', 'evidence_closure_report.json',
+  ];
+  if (html) required.push('diagnostic-report.html', '05_review/html_review.json');
+  const issues = required.filter((rel) => {
+    try {
+      const stat = statSync(join(runDir, rel));
+      return !stat.isFile() || !stat.size;
+    } catch { return true; }
+  });
+  if (issues.length) return issues;
+  const json = (rel) => {
+    try { return JSON.parse(readFileSync(join(runDir, rel), 'utf8')); }
+    catch { return null; }
+  };
+  const final = json('pipeline_finalize_report.json');
+  const sections = ['inventory', 'schema', 'closure', 'judge_cross_audit', 'event_archive'];
+  if (final?.overall !== 'PASS' || !sections.every((s) => final.steps_summary?.[s]?.pass === true)) {
+    issues.push('pipeline_finalize_report.json: PASS required');
+  }
+  if (json('evidence_closure_report.json')?.status !== 'PASS') issues.push('evidence_closure_report.json: PASS required');
+  if (html && json('05_review/html_review.json')?.verdict !== 'pass') issues.push('html_review.json: pass required');
+  const judge = extractIntentOutcome(runDir, 'deep-diagnosis');
+  if (judge.verdict !== 'pass' || judge.score === null || judge.score < 90) issues.push('judge_feedback.json: pass and score >= 90 required');
+  if (!hasFinalEndorsement(readFileSync(join(runDir, 'optimizer.md'), 'utf8'))) issues.push('optimizer.md: ENDORSED required');
+  const quality = recordRunQualityGate(runId, runDir);
+  if (quality?.status !== 'PASS') issues.push(`CP-5: ${quality?.critical_codes?.join('/') || 'PASS required'}`);
+  const log = recordRunEventLogCheck(runId, runDir);
+  if (log?.validation !== 'PASS') issues.push('pipeline-log-check: PASS required');
+  return issues;
 }
 
 // Send a chat message — resume the run's own session, or rebuild with the same
@@ -1220,6 +1289,7 @@ export async function sendChatMessage(runId, message, viewer = INTERNAL, { maxTu
     throw err;
   }
 
+  const grant = runtimeOntologyGrant(run, getMeta(runId).ontology);
   const route = resolveChatRoute(run); // throws 409 RESUME_UNSUPPORTED when nothing can run
   cancelCloseRun(runId); // keep the engine entry alive for the whole chat/rebuild turn
   if (route.mode === 'rebuild') {
@@ -1266,7 +1336,7 @@ export async function sendChatMessage(runId, message, viewer = INTERNAL, { maxTu
       maxTurns: clampChatTurns(maxTurns),
       harness: run.harness || 'claude',
       hil: makeRunHil(runId, run, { sessionChat: true }),
-    }));
+    }), grant);
     setChild(runId, result.query);
     engine.registerChild(runId, result.query);
     consumeSessionChat(runId, result.query, run.session_id, engine);
@@ -1895,6 +1965,7 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
     const engine = resolveEngine(run.harness);
     const runIntent = meta.analysisIntent || 'deep-diagnosis';
     const runtimeActor = preflightKnowledgeRun(run, { resuming: Boolean(resumeSessionId) });
+    const grant = runtimeOntologyGrant(run, meta.ontology);
     // Collect (never inject) the line-memory brief so completion can snapshot it
     // to 00_input/context/line_memory.json for the deterministic consumers
     // (improvement-advisor). History is NOT prefilled into the prompt.
@@ -1909,7 +1980,6 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
       if (analysisTarget.mode === 'multi') analysisTarget.files = canonicalPaths;
       else if (analysisTarget.mode === 'folder') analysisTarget.folderPath = canonicalPaths[0];
       else analysisTarget.dataPath = canonicalPaths[0];
-      if (meta.ontology?.source) authorizeBoundInputs({ ...run, data_path: meta.ontology.source });
     }
     let attemptQuery;
     const isActiveAttempt = () => Boolean(attemptQuery && executingRuns.has(runId) && getChild(runId) === attemptQuery);
@@ -1921,7 +1991,7 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
       actor: runtimeActor,
       lineActor: resolveLineDataActor(run),
       active: isActiveAttempt,
-      sceneKey: meta.ontology?.scene_key ?? null,
+      sceneKey: grant.scene_key ?? null,
     });
     const memoryServer = (!toolRuntime && run.harness === 'claude')
       ? await bindKnowledgeTools(run, runtimeActor, isActiveAttempt)
@@ -1981,7 +2051,7 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
       model: meta.model || null,
       permissionMode: meta.permissionMode || null,
       hil: runHil,
-    }));
+    }), grant);
 
     const privateToolUses = new Set();
     // Last provider failure reported by the engine during this run (quota /
@@ -2131,8 +2201,10 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
         emit(runId, { type: 'stats', data: { subtype: parsed.subtype, durationMs: parsed.duration_ms, numTurns: parsed.num_turns, totalCost: parsed.total_cost_usd, stopReason: parsed.stop_reason } });
         // Handle completion
         try {
+          // A retry can finish in the original directory without creating
+          // anything new. A different job's lone new dir is never its output.
           let runDir = await findLatestRunDir(workspaceScene, preExistingDirs, Boolean(run.line_id),
-            REQUIRED_ARTIFACTS[run.analysis_intent] ?? null);
+            REQUIRED_ARTIFACTS[run.analysis_intent] ?? null, { allowFallback: !isRetry });
           // Continue/resume of a run whose earlier attempt already created its
           // run directory but never linked it (it failed before report.md, so
           // workspace_path/report_path are NULL): findLatestRunDir only adopts
@@ -2173,6 +2245,12 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
             // concrete products; a run without them is not a success even when
             // the agent wrote a generic report.md.
             const missingRequired = missingRequiredArtifacts(runDir, run.analysis_intent, run.harness);
+            // A retry after failure is still a first delivery. An ordinary
+            // follow-up on a previously delivered report has no new pipeline.
+            const newDeepDelivery = run.harness !== 'mock' && runDir && reportPath
+              && (!run.report_path || reportPath !== run.report_path)
+              && effectiveIntent(runDir, run.analysis_intent) === 'deep-diagnosis';
+            if (newDeepDelivery) missingRequired.push(...deepDeliveryIssues(runId, runDir));
             // False-success guard: an engine can end cleanly (end_turn) while
             // the pipeline stalled before writing report.md. Success without
             // a report (and without a prior report on this run) is a failure.
@@ -2249,14 +2327,6 @@ async function executeDiagnosis(runId, run, isRetry = false, opts = {}) {
               // terminal state — upsertResultFromRun catches its own errors.
               try { upsertResultFromRun(runId); } catch (e) {
                 logger.warn(`Results-library upsert failed for ${runId}: ${e.message}`, { context: 'Results', runId });
-              }
-              // CP-5 + event-log proof visibility: record the deterministic gate
-              // verdicts on the manifest (observable, non-blocking).
-              try { recordRunQualityGate(runId, workspacePath); } catch (e) {
-                logger.warn(`Quality-gate record failed for ${runId}: ${e.message}`, { context: 'QualityGate', runId });
-              }
-              try { recordRunEventLogCheck(runId, workspacePath); } catch (e) {
-                logger.warn(`Event-log record failed for ${runId}: ${e.message}`, { context: 'EventLog', runId });
               }
               // Ontology scene ownership: claim the run's scene for its line so
               // the store fallback never leaks another line's ontology.
@@ -2583,7 +2653,8 @@ export async function findOwnRunDir(sceneName, ownWorkspacePath = null) {
   return matches.length === 1 ? matches[0].path : null;
 }
 
-export async function findLatestRunDir(sceneName, knownDirs = new Set(), exact = false, requiredArtifacts = null) {
+export async function findLatestRunDir(sceneName, knownDirs = new Set(), exact = false, requiredArtifacts = null,
+  { allowFallback = true } = {}) {
   if (!existsSync(WORKSPACE_DIR)) return null;
   const entries = await readdir(WORKSPACE_DIR);
   const escapedName = sceneName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -2634,7 +2705,7 @@ export async function findLatestRunDir(sceneName, knownDirs = new Set(), exact =
       }
     } catch {}
   }
-  if (latest) return latest;
+  if (latest || !allowFallback) return latest;
   // Live-found defect (#39, 2026-12-12): a line run (exact) whose agent created
   // the workspace under a wrong name (e.g. `run_<epoch>` instead of the given
   // `iddline_<runId>` scene) used to be unadoptable — the run failed at the
@@ -2735,6 +2806,7 @@ export function triggerDiagnosis(runId, viewer = INTERNAL) {
   assertLineRunActor(run, viewer);
   preflightKnowledgeRun(run);
   authorizeBoundInputs(run);
+  runtimeOntologyGrant(run, getMeta(runId).ontology);
   // Already waiting in the FIFO — a repeated /execute is idempotent and must
   // not consume a second slot or lose the run's position.
   const isQueuedRow = run.status === 'queued';
